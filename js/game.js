@@ -46,69 +46,30 @@
       return w.charAt(0).toUpperCase() + w.slice(1);
     }).join(' ').replace(/-(\w)/g, (m, c) => '-' + c.toUpperCase());
   }
+  // Matching lives in engine/match.js, shared with the server: an answer counts only if it is
+  // exactly one of the stored ways to write it, or its singular/plural. Near misses never count.
+  // index.html loads the module and exposes it as window.DelveMatch.
+  const matcher = () => window.DelveMatch;
   function norm(s) {
-    return s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
-      .replace(/&/g, ' and ').replace(/['’`.]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
-      .replace(/^(the|a|an) /, '').replace(/\bsaint\b/g, 'st');
-  }
-  const sing = s => (s.length > 3 && s.endsWith('s') && !s.endsWith('ss') ? s.slice(0, -1) : s);
-  function lev(a, b) {
-    const m = a.length, n = b.length;
-    let prev = Array.from({ length: n + 1 }, (_, i) => i);
-    for (let i = 1; i <= m; i++) {
-      const cur = [i];
-      for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-      prev = cur;
-    }
-    return prev[n];
+    return matcher() ? matcher().normalizeAnswer(s) : String(s).toLowerCase().trim();
   }
   const indexCache = new Map();
-  function indexFor(p) {
-    if (indexCache.has(p.id)) return indexCache.get(p.id);
-    const list = [], seen = new Set();
-    p.t.forEach((group, tier) => {
-      if (!group) return;
-      group.split(',').forEach(entry => {
-        const aliases = entry.split('|').map(a => a.trim()).filter(Boolean);
-        if (!aliases.length) return;
-        const display = /[A-Z]/.test(aliases[0]) ? aliases[0] : titleCase(aliases[0]);
-        aliases.forEach(a => {
-          const n = norm(a);
-          if (!n || seen.has(n)) return;
-          seen.add(n);
-          list.push({ n, s: sing(n), tier, display, words: n.split(' ').length });
-        });
-      });
-    });
-    indexCache.set(p.id, list);
-    return list;
-  }
   function judge(p, raw) {
-    const n = norm(raw);
-    if (!n) return null;
-    const s = sing(n), list = indexFor(p);
-    let hit = list.find(e => e.n === n || e.s === s);
-    if (hit) return hit;
-    const parts = n.split(' ');
-    if (parts.length > 1) {
-      const last = parts[parts.length - 1];
-      hit = list.find(e => e.words === 1 && (e.n === last || e.s === sing(last)));
-      if (hit) return hit;
-    }
-    const tol = n.length >= 9 ? 2 : n.length >= 5 ? 1 : 0;
-    if (!tol) return null;
-    let best = null, bd = 99;
-    for (const e of list) {
-      if (Math.abs(e.n.length - n.length) > tol) continue;
-      const d = lev(e.n, n);
-      if (d < bd) { bd = d; best = e; }
-    }
-    return bd <= tol ? best : null;
+    const m = matcher();
+    if (!m) return null;
+    let index = indexCache.get(p.id);
+    if (!index) { index = m.indexFromTiers(p.t); indexCache.set(p.id, index); }
+    const r = m.lookup(index, raw);
+    return r.entry ? { display: r.entry.display, tier: r.entry.tier } : null;
   }
   function rarest(p, exclude) {
     const rnd = mulberry32(strHash(p.id + dayKey()));
+    // Same capitalisation as the matcher's display names, and compared by normalised form, so the
+    // player's own answer is never shown back to them as a "rarest find".
+    const show = x => (matcher() ? matcher().displayName(x) : (/[A-Z]/.test(x) ? x : titleCase(x)));
+    const skip = exclude ? norm(exclude) : null;
     const names = g => (p.t[g] || '').split(',').map(e => e.split('|')[0].trim()).filter(Boolean)
-      .map(x => (/[A-Z]/.test(x) ? x : titleCase(x))).filter(x => x !== exclude);
+      .map(show).filter(x => norm(x) !== skip);
     let out = shuffle(names(3), rnd).slice(0, 3).map(d => ({ d, tier: 3 }));
     if (out.length < 3) out = out.concat(shuffle(names(2), rnd).slice(0, 3 - out.length).map(d => ({ d, tier: 2 })));
     return out;

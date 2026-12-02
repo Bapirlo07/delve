@@ -53,7 +53,7 @@ Deno.test('response rows keep the entity id and drop incomplete rows', () => {
     { item: { value: 'http://www.wikidata.org/entity/Q2' }, label: { value: 'No article' } },
     binding('L5', 'Not an item'),
   ]));
-  assertEquals(rows, [{ entityId: 'Q1', label: 'Hydrogen', title: 'Hydrogen', alts: ['H2', 'Hydrogenium'] }]);
+  assertEquals(rows, [{ entityId: 'Q1', label: 'Hydrogen', title: 'Hydrogen', alts: ['H2', 'Hydrogenium'], family: null }]);
   assertRejects(async () => parseBindings({}), WikidataError);
 });
 
@@ -227,6 +227,32 @@ Deno.test('a category can exclude names by pattern, and trimmed names still pass
   // "1886 FC" trims to "1886" (no letters) and is itself all digits and capitals like a code,
   // so neither form is accepted.
   assertEquals(items[1].aliases, ['Arsenal']);
+});
+
+Deno.test('people lists accept a family name only when exactly one person has it', () => {
+  const people = [
+    ['Q91', 'Abraham Lincoln', 'Lincoln'], ['Q8007', 'Franklin Delano Roosevelt', 'Roosevelt'],
+    ['Q33866', 'Theodore Roosevelt', 'Roosevelt'], ['Q11613', 'Martin Luther King Jr.', 'King'],
+    ['Q76', 'Barack Obama', 'Obama'], ['Q9', 'Plato', null], ['Q546079', 'Tu Youyou', 'Tu'],
+  ].map(([entityId, label, family]) => ({ entityId, label, title: label, alts: [], family }));
+  const { items } = cleanRows(people, { surnames: true });
+  const aliases = Object.fromEntries(items.map(i => [i.label, i.aliases]));
+  assertEquals(aliases['Abraham Lincoln'], ['Lincoln']);
+  assertEquals(aliases['Barack Obama'], ['Obama']);
+  assertEquals(aliases['Franklin Delano Roosevelt'], []);
+  assertEquals(aliases['Theodore Roosevelt'], []);
+  assertEquals(aliases['Martin Luther King Jr.'], ['King']);
+  assertEquals(aliases['Plato'], []);
+  // Family name first: the family name is "Tu", never the given name "Youyou".
+  assertEquals(aliases['Tu Youyou'], ['Tu']);
+  assertEquals(cleanRows(people, {}).items.find(i => i.label === 'Abraham Lincoln').aliases, []);
+});
+
+Deno.test('people queries ask for the family name; other queries do not', () => {
+  assertStringIncludes(buildQuery({ where: '?item wdt:P39 wd:Q11696.', surnames: true }), 'wdt:P734');
+  assertEquals(buildQuery({ where: '?item wdt:P31 wd:Q11344.' }).includes('P734'), false);
+  const rows = parseBindings(sparqlBody([{ ...binding('Q91', 'Abraham Lincoln'), family: { value: 'Lincoln' } }]));
+  assertEquals(rows[0].family, 'Lincoln');
 });
 
 Deno.test('answers are ranked into tiers by page views, redirects folded in', () => {

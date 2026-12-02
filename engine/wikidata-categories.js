@@ -12,6 +12,7 @@
 //   dropSuffix  optional: also accept the name without this ending ("Hokkaido Prefecture" -> "Hokkaido")
 //   trimPatterns optional: regular expressions; the name with each match removed is also accepted
 //   excludeLabel optional: regular expression; entities whose name matches are left out
+//   surnames    optional: lists of people; also accept a surname that only one person in the list has
 //   minAnswers  optional: fewer usable answers than this and the list is skipped (default 25)
 //
 // Wikidata ids used: P31 instance of, P279 subclass of, P39 position held, P166 award received,
@@ -24,15 +25,15 @@ export const CATEGORIES = [
   { key: 'constellations', q: 'Name a constellation', category: 'science', where: '?item wdt:P31 wd:Q8928.' },
   { key: 'japan-prefectures', q: 'Name a prefecture of Japan', category: 'geography', where: '?item wdt:P31 wd:Q50337.', dropSuffix: ' Prefecture' },
   { key: 'pixar-films', q: 'Name a Pixar feature film', category: 'entertainment', where: '?item wdt:P272 wd:Q127552; wdt:P31/wdt:P279* wd:Q11424.' },
-  { key: 'nobel-physics', q: 'Name a winner of the Nobel Prize in Physics', category: 'history', where: '?item wdt:P166 wd:Q38104.' },
-  { key: 'us-presidents', q: 'Name a president of the United States', category: 'history', where: '?item wdt:P39 wd:Q11696.' },
-  { key: 'uk-prime-ministers', q: 'Name a prime minister of the United Kingdom', category: 'history', where: '?item wdt:P39 wd:Q14211.' },
+  { key: 'nobel-physics', q: 'Name a winner of the Nobel Prize in Physics', category: 'history', where: '?item wdt:P166 wd:Q38104.', surnames: true },
+  { key: 'us-presidents', q: 'Name a president of the United States', category: 'history', where: '?item wdt:P39 wd:Q11696.', surnames: true },
+  { key: 'uk-prime-ministers', q: 'Name a prime minister of the United Kingdom', category: 'history', where: '?item wdt:P39 wd:Q14211.', surnames: true },
   { key: 'roman-emperors', q: 'Name a Roman emperor', category: 'history', where: '?item wdt:P39 wd:Q842606.' },
   { key: 'volcanoes', q: 'Name a volcano', category: 'geography', where: '?item wdt:P31/wdt:P279* wd:Q8072; wikibase:sitelinks ?sl. FILTER(?sl >= 25)' },
   { key: 'programming-languages', q: 'Name a programming language', category: 'computing', where: '?item wdt:P31/wdt:P279* wd:Q9143; wikibase:sitelinks ?sl. FILTER(?sl >= 20)' },
-  { key: 'nobel-literature', q: 'Name a winner of the Nobel Prize in Literature', category: 'history', where: '?item wdt:P166 wd:Q37922.' },
+  { key: 'nobel-literature', q: 'Name a winner of the Nobel Prize in Literature', category: 'history', where: '?item wdt:P166 wd:Q37922.', surnames: true },
   { key: 'nobel-peace', q: 'Name a winner of the Nobel Peace Prize', category: 'history', where: '?item wdt:P166 wd:Q35637.' },
-  { key: 'nobel-chemistry', q: 'Name a winner of the Nobel Prize in Chemistry', category: 'history', where: '?item wdt:P166 wd:Q44585.' },
+  { key: 'nobel-chemistry', q: 'Name a winner of the Nobel Prize in Chemistry', category: 'history', where: '?item wdt:P166 wd:Q44585.', surnames: true },
   { key: 'best-picture', q: 'Name a film that won the Oscar for Best Picture', category: 'entertainment', where: '?item wdt:P166 wd:Q102427.' },
   { key: 'popes', q: 'Name a pope', category: 'history', where: '?item wdt:P39 wd:Q19546.' },
   { key: 'ghibli-films', q: 'Name a Studio Ghibli film', category: 'entertainment', where: '?item wdt:P272 wd:Q182950; wdt:P31/wdt:P279* wd:Q11424.' },

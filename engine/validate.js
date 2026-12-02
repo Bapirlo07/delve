@@ -1,0 +1,234 @@
+// Server-side answer validation and submission.
+//
+// Stages for every typed answer:
+//   1. clean and normalise the text
+//   2. look it up as an exact stored form (canonical names and approved aliases)
+//   3. try singular/plural forms, still as exact lookups, if the question allows it
+//   4. otherwise it scores nothing. It is "unrecognised" (saved for admin review) when it is
+//      close to a known answer, matches an answer still waiting for review, or several
+//      different players have typed it; else it is plain "incorrect"
+// Every submission is stored, so wrong answers can improve the question bank later.
+// A near miss is never accepted. AI is never involved.
+
+import { normalizeAnswer } from './normalize.js';
+import { createIndex, nearMisses, singularCandidates } from './match.js';
+import { PLAYABLE } from './question-bank.js';
+
+export const CONTEXTS = ['daily', 'practice', 'raid'];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export class ValidationError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'ValidationError';
+    this.code = code;
+  }
+}
+
+const pgArray = list => '{' + list.map(v => '"' + String(v).replace(/["\\]/g, '\\$&') + '"').join(',') + '}';
+
+async function config(q, key) {
+  const { rows } = await q.query('select value from scoring_config where key = $1', [key]);
+  return rows[0]?.value || {};
+}
+
+// Strips control characters and squeezes spaces. What gets stored as the player's raw text.
+export function cleanInput(raw) {
+  if (raw == null) return '';
+  return String(raw).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+// Looks up a normalised answer for a question. Returns the matched active answer, or the
+// pending (switched-off) answer it belongs to, or nothing.
+export async function findAnswer(q, question, norm) {
+  if (!norm) return { answer: null, matchedBy: null };
+  const candidates = [norm, ...(question.match_plurals ? singularCandidates(norm) : [])];
+  const { rows } = await q.query(
+    `select al.alias_norm, a.id, a.canonical, a.provisional_tier, a.active
+       from answer_aliases al join accepted_answers a on a.id = al.answer_id
+      where al.question_id = $1 and al.alias_norm = any($2::text[])`,
+    [question.id, pgArray(candidates)]);
+  const byForm = new Map(rows.map(r => [r.alias_norm, r]));
+  const exact = byForm.get(norm);
+  if (exact) return exact.active ? { answer: exact, matchedBy: 'exact' } : { answer: null, pending: exact, matchedBy: 'inactive' };
+  for (const c of candidates.slice(1)) {
+    const r = byForm.get(c);
+    if (r && r.active) return { answer: r, matchedBy: 'plural' };
+  }
+  return { answer: null, matchedBy: null };
+}
+
+async function loadIndex(q, questionId) {
+  const { rows } = await q.query(
+    `select a.id, a.canonical, a.active, array_agg(al.alias) as forms
+       from accepted_answers a join answer_aliases al on al.answer_id = a.id
+      where a.question_id = $1 group by a.id`, [questionId]);
+  return createIndex(rows.map(r => ({ id: Number(r.id), display: r.canonical, active: r.active, forms: r.forms })));
+}
+
+async function previousSubmission(q, { questionId, playerId, context, challengeId, raidRoundId }) {
+  if (context === 'daily') {
+    const { rows } = await q.query(
+      `select * from player_submissions where context = 'daily' and challenge_id = $1 and question_id = $2 and player_id = $3`,
+      [challengeId, questionId, playerId]);
+    return rows[0] || null;
+  }
+  if (context === 'raid') {
+    const { rows } = await q.query(`select * from player_submissions where context = 'raid' and raid_round_id = $1 and player_id = $2`, [raidRoundId, playerId]);
+    return rows[0] || null;
+  }
+  return null; // practice: players may try a prompt again
+}
+
+function resultOf(row, extra = {}) {
+  return {
+    submissionId: Number(row.id),
+    outcome: row.outcome,
+    answerId: row.answer_id == null ? null : Number(row.answer_id),
+    tier: row.tier,
+    points: row.points,
+    ...extra,
+  };
+}
+
+async function wasRejected(q, questionId, norm) {
+  const { rows } = await q.query(
+    `select 1 from question_review_queue where kind = 'unrecognised_answer' and question_id = $1 and normalized = $2 and status = 'rejected' limit 1`,
+    [questionId, norm]);
+  return rows.length > 0;
+}
+
+// Saves an unmatched answer for admin review, merging repeats into one open item.
+async function queueForReview(q, questionId, norm, sample, payload) {
+  const { rows: [row] } = await q.query(
+    `insert into question_review_queue (kind, question_id, normalized, sample_text, payload)
+     values ('unrecognised_answer', $1, $2, $3, $4)
+     on conflict (question_id, normalized) where kind = 'unrecognised_answer' and status = 'open'
+     do update set occurrences = question_review_queue.occurrences + 1, payload = excluded.payload
+     returning id`,
+    [questionId, norm, sample, JSON.stringify(payload)]);
+  return Number(row.id);
+}
+
+// The prompt a submission answers must really be in play for that player, right now:
+//   daily: the question is part of that challenge, and the challenge is today's (UTC)
+//   raid:  the question is that round's, the round is open (plus a small grace for network
+//          delay), the room is playing, and the player is in the room
+// The server never trusts the question id on its own.
+async function checkPrompt(q, { questionId, playerId, context, challengeId, raidRoundId }) {
+  if (context === 'daily') {
+    const { rows: [c] } = await q.query(
+      `select c.status, c.day = (now() at time zone 'utc')::date as is_today,
+              exists (select 1 from daily_challenge_questions dq where dq.challenge_id = c.id and dq.question_id = $2) as has_question
+         from daily_challenges c where c.id = $1`, [challengeId, questionId]);
+    if (!c) throw new ValidationError('unknown_challenge', 'That daily challenge does not exist');
+    if (!c.has_question) throw new ValidationError('wrong_question', 'That question is not part of this daily challenge');
+    if (!c.is_today || c.status === 'closed') throw new ValidationError('challenge_closed', 'That daily challenge is not open');
+  }
+  if (context === 'raid') {
+    const grace = Number((await config(q, 'raid')).grace_seconds ?? 2);
+    const { rows: [r] } = await q.query(
+      `select r.question_id, rm.status as room_status,
+              now() >= r.started_at as started,
+              now() <= r.ends_at + make_interval(secs => $3) as open,
+              exists (select 1 from raid_participants p where p.room_id = r.room_id and p.player_id = $2 and p.left_at is null) as is_member
+         from raid_rounds r join raid_rooms rm on rm.id = r.room_id where r.id = $1`, [raidRoundId, playerId, grace]);
+    if (!r) throw new ValidationError('unknown_round', 'That raid round does not exist');
+    if (r.question_id !== questionId) throw new ValidationError('wrong_question', 'That question is not this round\'s prompt');
+    if (!r.is_member) throw new ValidationError('not_in_room', 'Only players in this raid can answer');
+    if (r.room_status !== 'playing' || !r.started || !r.open) throw new ValidationError('round_closed', 'This round is not open for answers');
+  }
+}
+
+// The tier an answer scores at: the locked tier for this prompt if a valid one is given, else
+// the answer's provisional tier, else the configured default for answers without a tier.
+function tierFor(answer, scoring, tiersCfg) {
+  const locked = scoring?.tiers?.[String(answer.id)];
+  if (Number.isInteger(locked) && locked >= 0 && locked <= 3) return locked;
+  if (Number.isInteger(answer.provisional_tier)) return answer.provisional_tier;
+  const d = tiersCfg.default_tier;
+  return Number.isInteger(d) && d >= 0 && d <= 3 ? d : 1;
+}
+
+// scoring (optional): a locked scoring table for this prompt, { tiers: { [answerId]: tier } }.
+// Points per tier come from scoring_config and never exceed 100.
+export async function submitAnswer(db, input, { scoring = null } = {}) {
+  const { questionId, playerId, context, challengeId = null, raidRoundId = null } = input;
+  if (!CONTEXTS.includes(context)) throw new ValidationError('invalid_context', `Unknown context "${context}"`);
+  if (!UUID.test(String(playerId || ''))) throw new ValidationError('invalid_player', 'A valid player id is required');
+  if (!UUID.test(String(questionId || ''))) throw new ValidationError('invalid_question', 'A valid question id is required');
+  if (context === 'daily' && challengeId == null) throw new ValidationError('missing_challenge', 'Daily answers need their challenge');
+  if (context === 'raid' && raidRoundId == null) throw new ValidationError('missing_round', 'Raid answers need their round');
+  if (context !== 'daily' && challengeId != null) throw new ValidationError('unexpected_challenge', 'Only daily answers name a challenge');
+  if (context !== 'raid' && raidRoundId != null) throw new ValidationError('unexpected_round', 'Only raid answers name a round');
+  const raw = cleanInput(input.raw);
+
+  return db.transaction(async tx => {
+    const vcfg = await config(tx, 'validation');
+    if (raw.length > (vcfg.max_answer_length ?? 80)) throw new ValidationError('too_long', `Answers can be at most ${vcfg.max_answer_length ?? 80} characters`);
+    const { rows: [question] } = await tx.query('select id, status, match_plurals from questions where id = $1', [questionId]);
+    if (!question) throw new ValidationError('not_found', 'Question not found');
+    if (!PLAYABLE.includes(question.status)) throw new ValidationError('not_playable', 'This question is not in play');
+    await checkPrompt(tx, { questionId, playerId, context, challengeId, raidRoundId });
+
+    const prev = await previousSubmission(tx, { questionId, playerId, context, challengeId, raidRoundId });
+    if (prev) return { ...resultOf(prev), outcome: 'duplicate', points: 0, previousOutcome: prev.outcome };
+
+    const norm = normalizeAnswer(raw);
+    let outcome, answer = null, tier = null, points = 0, matchedBy = null, review = null;
+    if (!raw) {
+      outcome = 'timeout';
+    } else {
+      const found = await findAnswer(tx, question, norm);
+      matchedBy = found.matchedBy;
+      if (found.answer) {
+        answer = found.answer;
+        const tiersCfg = await config(tx, 'tiers');
+        const pts = tiersCfg.points || [10, 30, 60, 100];
+        tier = tierFor(answer, scoring, tiersCfg);
+        points = Math.min(100, Math.max(0, Number(pts[tier]) || 0));
+        outcome = 'correct';
+      } else if (!norm || await wasRejected(tx, questionId, norm)) {
+        outcome = 'incorrect';
+      } else {
+        const closest = nearMisses(await loadIndex(tx, questionId), norm).map(m => ({ answerId: m.id, answer: m.display, form: m.form, distance: m.distance }));
+        const { rows: [crowd] } = await tx.query(
+          `select count(distinct player_id)::int as n from player_submissions
+            where question_id = $1 and normalized = $2 and outcome in ('incorrect', 'unrecognised') and player_id <> $3`,
+          [questionId, norm, playerId]);
+        const players = crowd.n + 1;
+        const reason = found.pending ? 'answer_pending_review' : closest.length ? 'close_to_known_answer' : players >= (vcfg.crowd_min_players ?? 3) ? 'given_by_several_players' : null;
+        if (reason) review = { reason, closest, players, pending_answer: found.pending ? { id: Number(found.pending.id), canonical: found.pending.canonical } : null };
+        outcome = review ? 'unrecognised' : 'incorrect';
+      }
+    }
+
+    const { rows: [row] } = await tx.query(
+      `insert into player_submissions (question_id, player_id, context, challenge_id, raid_round_id, raw_text, normalized, answer_id, outcome, tier, points)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       on conflict do nothing returning *`,
+      [questionId, playerId, context, challengeId, raidRoundId, raw, norm, answer ? answer.id : null, outcome, tier, points]);
+    if (!row) {
+      // Another submission from this player landed first. Nothing else is recorded for this one.
+      const first = await previousSubmission(tx, { questionId, playerId, context, challengeId, raidRoundId });
+      return { ...resultOf(first), outcome: 'duplicate', points: 0, previousOutcome: first.outcome };
+    }
+    // Queued only once the submission is really stored, so review counts match real answers.
+    const reviewId = review ? await queueForReview(tx, questionId, norm, raw, review) : null;
+    return { ...resultOf(row), display: answer ? answer.canonical : null, matchedBy, reviewId };
+  });
+}
+
+// Answers given in a raid round, counted per answer (spelling variants of one answer count as
+// one). Run when the round closes, so every player's answer is in: the result doesn't depend on
+// who answered first. loneFind marks correct answers that exactly one player gave.
+export async function raidRoundAnswers(db, raidRoundId) {
+  const { rows } = await db.query(
+    `with correct as (
+       select player_id, answer_id, id, points from player_submissions
+        where raid_round_id = $1 and context = 'raid' and outcome = 'correct')
+     select c.id as submission_id, c.player_id, c.answer_id, c.points,
+            (select count(distinct c2.player_id) from correct c2 where c2.answer_id = c.answer_id)::int as players
+       from correct c order by c.id`, [raidRoundId]);
+  return rows.map(r => ({ submissionId: Number(r.submission_id), playerId: r.player_id, answerId: Number(r.answer_id), points: r.points, players: r.players, loneFind: r.players === 1 }));
+}
