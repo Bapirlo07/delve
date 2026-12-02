@@ -260,3 +260,45 @@ Deno.test('rate limits wait as long as the API asks, or about a minute by defaul
   await g.generateJson('x', {});
   assertEquals(sleeps, [37000, 30000]);
 });
+
+const MODELS = { models: [
+  { name: 'models/gemini-3.5-flash', supportedGenerationMethods: ['generateContent'] },
+  { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+] };
+
+Deno.test("logs name the model and include Google's own error message", async () => {
+  const logs = [];
+  const g = createGemini({ apiKey: 'k', model: 'gemini-x', maxRetries: 1, sleep: async () => {}, log: m => logs.push(m), fetch: async () =>
+    json({ error: { code: 503, status: 'UNAVAILABLE', message: 'The model is overloaded. Please try again later.' } }, 503) });
+  const e = await assertRejects(() => g.generateJson('x', {}), GeminiError);
+  assertStringIncludes(e.message, 'UNAVAILABLE: The model is overloaded');
+  assertStringIncludes(logs.join('\n'), 'using model gemini-x (pinned)');
+  assertStringIncludes(logs.join('\n'), 'HTTP 503 (UNAVAILABLE: The model is overloaded');
+});
+
+Deno.test('an automatically chosen model that stays unavailable falls back to the next one', async () => {
+  const logs = [];
+  const tried = [];
+  const g = createGemini({ apiKey: 'k', maxRetries: 0, sleep: async () => {}, log: m => logs.push(m), fetch: async url => {
+    if (url.includes('/models?')) return json(MODELS);
+    tried.push(url.match(/models\/([^:]+):/)[1]);
+    return url.includes('gemini-3.5-flash') ? json({ error: { status: 'UNAVAILABLE', message: 'overloaded' } }, 503) : reply({ ok: 1 });
+  } });
+  const r = await g.generateJson('x', {});
+  assertEquals([r.model, tried], ['gemini-2.5-flash', ['gemini-3.5-flash', 'gemini-2.5-flash']]);
+  assertStringIncludes(logs.join('\n'), 'models available: gemini-3.5-flash, gemini-2.5-flash');
+  assertStringIncludes(logs.join('\n'), 'trying gemini-2.5-flash');
+});
+
+Deno.test('a pinned model is never swapped, and bad output does not trigger a swap', async () => {
+  const pinned = createGemini({ apiKey: 'k', model: 'gemini-3.5-flash', maxRetries: 0, sleep: async () => {}, fetch: async () => json({ error: { status: 'UNAVAILABLE' } }, 503) });
+  await assertRejects(() => pinned.generateJson('x', {}), GeminiError, 'unavailable');
+  const tried = [];
+  const auto = createGemini({ apiKey: 'k', sleep: async () => {}, fetch: async url => {
+    if (url.includes('/models?')) return json(MODELS);
+    tried.push(url);
+    return json({ candidates: [{ content: { parts: [{ text: 'not json' }] } }] });
+  } });
+  await assertRejects(() => auto.generateJson('x', {}), GeminiError, 'valid JSON');
+  assertEquals(tried.length, 1);
+});
