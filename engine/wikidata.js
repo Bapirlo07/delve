@@ -32,12 +32,18 @@ export class WikidataError extends Error {
 // Entities with a dissolution date (former countries, abolished prefectures) are left out.
 export function buildQuery(def, { limit = 700 } = {}) {
   const langs = LABEL_LANGUAGES.map(l => `"${l}"`).join(', ');
-  return `SELECT ?item ?label ?title (GROUP_CONCAT(DISTINCT ?alt; separator="|") AS ?alts) WHERE {
+  // People lists also fetch the recorded family name (P734), so surnames are never guessed from
+  // word order ("Tu Youyou" has the family name "Tu", not "Youyou").
+  const family = def.surnames
+    ? `\n  OPTIONAL { ?item wdt:P734 ?fam. ?fam rdfs:label ?famLabel. FILTER(LANG(?famLabel) = "en") }`
+    : '';
+  const familyCol = def.surnames ? ' (SAMPLE(?famLabel) AS ?family)' : '';
+  return `SELECT ?item ?label ?title (GROUP_CONCAT(DISTINCT ?alt; separator="|") AS ?alts)${familyCol} WHERE {
   ${def.where}
   FILTER NOT EXISTS { ?item wdt:P576 [] }
   ?item rdfs:label ?label. FILTER(LANG(?label) = "en")
   ?article schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>; schema:name ?title.
-  OPTIONAL { { ?item skos:altLabel ?alt } UNION { ?item rdfs:label ?alt } FILTER(LANG(?alt) IN (${langs})) }
+  OPTIONAL { { ?item skos:altLabel ?alt } UNION { ?item rdfs:label ?alt } FILTER(LANG(?alt) IN (${langs})) }${family}
 } GROUP BY ?item ?label ?title LIMIT ${limit}`;
 }
 
@@ -49,6 +55,7 @@ export function parseBindings(data) {
     label: b.label?.value || '',
     title: b.title?.value || '',
     alts: b.alts?.value ? b.alts.value.split('|') : [],
+    family: b.family?.value || null,
   })).filter(r => /^Q\d+$/.test(r.entityId) && r.label && r.title);
 }
 
@@ -242,38 +249,26 @@ export function cleanRows(rows, def = {}) {
     const byForm = new Map();
     for (const a of aliases) { const n = normalizeAnswer(a); if (n && n !== norm && !byForm.has(n)) byForm.set(n, a); }
     const unique = [...byForm.values()];
-    kept.set(norm, { entityId: r.entityId, label, title: r.title, aliases: unique.slice(0, 8) });
+    kept.set(norm, { entityId: r.entityId, label, title: r.title, aliases: unique.slice(0, 8), family: r.family ? cleanName(r.family) : null });
   }
   const items = [...kept.values()];
   if (def.surnames) addSurnames(items);
   return { items, dropped };
 }
 
-const NAME_SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'v', 'vi']);
-
-// For lists of people: accept the surname alone ("Lincoln"), but only when exactly one person in
-// the list has it and it isn't also someone's full name. "Roosevelt" stays unaccepted because two
-// presidents share it.
-export function surnameOf(label) {
-  const words = label.replace(/,/g, ' ').split(/\s+/).filter(Boolean);
-  while (words.length > 1 && NAME_SUFFIXES.has(normalizeAnswer(words[words.length - 1]))) words.pop();
-  if (words.length < 2) return null;
-  const last = words[words.length - 1];
-  return /\p{L}{3,}/u.test(last) ? last : null;
-}
-
+// For lists of people: accept the family name alone ("Lincoln"), taken from Wikidata's family
+// name property rather than guessed. Only when exactly one person in the list has it and it isn't
+// also someone's full name: "Roosevelt" stays unaccepted because two presidents share it.
+// People without a recorded family name get no surname alternative.
 function addSurnames(items) {
+  const famNorm = i => (i.family && /\p{L}{2,}/u.test(i.family) ? normalizeAnswer(i.family) : null);
   const count = new Map();
   const fullNames = new Set(items.map(i => normalizeAnswer(i.label)));
+  for (const i of items) { const n = famNorm(i); if (n) count.set(n, (count.get(n) || 0) + 1); }
   for (const i of items) {
-    const s = surnameOf(i.label);
-    if (s) count.set(normalizeAnswer(s), (count.get(normalizeAnswer(s)) || 0) + 1);
-  }
-  for (const i of items) {
-    const s = surnameOf(i.label);
-    if (!s) continue;
-    const n = normalizeAnswer(s);
-    if (count.get(n) === 1 && !fullNames.has(n) && !i.aliases.some(a => normalizeAnswer(a) === n)) i.aliases.push(s);
+    const n = famNorm(i);
+    if (!n || n === normalizeAnswer(i.label)) continue;
+    if (count.get(n) === 1 && !fullNames.has(n) && !i.aliases.some(a => normalizeAnswer(a) === n)) i.aliases.push(i.family);
   }
 }
 

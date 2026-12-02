@@ -73,6 +73,25 @@ Deno.test('a typed singular is never stretched into a stored plural', () => {
   assertEquals(singularCandidates('sausage dogs'), ['sausage dog']);
 });
 
+Deno.test('ambiguous -oes and -ses plurals find their singular', () => {
+  const veg = indexFromTiers(['tomato,potato,shoe,bus,horse', '', '', '']);
+  for (const [typed, want] of [['Tomatoes', 'Tomato'], ['potatoes', 'Potato'], ['shoes', 'Shoe'], ['buses', 'Bus'], ['horses', 'Horse']]) {
+    assertEquals(hit(veg, typed), want);
+  }
+});
+
+Deno.test('full names of bank painters stored by surname are accepted', async () => {
+  const src = await Deno.readTextFile(new URL('../js/questions.js', import.meta.url));
+  const painters = new Function(`${src}; return PROMPTS;`)().find(p => p.id === 'painters');
+  const index = indexFromTiers(painters.t);
+  assertEquals(hit(index, 'Jean-Auguste-Dominique Ingres'), 'Ingres');
+  assertEquals(hit(index, 'Ingres'), 'Ingres');
+  assertEquals(hit(index, 'Pierre-Auguste Renoir'), 'Renoir');
+  assertEquals(hit(index, 'J. M. W. Turner'), 'Turner');
+  // Any first name no longer works on its own: only the real full name.
+  assertEquals(hit(index, 'Paul Ingres'), null);
+});
+
 Deno.test('plural matching can be switched off per question', () => {
   const strict = indexFromTiers(['beagle', '', '', ''], { plurals: false });
   assertEquals(hit(strict, 'beagles'), null);

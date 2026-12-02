@@ -91,13 +91,15 @@ function resultOf(row, extra = {}) {
   };
 }
 
-// Saves an unmatched answer for admin review, merging repeats into one open item.
-// Text an admin has already rejected for this question is not raised again.
-async function queueForReview(q, questionId, norm, sample, payload) {
-  const { rows: rejected } = await q.query(
+async function wasRejected(q, questionId, norm) {
+  const { rows } = await q.query(
     `select 1 from question_review_queue where kind = 'unrecognised_answer' and question_id = $1 and normalized = $2 and status = 'rejected' limit 1`,
     [questionId, norm]);
-  if (rejected.length) return null;
+  return rows.length > 0;
+}
+
+// Saves an unmatched answer for admin review, merging repeats into one open item.
+async function queueForReview(q, questionId, norm, sample, payload) {
   const { rows: [row] } = await q.query(
     `insert into question_review_queue (kind, question_id, normalized, sample_text, payload)
      values ('unrecognised_answer', $1, $2, $3, $4)
@@ -108,8 +110,48 @@ async function queueForReview(q, questionId, norm, sample, payload) {
   return Number(row.id);
 }
 
+// The prompt a submission answers must really be in play for that player, right now:
+//   daily: the question is part of that challenge, and the challenge is today's (UTC)
+//   raid:  the question is that round's, the round is open (plus a small grace for network
+//          delay), the room is playing, and the player is in the room
+// The server never trusts the question id on its own.
+async function checkPrompt(q, { questionId, playerId, context, challengeId, raidRoundId }) {
+  if (context === 'daily') {
+    const { rows: [c] } = await q.query(
+      `select c.status, c.day = (now() at time zone 'utc')::date as is_today,
+              exists (select 1 from daily_challenge_questions dq where dq.challenge_id = c.id and dq.question_id = $2) as has_question
+         from daily_challenges c where c.id = $1`, [challengeId, questionId]);
+    if (!c) throw new ValidationError('unknown_challenge', 'That daily challenge does not exist');
+    if (!c.has_question) throw new ValidationError('wrong_question', 'That question is not part of this daily challenge');
+    if (!c.is_today || c.status === 'closed') throw new ValidationError('challenge_closed', 'That daily challenge is not open');
+  }
+  if (context === 'raid') {
+    const grace = Number((await config(q, 'raid')).grace_seconds ?? 2);
+    const { rows: [r] } = await q.query(
+      `select r.question_id, rm.status as room_status,
+              now() >= r.started_at as started,
+              now() <= r.ends_at + make_interval(secs => $3) as open,
+              exists (select 1 from raid_participants p where p.room_id = r.room_id and p.player_id = $2 and p.left_at is null) as is_member
+         from raid_rounds r join raid_rooms rm on rm.id = r.room_id where r.id = $1`, [raidRoundId, playerId, grace]);
+    if (!r) throw new ValidationError('unknown_round', 'That raid round does not exist');
+    if (r.question_id !== questionId) throw new ValidationError('wrong_question', 'That question is not this round\'s prompt');
+    if (!r.is_member) throw new ValidationError('not_in_room', 'Only players in this raid can answer');
+    if (r.room_status !== 'playing' || !r.started || !r.open) throw new ValidationError('round_closed', 'This round is not open for answers');
+  }
+}
+
+// The tier an answer scores at: the locked tier for this prompt if a valid one is given, else
+// the answer's provisional tier, else the configured default for answers without a tier.
+function tierFor(answer, scoring, tiersCfg) {
+  const locked = scoring?.tiers?.[String(answer.id)];
+  if (Number.isInteger(locked) && locked >= 0 && locked <= 3) return locked;
+  if (Number.isInteger(answer.provisional_tier)) return answer.provisional_tier;
+  const d = tiersCfg.default_tier;
+  return Number.isInteger(d) && d >= 0 && d <= 3 ? d : 1;
+}
+
 // scoring (optional): a locked scoring table for this prompt, { tiers: { [answerId]: tier } }.
-// Without it the answer's provisional tier is used. Points per tier come from scoring_config.
+// Points per tier come from scoring_config and never exceed 100.
 export async function submitAnswer(db, input, { scoring = null } = {}) {
   const { questionId, playerId, context, challengeId = null, raidRoundId = null } = input;
   if (!CONTEXTS.includes(context)) throw new ValidationError('invalid_context', `Unknown context "${context}"`);
@@ -127,12 +169,13 @@ export async function submitAnswer(db, input, { scoring = null } = {}) {
     const { rows: [question] } = await tx.query('select id, status, match_plurals from questions where id = $1', [questionId]);
     if (!question) throw new ValidationError('not_found', 'Question not found');
     if (!PLAYABLE.includes(question.status)) throw new ValidationError('not_playable', 'This question is not in play');
+    await checkPrompt(tx, { questionId, playerId, context, challengeId, raidRoundId });
 
     const prev = await previousSubmission(tx, { questionId, playerId, context, challengeId, raidRoundId });
     if (prev) return { ...resultOf(prev), outcome: 'duplicate', points: 0, previousOutcome: prev.outcome };
 
     const norm = normalizeAnswer(raw);
-    let outcome, answer = null, tier = null, points = 0, matchedBy = null, reviewId = null, closest = [];
+    let outcome, answer = null, tier = null, points = 0, matchedBy = null, review = null;
     if (!raw) {
       outcome = 'timeout';
     } else {
@@ -142,26 +185,21 @@ export async function submitAnswer(db, input, { scoring = null } = {}) {
         answer = found.answer;
         const tiersCfg = await config(tx, 'tiers');
         const pts = tiersCfg.points || [10, 30, 60, 100];
-        const locked = scoring?.tiers?.[String(answer.id)];
-        tier = locked ?? answer.provisional_tier ?? 0;
+        tier = tierFor(answer, scoring, tiersCfg);
         points = Math.min(100, Math.max(0, Number(pts[tier]) || 0));
         outcome = 'correct';
-      } else if (!norm) {
+      } else if (!norm || await wasRejected(tx, questionId, norm)) {
         outcome = 'incorrect';
       } else {
-        closest = nearMisses(await loadIndex(tx, questionId), norm).map(m => ({ answerId: m.id, answer: m.display, form: m.form, distance: m.distance }));
+        const closest = nearMisses(await loadIndex(tx, questionId), norm).map(m => ({ answerId: m.id, answer: m.display, form: m.form, distance: m.distance }));
         const { rows: [crowd] } = await tx.query(
           `select count(distinct player_id)::int as n from player_submissions
             where question_id = $1 and normalized = $2 and outcome in ('incorrect', 'unrecognised') and player_id <> $3`,
           [questionId, norm, playerId]);
         const players = crowd.n + 1;
         const reason = found.pending ? 'answer_pending_review' : closest.length ? 'close_to_known_answer' : players >= (vcfg.crowd_min_players ?? 3) ? 'given_by_several_players' : null;
-        if (reason) {
-          reviewId = await queueForReview(tx, questionId, norm, raw, {
-            reason, closest, players, pending_answer: found.pending ? { id: Number(found.pending.id), canonical: found.pending.canonical } : null,
-          });
-        }
-        outcome = reason && reviewId ? 'unrecognised' : 'incorrect';
+        if (reason) review = { reason, closest, players, pending_answer: found.pending ? { id: Number(found.pending.id), canonical: found.pending.canonical } : null };
+        outcome = review ? 'unrecognised' : 'incorrect';
       }
     }
 
@@ -171,25 +209,26 @@ export async function submitAnswer(db, input, { scoring = null } = {}) {
        on conflict do nothing returning *`,
       [questionId, playerId, context, challengeId, raidRoundId, raw, norm, answer ? answer.id : null, outcome, tier, points]);
     if (!row) {
-      // Another submission from this player landed first.
+      // Another submission from this player landed first. Nothing else is recorded for this one.
       const first = await previousSubmission(tx, { questionId, playerId, context, challengeId, raidRoundId });
       return { ...resultOf(first), outcome: 'duplicate', points: 0, previousOutcome: first.outcome };
     }
-
-    let sharedWith = null;
-    if (context === 'raid' && answer) {
-      const { rows: [s] } = await tx.query(
-        `select count(distinct player_id)::int as n from player_submissions
-          where raid_round_id = $1 and answer_id = $2 and player_id <> $3 and outcome = 'correct'`,
-        [raidRoundId, answer.id, playerId]);
-      sharedWith = s.n;
-    }
-    return {
-      ...resultOf(row),
-      display: answer ? answer.canonical : null,
-      matchedBy,
-      reviewId,
-      ...(context === 'raid' ? { sharedWith } : {}),
-    };
+    // Queued only once the submission is really stored, so review counts match real answers.
+    const reviewId = review ? await queueForReview(tx, questionId, norm, raw, review) : null;
+    return { ...resultOf(row), display: answer ? answer.canonical : null, matchedBy, reviewId };
   });
+}
+
+// Answers given in a raid round, counted per answer (spelling variants of one answer count as
+// one). Run when the round closes, so every player's answer is in: the result doesn't depend on
+// who answered first. loneFind marks correct answers that exactly one player gave.
+export async function raidRoundAnswers(db, raidRoundId) {
+  const { rows } = await db.query(
+    `with correct as (
+       select player_id, answer_id, id, points from player_submissions
+        where raid_round_id = $1 and context = 'raid' and outcome = 'correct')
+     select c.id as submission_id, c.player_id, c.answer_id, c.points,
+            (select count(distinct c2.player_id) from correct c2 where c2.answer_id = c.answer_id)::int as players
+       from correct c order by c.id`, [raidRoundId]);
+  return rows.map(r => ({ submissionId: Number(r.submission_id), playerId: r.player_id, answerId: Number(r.answer_id), points: r.points, players: r.players, loneFind: r.players === 1 }));
 }

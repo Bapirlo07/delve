@@ -8,7 +8,7 @@
 
 import { normalizeAnswer, displayName } from './normalize.js';
 
-export { normalizeAnswer };
+export { normalizeAnswer, displayName };
 
 const MIN_PLURAL_WORD = 4;
 
@@ -23,6 +23,8 @@ export function singularCandidates(norm) {
   const swap = w => [...words.slice(0, -1), w].join(' ');
   if (last.endsWith('ies') && last.length > 4) return [swap(last.slice(0, -3) + 'y')];
   if (/(ches|shes|xes|zes|sses)$/.test(last)) return [swap(last.slice(0, -2))];
+  // "-oes" and "-ses" are ambiguous ("tomatoes"/"shoes", "buses"/"horses"): try both.
+  if (/(oes|ses)$/.test(last)) return [swap(last.slice(0, -2)), swap(last.slice(0, -1))];
   if (last.endsWith('s') && !/(ss|us|is|os)$/.test(last)) return [swap(last.slice(0, -1))];
   return [];
 }

@@ -2,7 +2,7 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { createTestDb } from './helpers/db.js';
 import { createQuestion, setStatus, approveQuestion, setAnswerActive, getQuestion, QuestionBankError } from '../engine/question-bank.js';
-import { submitAnswer, ValidationError } from '../engine/validate.js';
+import { submitAnswer, raidRoundAnswers, ValidationError } from '../engine/validate.js';
 import { listReviewItems, acceptAsAlias, acceptAsNewAnswer, rejectItem } from '../engine/review.js';
 
 const ANSWERS = [
@@ -18,7 +18,8 @@ async function setup() {
   const q = await createQuestion(db, { text: 'Name a planet in our solar system', category: 'science', answers: ANSWERS });
   await setStatus(db, q.id, 'reviewing');
   await approveQuestion(db, q.id);
-  const { rows: [c] } = await db.query(`insert into daily_challenges (day) values ('2027-01-01') returning id`);
+  const { rows: [c] } = await db.query(`insert into daily_challenges (day) values ((now() at time zone 'utc')::date) returning id`);
+  await db.query(`insert into daily_challenge_questions (challenge_id, position, question_id, scoring) values ($1, 1, $2, '{}')`, [c.id, q.id]);
   return { db, questionId: q.id, challengeId: Number(c.id) };
 }
 
@@ -203,20 +204,93 @@ Deno.test('a rejected answer is not raised for review again', async () => {
   assertEquals((await listReviewItems(s.db, { kind: 'unrecognised_answer' })).length, 0);
 });
 
-Deno.test('in a raid, a player learns whether someone else gave the same answer', async () => {
-  const s = await setup();
-  const { rows: [room] } = await s.db.query(`insert into raid_rooms (code, host_id) values ('ABCD', $1) returning id`, [player()]);
+// A playing raid room with one open round on the question, and its players.
+async function raidRound(s, { players = 3, startedAgo = 5, length = 25 } = {}) {
+  const ids = Array.from({ length: players }, () => player());
+  const code = Array.from({ length: 4 }, () => String.fromCharCode(65 + Math.floor(Math.random() * 26))).join('');
+  const { rows: [room] } = await s.db.query(`insert into raid_rooms (code, host_id, status) values ($2, $1, 'playing') returning id`, [ids[0], code]);
+  for (const id of ids) await s.db.query(`insert into raid_participants (room_id, player_id, display_name) values ($1, $2, 'Raider')`, [room.id, id]);
   const { rows: [round] } = await s.db.query(
-    `insert into raid_rounds (room_id, position, question_id, scoring, started_at, ends_at) values ($1, 1, $2, '{}', now(), now() + interval '25 seconds') returning id`,
-    [room.id, s.questionId]);
-  const raid = (raw, p = player()) => submitAnswer(s.db, { questionId: s.questionId, playerId: p, context: 'raid', raidRoundId: Number(round.id), raw });
-  assertEquals((await raid('Mars')).sharedWith, 0);
-  assertEquals((await raid('mars')).sharedWith, 1);
-  assertEquals((await raid('Neptune')).sharedWith, 0);
-  // A spelling variant of the same answer is the same answer.
-  assertEquals((await raid('the earth')).sharedWith, 0);
-  assertEquals((await raid('Terra')).sharedWith, 1);
+    `insert into raid_rounds (room_id, position, question_id, scoring, started_at, ends_at)
+     values ($1, 1, $2, '{}', now() - make_interval(secs => $3), now() - make_interval(secs => $3) + make_interval(secs => $4)) returning id`,
+    [room.id, s.questionId, startedAgo, length]);
+  const answer = (raw, p, questionId = s.questionId) => submitAnswer(s.db, { questionId, playerId: p, context: 'raid', raidRoundId: Number(round.id), raw });
+  return { ids, roomId: room.id, roundId: Number(round.id), answer };
+}
+
+Deno.test('lone finds are counted per answer once the round is in, whoever answered first', async () => {
+  const s = await setup();
+  const r = await raidRound(s, { players: 4 });
+  await r.answer('Mars', r.ids[0]);
+  await r.answer('Neptune', r.ids[1]);
+  await r.answer('the red planet? no: mars', r.ids[2]);
+  await r.answer('mars', r.ids[3]);
+  const counts = await raidRoundAnswers(s.db, r.roundId);
+  const byPlayer = Object.fromEntries(counts.map(c => [c.playerId, c]));
+  assertEquals(byPlayer[r.ids[0]].loneFind, false);
+  assertEquals(byPlayer[r.ids[0]].players, 2);
+  assertEquals(byPlayer[r.ids[1]].loneFind, true);
+  assertEquals(byPlayer[r.ids[3]].loneFind, false);
+  assertEquals(byPlayer[r.ids[2]], undefined);
+});
+
+Deno.test('spelling variants of one answer are the same answer for lone finds', async () => {
+  const s = await setup();
+  const r = await raidRound(s, { players: 2 });
+  await r.answer('the earth', r.ids[0]);
+  await r.answer('Terra', r.ids[1]);
+  const counts = await raidRoundAnswers(s.db, r.roundId);
+  assertEquals(counts.map(c => [c.players, c.loneFind]), [[2, false], [2, false]]);
+  assertEquals((await r.answer('Saturn', r.ids[0])).outcome, 'duplicate');
+});
+
+Deno.test('a raid answer must be for that round\'s question, in time, from a player in the room', async () => {
+  const s = await setup();
+  const other = await createQuestion(s.db, { text: 'Name a dog breed', category: 'nature', answers: ['Beagle', 'Poodle', 'Pug', 'Boxer', 'Husky', 'Corgi', 'Akita', 'Whippet'] });
+  await setStatus(s.db, other.id, 'reviewing');
+  await approveQuestion(s.db, other.id);
+  const r = await raidRound(s, { players: 2 });
+  await assertRejects(() => r.answer('Beagle', r.ids[0], other.id), ValidationError, "not this round's prompt");
+  await assertRejects(() => r.answer('Mars', player()), ValidationError, 'Only players in this raid');
+  const late = await raidRound(s, { players: 1, startedAgo: 40, length: 25 });
+  await assertRejects(() => late.answer('Mars', late.ids[0]), ValidationError, 'not open');
+  // A couple of seconds of network delay are allowed.
+  const justEnded = await raidRound(s, { players: 1, startedAgo: 26, length: 25 });
+  assertEquals((await justEnded.answer('Mars', justEnded.ids[0])).outcome, 'correct');
+  await s.db.query(`update raid_participants set left_at = now() where player_id = $1`, [r.ids[1]]);
+  await assertRejects(() => r.answer('Mars', r.ids[1]), ValidationError, 'Only players in this raid');
+});
+
+Deno.test('a daily answer must be for a question in today\'s challenge', async () => {
+  const s = await setup();
+  const other = await createQuestion(s.db, { text: 'Name a dog breed', category: 'nature', answers: ['Beagle', 'Poodle', 'Pug', 'Boxer', 'Husky', 'Corgi', 'Akita', 'Whippet'] });
+  await setStatus(s.db, other.id, 'reviewing');
+  await approveQuestion(s.db, other.id);
+  await assertRejects(() => submitAnswer(s.db, { questionId: other.id, playerId: player(), context: 'daily', challengeId: s.challengeId, raw: 'Beagle' }), ValidationError, 'not part of this daily challenge');
+  const { rows: [old] } = await s.db.query(`insert into daily_challenges (day) values ((now() at time zone 'utc')::date - 1) returning id`);
+  await s.db.query(`insert into daily_challenge_questions (challenge_id, position, question_id, scoring) values ($1, 1, $2, '{}')`, [old.id, s.questionId]);
+  await assertRejects(() => submitAnswer(s.db, { questionId: s.questionId, playerId: player(), context: 'daily', challengeId: Number(old.id), raw: 'Mars' }), ValidationError, 'not open');
+  await assertRejects(() => submitAnswer(s.db, { questionId: s.questionId, playerId: player(), context: 'daily', challengeId: 999999, raw: 'Mars' }), ValidationError, 'does not exist');
+});
+
+Deno.test('a double-tapped wrong answer is counted once for review', async () => {
+  const s = await setup();
   const p = player();
-  await raid('Jupiter', p);
-  assertEquals((await raid('Saturn', p)).outcome, 'duplicate');
+  const [a, b] = await Promise.all([daily(s, 'Neptun', p), daily(s, 'Neptun', p)]);
+  assertEquals([a.outcome, b.outcome].sort(), ['duplicate', 'unrecognised']);
+  const [item] = await listReviewItems(s.db, { kind: 'unrecognised_answer' });
+  assertEquals(item.occurrences, 1);
+});
+
+Deno.test('answers without a tier score the configured default; a bad locked tier is ignored', async () => {
+  const db = await createTestDb();
+  const q = await createQuestion(db, { text: 'Name a chess piece on the board', category: 'general-knowledge', answers: ['King', 'Queen', 'Rook', 'Bishop', 'Knight', 'Pawn', 'Castle', 'Horse'] });
+  await setStatus(db, q.id, 'reviewing');
+  await approveQuestion(db, q.id);
+  const go = (raw, opts) => submitAnswer(db, { questionId: q.id, playerId: player(), context: 'practice', raw }, opts);
+  assertEquals([(await go('King')).tier, (await go('King')).points], [1, 30]);
+  const king = (await getQuestion(db, q.id)).answers.find(a => a.canonical === 'King');
+  assertEquals((await go('King', { scoring: { tiers: { [king.id]: 7 } } })).points, 30);
+  assertEquals((await go('King', { scoring: { tiers: { [king.id]: 'gold' } } })).points, 30);
+  assertEquals((await go('King', { scoring: { tiers: { [king.id]: 3 } } })).points, 100);
 });

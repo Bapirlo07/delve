@@ -102,6 +102,10 @@ Outcomes stored in `player_submissions`:
 | `duplicate` | The player already answered this daily prompt or Raid round. Their first answer stands. |
 | `timeout` | No answer before the candle went out. |
 
-In Raid rounds the result also says how many other players gave the same answer (`sharedWith`), counted by answer rather than by spelling. This is the basis for the Lone Find bonus.
+Before any lookup, the server checks the prompt is really in play for that player: a daily answer must be for a question in today's (UTC) challenge, and a Raid answer must be for that round's question, from a player in the room, while the round is open (plus a 2-second grace for network delay, configurable). The server never trusts a question id on its own.
+
+Answers without a tier score the configured `default_tier` (Silver). A locked scoring table overrides tiers, but only with valid tiers 0–3.
+
+Lone Finds are counted with `raidRoundAnswers()` once a Raid round is in, per answer rather than per spelling, so the result never depends on who answered first.
 
 Admins resolve unrecognised answers (`engine/review.js`): accept as a spelling of an existing answer, accept as a new answer with a tier, or reject. Accepting re-labels earlier submissions of that text as correct, so rarity statistics include them; points already awarded don't change. Rejected text is not raised again for that question.

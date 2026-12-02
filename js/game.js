@@ -64,8 +64,12 @@
   }
   function rarest(p, exclude) {
     const rnd = mulberry32(strHash(p.id + dayKey()));
+    // Same capitalisation as the matcher's display names, and compared by normalised form, so the
+    // player's own answer is never shown back to them as a "rarest find".
+    const show = x => (matcher() ? matcher().displayName(x) : (/[A-Z]/.test(x) ? x : titleCase(x)));
+    const skip = exclude ? norm(exclude) : null;
     const names = g => (p.t[g] || '').split(',').map(e => e.split('|')[0].trim()).filter(Boolean)
-      .map(x => (/[A-Z]/.test(x) ? x : titleCase(x))).filter(x => x !== exclude);
+      .map(show).filter(x => norm(x) !== skip);
     let out = shuffle(names(3), rnd).slice(0, 3).map(d => ({ d, tier: 3 }));
     if (out.length < 3) out = out.concat(shuffle(names(2), rnd).slice(0, 3 - out.length).map(d => ({ d, tier: 2 })));
     return out;
