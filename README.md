@@ -51,6 +51,10 @@ node tools/generate-daily.mjs --dry --no-ai
 
 Flags: `--days N` (how many days ahead), `--no-ai`, `--dry` (print, don't write), `--force` (rebuild existing days).
 
+## Question engine
+
+A Supabase (Postgres) backend for the question bank, real-player rarity, Raid mode and an admin dashboard is being built in milestones. See [docs/architecture.md](docs/architecture.md) for the design and [docs/setup.md](docs/setup.md) to set it up. Tests run with `deno task test`.
+
 ## Project layout
 
 ```
@@ -62,6 +66,11 @@ js/questions.js       built-in question bank
 js/audio.js           synthesized sound effects
 js/pixel.js           pixel-art icons
 sw.js                 offline support
-tools/                daily question generator
+tools/                daily question generator, seed builder, local database
 data/                 generated question files
+engine/               question engine logic shared by server, tools and tests
+supabase/migrations/  database schema
+supabase/seed.sql     starting questions for the database
+tests/                automated tests (deno task test)
+docs/                 architecture and setup
 ```
