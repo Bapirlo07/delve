@@ -28,11 +28,24 @@ jobs:
         with:
           node-version: 20
 
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      # With a database, days come from the scheduler (approved questions, cooldowns, locked
+      # scoring). Without one, the original generator builds the files from Wikidata and Gemini.
       - name: Build question files
-        run: node tools/generate-daily.mjs --days 2 ${{ inputs.rebuild && '--force' || '' }}
         env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          REBUILD: ${{ inputs.rebuild && '--force' || '' }}
+        run: |
+          if [ -n "$SUPABASE_DB_URL" ]; then
+            deno task schedule-daily
+          else
+            node tools/generate-daily.mjs --days 2 $REBUILD
+          fi
 
       - name: Commit new questions
         run: |

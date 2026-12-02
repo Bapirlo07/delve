@@ -1,0 +1,177 @@
+import { assert, assertEquals, assertRejects } from '@std/assert';
+import { createTestDb } from './helpers/db.js';
+import { createQuestion, setStatus, approveQuestion } from '../engine/question-bank.js';
+import { submitAnswer } from '../engine/validate.js';
+import { indexFromTiers, lookup } from '../engine/match.js';
+import {
+  selectQuestions, scheduleDay, scheduleAhead, lockDue, getDailyChallenge, challengeToDailyFile, practicePicks,
+  currentDay, addDays, SchedulerError,
+} from '../engine/scheduler.js';
+
+const CATS = ['geography', 'science', 'history', 'sport', 'entertainment', 'computing', 'nature', 'general-knowledge'];
+const WORDS = ['river', 'mountain', 'island', 'desert', 'planet', 'element', 'emperor', 'battle', 'stadium', 'trophy', 'film', 'album',
+  'language', 'browser', 'mammal', 'bird', 'fruit', 'gemstone', 'instrument', 'dance', 'cheese', 'bridge', 'volcano', 'treaty',
+  'opera', 'compiler', 'insect', 'spice', 'castle', 'comet', 'tribe', 'glacier', 'canyon', 'galaxy', 'dynasty', 'sculpture'];
+
+// Creates n approved questions spread over categories and difficulties, with distinct wording
+// and answers, so none of them are related.
+async function bank(db, n, { approve = true } = {}) {
+  const ids = [];
+  for (let i = 0; i < n; i++) {
+    const w = WORDS[i];
+    const answers = Array.from({ length: 8 }, (_, k) => ({ canonical: `${w} ${k} ${i}`, provisionalTier: k % 4 }));
+    const q = await createQuestion(db, { text: `Name a famous ${w}`, category: CATS[i % CATS.length], difficulty: (i % 3) + 1, answers });
+    if (approve) { await setStatus(db, q.id, 'reviewing'); await approveQuestion(db, q.id); }
+    ids.push(q.id);
+  }
+  return ids;
+}
+
+const cand = (id, category, difficulty, extra = {}) => ({ id, category, difficulty, uses: [], related: [], ...extra });
+const CFG = { questions: 7, cooldown_days: 30, max_per_category: 2, difficulty_mix: [2, 3, 2], variant_cooldown_days: 14 };
+
+Deno.test('a day has seven different questions with the configured difficulty mix and category limit', () => {
+  const candidates = Array.from({ length: 24 }, (_, i) => cand(`q${i}`, CATS[i % 4], (i % 3) + 1));
+  const { ids, relaxed } = selectQuestions({ day: '2027-03-01', candidates, usage: new Map(), cfg: CFG });
+  assertEquals(ids.length, 7);
+  assertEquals(new Set(ids).size, 7);
+  assertEquals(relaxed, []);
+  const picked = ids.map(id => candidates.find(c => c.id === id));
+  assertEquals([1, 2, 3].map(d => picked.filter(c => c.difficulty === d).length), [2, 3, 2]);
+  for (const c of CATS.slice(0, 4)) assert(picked.filter(p => p.category === c).length <= 2);
+});
+
+Deno.test('the same inputs always give the same day', () => {
+  const candidates = Array.from({ length: 30 }, (_, i) => cand(`q${i}`, CATS[i % 8], (i % 3) + 1));
+  const a = selectQuestions({ day: '2027-03-01', candidates, usage: new Map(), cfg: CFG });
+  const b = selectQuestions({ day: '2027-03-01', candidates: [...candidates].reverse(), usage: new Map(), cfg: CFG });
+  assertEquals(a.ids, b.ids);
+  const other = selectQuestions({ day: '2027-03-02', candidates, usage: new Map(), cfg: CFG });
+  assert(other.ids.join() !== a.ids.join());
+});
+
+Deno.test('questions used within the cooldown are skipped, and unused ones come first', () => {
+  const candidates = Array.from({ length: 16 }, (_, i) => cand(`q${i}`, CATS[i % 8], (i % 3) + 1));
+  candidates[0].uses = ['2027-02-20'];
+  candidates[1].uses = ['2027-03-25'];
+  candidates[2].uses = ['2026-12-01'];
+  const { ids } = selectQuestions({ day: '2027-03-01', candidates, usage: new Map(), cfg: CFG });
+  assert(!ids.includes('q0'), 'used 9 days before');
+  assert(!ids.includes('q1'), 'already scheduled 24 days after');
+  assert(!ids.includes('q2'), 'used long ago, so fresh ones go first');
+});
+
+Deno.test('overlapping questions never share a day; recent variants wait', () => {
+  const candidates = Array.from({ length: 20 }, (_, i) => cand(`q${i}`, CATS[i % 8], (i % 3) + 1));
+  for (let i = 0; i < 20; i += 2) {
+    candidates[i].related = [{ id: `q${i + 1}`, kind: 'overlap' }];
+    candidates[i + 1].related = [{ id: `q${i}`, kind: 'overlap' }];
+  }
+  const { ids } = selectQuestions({ day: '2027-03-01', candidates, usage: new Map(), cfg: CFG });
+  for (let i = 0; i < 20; i += 2) assert(!(ids.includes(`q${i}`) && ids.includes(`q${i + 1}`)));
+
+  const fresh = Array.from({ length: 16 }, (_, i) => cand(`v${i}`, CATS[i % 8], (i % 3) + 1));
+  fresh[0].related = [{ id: 'old', kind: 'variant' }];
+  const usage = new Map([['old', ['2027-02-25']]]);
+  assert(!selectQuestions({ day: '2027-03-01', candidates: fresh, usage, cfg: CFG }).ids.includes('v0'));
+});
+
+Deno.test('categories used yesterday are picked last', () => {
+  const candidates = Array.from({ length: 16 }, (_, i) => cand(`q${i}`, CATS[i % 8], (i % 3) + 1));
+  const { ids } = selectQuestions({ day: '2027-03-01', candidates, usage: new Map(), yesterday: ['geography', 'science'], cfg: { ...CFG, difficulty_mix: [0, 0, 0] } });
+  const cats = ids.map(id => candidates.find(c => c.id === id).category);
+  assert(!cats.includes('geography') && !cats.includes('science'));
+});
+
+Deno.test('rules relax one at a time when the bank is small, and the day records it', () => {
+  // Only two categories and one difficulty: the mix and the category limit can't both hold.
+  const candidates = Array.from({ length: 8 }, (_, i) => cand(`q${i}`, CATS[i % 2], 2));
+  const { ids, relaxed } = selectQuestions({ day: '2027-03-01', candidates, usage: new Map(), cfg: CFG });
+  assertEquals(ids.length, 7);
+  assertEquals(relaxed, ['difficulty_mix', 'category_limit']);
+  // Everything used recently: the cooldown is the last rule to give.
+  const used = Array.from({ length: 7 }, (_, i) => cand(`u${i}`, CATS[i], (i % 3) + 1, { uses: ['2027-02-27'] }));
+  assertEquals(selectQuestions({ day: '2027-03-01', candidates: used, usage: new Map(), cfg: CFG }).relaxed.at(-1), 'cooldown');
+});
+
+Deno.test('too few approved questions: no day is made, with a clear reason', () => {
+  const candidates = Array.from({ length: 5 }, (_, i) => cand(`q${i}`, CATS[i], 1));
+  const e = (() => { try { selectQuestions({ day: '2027-03-01', candidates, usage: new Map(), cfg: CFG }); } catch (err) { return err; } })();
+  assert(e instanceof SchedulerError);
+  assertEquals(e.code, 'not_enough_questions');
+});
+
+Deno.test('scheduling creates the day once, records usage and publishes the questions', async () => {
+  const db = await createTestDb();
+  await bank(db, 16);
+  const day = await currentDay(db);
+  const a = await scheduleDay(db, day);
+  assertEquals(a.created, true);
+  assertEquals(a.questions.length, 7);
+  const again = await scheduleDay(db, day);
+  assertEquals([again.created, again.challengeId], [false, a.challengeId]);
+  const { rows } = await db.query(`select q.status, q.times_used, to_char(q.last_used_on, 'YYYY-MM-DD') as last from questions q
+    join daily_challenge_questions dq on dq.question_id = q.id where dq.challenge_id = $1`, [a.challengeId]);
+  assert(rows.every(r => r.status === 'published' && r.times_used === 1 && r.last === day));
+  const usage = await db.query(`select count(*)::int n from question_usage where challenge_id = $1`, [a.challengeId]);
+  assertEquals(usage.rows[0].n, 7);
+});
+
+Deno.test('unapproved questions are never scheduled, even when that means no day', async () => {
+  const db = await createTestDb();
+  await bank(db, 5);
+  await bank(db, 10, { approve: false }).catch(() => {});
+  await assertRejects(() => scheduleDay(db, '2027-03-01'), SchedulerError, 'Approve more questions');
+  assertEquals((await db.query('select count(*)::int n from daily_challenges')).rows[0].n, 0);
+});
+
+Deno.test('days ahead respect the cooldown between each other', async () => {
+  const db = await createTestDb();
+  await bank(db, 30);
+  const days = await scheduleAhead(db, { from: '2027-03-01' });
+  assertEquals(days.map(d => d.day), ['2027-03-01', '2027-03-02', '2027-03-03', '2027-03-04']);
+  const all = days.flatMap(d => d.questions);
+  assertEquals(new Set(all).size, 28);
+});
+
+Deno.test('every player gets the same challenge, and it shows prompts but no answers', async () => {
+  const db = await createTestDb();
+  await bank(db, 16);
+  const day = await currentDay(db);
+  await scheduleDay(db, day);
+  const a = await getDailyChallenge(db, day);
+  const b = await getDailyChallenge(db, day);
+  assertEquals(a, b);
+  assertEquals(a.prompts.length, 7);
+  assert(!JSON.stringify(a).includes(' 0 '), 'no answer text');
+});
+
+Deno.test('scoring is locked through tomorrow, and the daily file matches the locked tiers', async () => {
+  const db = await createTestDb();
+  await bank(db, 30);
+  const today = await currentDay(db);
+  await scheduleAhead(db, { from: today });
+  assertEquals(await lockDue(db), [today, addDays(today, 1)]);
+  await assertRejects(() => challengeToDailyFile(db, addDays(today, 2)), SchedulerError, 'locked');
+  const file = await challengeToDailyFile(db, today);
+  assertEquals(file.prompts.length, 7);
+  // The game can play it: an answer from the file matches, and it's the same tier the server scores.
+  const first = (await getDailyChallenge(db, today)).prompts[0];
+  const prompt = file.prompts[0];
+  const name = prompt.t.find(x => x).split(',')[0].split('|')[0];
+  const hit = lookup(indexFromTiers(prompt.t), name).entry;
+  const r = await submitAnswer(db, { questionId: first.questionId, playerId: crypto.randomUUID(), context: 'daily', challengeId: (await getDailyChallenge(db, today)).challengeId, raw: name });
+  assertEquals([r.outcome, r.tier], ['correct', hit.tier]);
+});
+
+Deno.test('practice picks questions the player has not seen first', async () => {
+  const db = await createTestDb();
+  const ids = await bank(db, 10);
+  const player = crypto.randomUUID();
+  for (const id of ids.slice(0, 7)) {
+    await submitAnswer(db, { questionId: id, playerId: player, context: 'practice', raw: 'nothing' });
+  }
+  const picks = await practicePicks(db, { playerId: player, count: 3 });
+  assertEquals(picks.map(p => p.seenBefore), [false, false, false]);
+  assert(picks.every(p => ids.slice(7).includes(p.questionId)));
+});

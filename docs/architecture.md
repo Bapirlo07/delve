@@ -72,7 +72,7 @@ Row-level security is on for every table. Anonymous users can read categories an
 2. **Done.** Wikidata import into the database: entity IDs, aliases, source and licence (Wikidata is CC0), caching, retries and rate limits.
 3. **Done.** Answer validation: normalisation, exact and alias matching, outcomes (correct, incorrect, duplicate, unrecognised), review queue. No automatic fuzzy acceptance.
 4. **Done.** Rarity: distinct-player counts, rolling window, Bayesian smoothing toward the provisional tier, minimum samples, snapshots.
-5. Daily scheduler: 7 approved questions per UTC day, 30-day cooldown, category rotation, difficulty balance, answer-overlap checks, generated ahead and locked.
+5. **Done.** Daily scheduler: 7 approved questions per UTC day, 30-day cooldown, category rotation, difficulty balance, answer-overlap checks, generated ahead and locked.
 6. Gemini batches through a server function: JSON schema, validation, duplicate checks, review queue.
 7. Raid Mode: rooms, synchronised rounds, server timer, Lone Find bonus on canonical answers, reconnects.
 8. Admin dashboard (`admin.html`): browse, edit, approve, review unrecognised answers, trigger jobs, import and export.
@@ -121,3 +121,20 @@ Admins resolve unrecognised answers (`engine/review.js`): accept as a spelling o
 - **History:** every calculation is saved in `rarity_snapshots`, and the current per-answer counts in `answer_statistics`. `deno task refresh-rarity` (run nightly by the Rarity refresh Action) refreshes all playable questions.
 - **Locked scoring:** `lockDailyScoring()` freezes the tiers and points of every prompt in a daily challenge before it starts, and daily answers are refused until it is locked. `lockRaidRoundScoring()` does the same for a Raid round using the whole player population, never just the room. Later changes to rarity or points don't affect a locked challenge or round.
 - **Practice** scores against the latest snapshot, or the provisional tiers if there is none yet.
+
+## Daily scheduler (Milestone 5)
+
+`engine/scheduler.js` builds each day's challenge from approved questions. Settings are in `scoring_config` under `daily`.
+
+- **Day boundary:** UTC, shifted by `reset_utc_hour` (0).
+- **Questions per day:** `questions` (7), never repeated within the day.
+- **Cooldown:** a question isn't used within `cooldown_days` (30) of another day it's on. Duplicates and overlapping answer sets share that cooldown and never share a day. Close variants wait `variant_cooldown_days` (14).
+- **Variety:** at most `max_per_category` (2) per category, and categories used yesterday are picked last. The day aims for `difficulty_mix` (2 easy, 3 medium, 2 hard).
+- **Freshness:** never-used questions come first, then the least recently used. Ties are broken by the date and each question's id, so a day can always be rebuilt the same way.
+- **Fallback:** when the bank can't meet every rule, the rules relax in this order: difficulty mix, category limit, variant cooldown, cooldown. Each day records what was relaxed in `daily_challenges.selection`. Unapproved questions are never used. If even that can't fill a day, nothing is created and the job reports how many more approved questions are needed.
+- **Ahead of time:** `scheduleAhead` creates today and the next `days_ahead` (3) days. A day that already exists is never changed. `lockDue` locks scoring for every day up to tomorrow.
+- **Same for everyone:** one row per day. `getDailyChallenge` returns prompt texts only.
+- **Static game:** once `SUPABASE_DB_URL` is set, the daily Action runs `deno task schedule-daily` instead of the Wikidata generator, and writes `data/daily/<day>.json` from each locked day.
+- **Practice:** `practicePicks` gives a player questions they haven't answered, unseen ones first.
+
+With the starting bank (28 approved questions, none marked hard), the difficulty mix can't be met, and the cooldown must relax from day 5. Approving the Wikidata questions waiting for review, and Milestone 6's Gemini batches, are what fix that.
