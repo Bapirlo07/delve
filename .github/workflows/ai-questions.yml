@@ -1,0 +1,65 @@
+name: AI question batches
+
+# Asks Gemini for new questions and saves them as pending, for an admin to review. Nothing
+# generated is published automatically. Runs any batches queued from the admin dashboard, then
+# one new batch for the category with the fewest playable questions.
+on:
+  schedule:
+    - cron: '0 4 * * 3'
+  workflow_dispatch:
+    inputs:
+      category:
+        description: Category slug (empty picks the one with the fewest playable questions)
+        required: false
+        default: ''
+      count:
+        description: How many questions to ask for (1 to 20)
+        required: false
+        default: '5'
+      dry_run:
+        description: Dry run (generate into a throwaway copy and print the results; works without a database)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-questions
+  cancel-in-progress: false
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Generate questions for review
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          CATEGORY: ${{ inputs.category }}
+          COUNT: ${{ inputs.count }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          CATEGORY="$(echo "$CATEGORY" | xargs)"
+          COUNT="$(echo "$COUNT" | xargs)"
+          if [ -n "$CATEGORY" ] && ! [[ "$CATEGORY" =~ ^[a-z0-9-]+$ ]]; then
+            echo "Category must be a slug such as general-knowledge or science (got \"$CATEGORY\")."
+            exit 1
+          fi
+          if [ -n "$COUNT" ] && ! [[ "$COUNT" =~ ^[0-9]+$ ]]; then
+            echo "Count must be a whole number (got \"$COUNT\")."
+            exit 1
+          fi
+          ARGS=()
+          if [ "$DRY_RUN" = "true" ]; then ARGS+=(--local); fi
+          if [ -n "$CATEGORY" ]; then ARGS+=(--category "$CATEGORY"); fi
+          if [ -n "$COUNT" ]; then ARGS+=(--count "$COUNT"); fi
+          deno task generate-questions "${ARGS[@]}"
