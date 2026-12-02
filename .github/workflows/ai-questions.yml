@@ -48,8 +48,18 @@ jobs:
           COUNT: ${{ inputs.count }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          ARGS=""
-          if [ "$DRY_RUN" = "true" ]; then ARGS="--local"; fi
-          if [ -n "$CATEGORY" ]; then ARGS="$ARGS --category $CATEGORY"; fi
-          if [ -n "$COUNT" ]; then ARGS="$ARGS --count $COUNT"; fi
-          deno task generate-questions $ARGS
+          CATEGORY="$(echo "$CATEGORY" | xargs)"
+          COUNT="$(echo "$COUNT" | xargs)"
+          if [ -n "$CATEGORY" ] && ! [[ "$CATEGORY" =~ ^[a-z0-9-]+$ ]]; then
+            echo "Category must be a slug such as general-knowledge or science (got \"$CATEGORY\")."
+            exit 1
+          fi
+          if [ -n "$COUNT" ] && ! [[ "$COUNT" =~ ^[0-9]+$ ]]; then
+            echo "Count must be a whole number (got \"$COUNT\")."
+            exit 1
+          fi
+          ARGS=()
+          if [ "$DRY_RUN" = "true" ]; then ARGS+=(--local); fi
+          if [ -n "$CATEGORY" ]; then ARGS+=(--category "$CATEGORY"); fi
+          if [ -n "$COUNT" ]; then ARGS+=(--count "$COUNT"); fi
+          deno task generate-questions "${ARGS[@]}"

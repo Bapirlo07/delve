@@ -80,7 +80,7 @@ ${avoid.map(a => `  - ${a}`).join('\n') || '  (none yet)'}
 Return JSON only.`;
 }
 
-const SUBJECTIVE = /\b(best|worst|favou?rites?|greatest|most popular|your|you think|should|underrated|overrated|beautiful|interesting|coolest|funniest)\b/i;
+const SUBJECTIVE = /\b(best|worst|favou?rites?|greatest|most popular|you think|should|underrated|overrated|beautiful|interesting|coolest|funniest)\b/i;
 const TIME_SENSITIVE = /\b(current(ly)?|recent(ly)?|this year|last year|today|latest|nowadays|upcoming|20[2-9]\d)\b/i;
 const UNSAFE_SPARQL = /\b(SERVICE|INSERT|DELETE|LOAD|CLEAR|DROP|CREATE)\b/i;
 const TIERS = ['copper', 'silver', 'gold', 'relic'];
@@ -191,11 +191,17 @@ export async function queueBatch(db, { category = null, count = null, actor = nu
 // Returns the job's result; failures are recorded on the job and returned, not thrown.
 export async function runBatch(db, { category = null, count = null, actor = null, jobId = null } = {}, deps = {}) {
   const cfg = await aiConfig(db);
+  // With AI switched off nothing is touched: no job is created, and queued batches stay queued
+  // until it's switched back on.
+  if (!cfg.enabled) return { jobId, status: 'skipped', code: 'disabled', error: 'AI generation is turned off (scoring_config ai.enabled)', created: [], rejected: [] };
   const cat = category || await pickCategory(db);
   const n = Math.max(1, Math.min(20, Math.trunc(Number(count ?? cfg.batch_size)) || 5));
   let id = jobId;
   if (id) {
-    await db.query(`update ai_content_jobs set status = 'running', started_at = now() where id = $1`, [id]);
+    // Claim the batch: only one runner can move it from queued to running.
+    const { rows } = await db.query(
+      `update ai_content_jobs set status = 'running', started_at = now() where id = $1 and status = 'queued' returning id`, [id]);
+    if (!rows.length) return { jobId: id, status: 'skipped', code: 'already_claimed', error: 'Another run already took this batch', created: [], rejected: [] };
   } else {
     const { rows: [j] } = await db.query(
       `insert into ai_content_jobs (kind, status, category_id, params, created_by, started_at)
@@ -208,7 +214,15 @@ export async function runBatch(db, { category = null, count = null, actor = null
     return { jobId: id, status: 'failed', error: message, code, created: [], rejected: [] };
   };
 
-  if (!cfg.enabled) return fail('disabled', 'AI generation is turned off (scoring_config ai.enabled)');
+  try {
+    return await generate(db, { id, cat, n, actor, cfg, fail }, deps);
+  } catch (e) {
+    // Anything unexpected still finishes the job, so it never sits as "running".
+    return fail('error', e.message || String(e));
+  }
+}
+
+async function generate(db, { id, cat, n, actor, cfg, fail }, deps) {
   if (!deps.gemini) return fail('no_key', 'No Gemini API key is configured');
 
   const { rows: catRows } = await db.query('select slug from categories order by slug');
@@ -273,7 +287,18 @@ export async function runBatch(db, { category = null, count = null, actor = null
 }
 
 // Runs every queued batch, oldest first.
-export async function processQueuedJobs(db, deps = {}, { limit = 5 } = {}) {
+// Batches left "running" by a run that crashed are marked failed after staleMinutes.
+export async function failStaleJobs(db, { staleMinutes = 60 } = {}) {
+  const { rows } = await db.query(
+    `update ai_content_jobs set status = 'failed', finished_at = now(),
+            error = coalesce(error, 'stale: still running after ' || $1 || ' minutes; the run that started it stopped')
+      where status = 'running' and started_at < now() - make_interval(mins => $1) returning id`, [staleMinutes]);
+  return rows.map(r => Number(r.id));
+}
+
+export async function processQueuedJobs(db, deps = {}, { limit = 5, staleMinutes = 60 } = {}) {
+  await failStaleJobs(db, { staleMinutes });
+  if (!(await aiConfig(db)).enabled) return [];
   const { rows } = await db.query(
     `select j.id, j.params, c.slug from ai_content_jobs j left join categories c on c.id = j.category_id
       where j.status = 'queued' and j.kind = 'generate_questions' order by j.created_at, j.id limit $1`, [limit]);

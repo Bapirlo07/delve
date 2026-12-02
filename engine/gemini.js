@@ -13,6 +13,20 @@ export class GeminiError extends Error {
   }
 }
 
+// The wait the API asks for: the Retry-After header, or RetryInfo.retryDelay ("30s") in the
+// error body. Capped at two minutes.
+async function retryDelayOf(res) {
+  const header = Number(res.headers?.get?.('retry-after'));
+  if (header > 0) return Math.min(120_000, header * 1000);
+  try {
+    const body = await res.json();
+    const info = (body?.error?.details || []).find(d => String(d['@type'] || '').endsWith('RetryInfo'));
+    const secs = parseFloat(String(info?.retryDelay || ''));
+    if (secs > 0) return Math.min(120_000, Math.ceil(secs * 1000));
+  } catch { /* no usable body */ }
+  return null;
+}
+
 export function createGemini({
   apiKey,
   model = null,
@@ -30,11 +44,12 @@ export function createGemini({
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       let retry = null;
+      let retryAfterMs = null;
       try {
         const res = await fetchImpl(url, { ...init, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey, ...(init?.headers || {}) }, signal: ctrl.signal });
         if (res.status === 429 || res.status >= 500) {
           retry = `HTTP ${res.status}`;
-          await res.body?.cancel?.();
+          retryAfterMs = await retryDelayOf(res);
         } else if (!res.ok) {
           const text = await res.text().catch(() => '');
           throw new GeminiError(res.status === 400 ? 'bad_request' : 'http', `Gemini HTTP ${res.status}: ${text.slice(0, 300)}`, { status: res.status });
@@ -48,7 +63,8 @@ export function createGemini({
         clearTimeout(timer);
       }
       if (attempt >= maxRetries) throw new GeminiError('unavailable', `Gemini unavailable after ${attempt + 1} tries: ${retry}`);
-      const wait = Math.min(60_000, 2000 * 2 ** attempt);
+      // Rate limits are per minute, so 429s wait longer; a delay the API asks for wins.
+      const wait = retryAfterMs ?? (retry === 'HTTP 429' ? Math.min(90_000, 15_000 * 2 ** attempt) : Math.min(60_000, 2000 * 2 ** attempt));
       log(`${retry}, retrying in ${wait} ms`);
       await sleep(wait);
     }

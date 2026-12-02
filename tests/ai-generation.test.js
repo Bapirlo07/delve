@@ -113,16 +113,68 @@ Deno.test('a Wikidata failure only adds a warning', async () => {
   assertStringIncludes(r.created[0].warnings.join(), 'cross-check failed');
 });
 
-Deno.test('with AI turned off or no key, the job fails cleanly and nothing is created', async () => {
+Deno.test('with no key the job fails cleanly; with AI off nothing runs and queued batches wait', async () => {
   const db = await createTestDb();
   const noKey = await runBatch(db, { category: 'science' }, {});
   assertEquals([noKey.status, noKey.code], ['failed', 'no_key']);
+  const queued = await queueBatch(db, { category: 'science' });
   await db.query(`update scoring_config set value = value || '{"enabled": false}' where key = 'ai'`);
   const off = await runBatch(db, { category: 'science' }, { gemini: fakeGemini([idea('Name a comet')]) });
-  assertEquals([off.status, off.code], ['failed', 'disabled']);
+  assertEquals([off.status, off.code], ['skipped', 'disabled']);
+  assertEquals(await processQueuedJobs(db, { gemini: fakeGemini([idea('Name a comet')]) }), []);
   assertEquals((await db.query('select count(*)::int n from questions')).rows[0].n, 0);
-  const { rows } = await db.query(`select status, error from ai_content_jobs order by id`);
-  assert(rows.every(j => j.status === 'failed' && j.error));
+  const { rows } = await db.query(`select id, status from ai_content_jobs order by id`);
+  assertEquals(rows.map(j => j.status), ['failed', 'queued']);
+  assertEquals(Number(rows[1].id), queued);
+  // Back on: the queued batch runs.
+  await db.query(`update scoring_config set value = value || '{"enabled": true}' where key = 'ai'`);
+  assertEquals((await processQueuedJobs(db, { gemini: fakeGemini([idea('Name a famous comet')]) }))[0].status, 'succeeded');
+});
+
+Deno.test('an unexpected error still finishes the job, and later queued batches still run', async () => {
+  const db = await createTestDb();
+  const a = await queueBatch(db, { category: 'science' });
+  const b = await queueBatch(db, { category: 'nature' });
+  let calls = 0;
+  const gemini = { generateJson: async () => {
+    calls++;
+    if (calls === 1) return { model: 'm', json: { get questions() { throw new TypeError('boom'); } } };
+    return { model: 'm', json: { questions: [idea('Name a bird of prey')] } };
+  } };
+  const done = await processQueuedJobs(db, { gemini });
+  assertEquals(done.map(d => [d.jobId, d.status]), [[a, 'failed'], [b, 'succeeded']]);
+  const { rows: [job] } = await db.query('select status, error, finished_at from ai_content_jobs where id = $1', [a]);
+  assertEquals(job.status, 'failed');
+  assertStringIncludes(job.error, 'boom');
+  assert(job.finished_at);
+});
+
+Deno.test('a batch left running by a crashed run is marked failed later', async () => {
+  const db = await createTestDb();
+  const id = await queueBatch(db, { category: 'science' });
+  await db.query(`update ai_content_jobs set status = 'running', started_at = now() - interval '3 hours' where id = $1`, [id]);
+  await processQueuedJobs(db, { gemini: fakeGemini([]) });
+  const { rows: [job] } = await db.query('select status, error from ai_content_jobs where id = $1', [id]);
+  assertEquals(job.status, 'failed');
+  assertStringIncludes(job.error, 'stale');
+});
+
+Deno.test('a queued batch is claimed by one runner only', async () => {
+  const db = await createTestDb();
+  const id = await queueBatch(db, { category: 'science' });
+  const gemini = fakeGemini([idea('Name a famous comet')]);
+  const [x, y] = await Promise.all([
+    runBatch(db, { jobId: id, category: 'science' }, { gemini }),
+    runBatch(db, { jobId: id, category: 'science' }, { gemini }),
+  ]);
+  assertEquals([x.status, y.status].sort(), ['skipped', 'succeeded']);
+  assertEquals(gemini.calls.length, 1);
+});
+
+Deno.test('second-person factual prompts are allowed', () => {
+  const c = checkIdea(idea('Name a bone in your hand'), { category: 'science', categories: CATEGORIES, minAnswers: 30 });
+  assertEquals(c.reasons, []);
+  assertStringIncludes(checkIdea(idea('Name your favourite bone'), { category: 'science', categories: CATEGORIES, minAnswers: 30 }).reasons.join(), 'subjective');
 });
 
 Deno.test('a Gemini outage fails the job with the reason', async () => {
@@ -194,4 +246,17 @@ Deno.test('the client retries busy responses, drops the schema if refused, and r
 Deno.test('the prompt asks for verifiable, non-opinion, non-topical questions', () => {
   const p = buildPrompt({ category: 'sport', categories: CATEGORIES, count: 3, avoid: [], minAnswers: 30 });
   for (const s of ['verifiably true', 'No opinions', 'Nothing time-sensitive', 'Return JSON only']) assertStringIncludes(p, s);
+});
+
+Deno.test('rate limits wait as long as the API asks, or about a minute by default', async () => {
+  const sleeps = [];
+  let n = 0;
+  const g = createGemini({ apiKey: 'k', model: 'm', sleep: async ms => { sleeps.push(ms); }, fetch: async () => {
+    n++;
+    if (n === 1) return json({ error: { code: 429, details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '37s' }] } }, 429);
+    if (n === 2) return json({ error: { code: 429 } }, 429);
+    return reply({ ok: true });
+  } });
+  await g.generateJson('x', {});
+  assertEquals(sleeps, [37000, 30000]);
 });

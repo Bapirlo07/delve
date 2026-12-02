@@ -47,6 +47,7 @@ const deps = {
 };
 
 const report = r => {
+  if (r.status === 'skipped') { console.log(r.code === 'disabled' ? 'AI generation is turned off; nothing was run.' : `Job ${r.jobId}: skipped (${r.error})`); return; }
   if (r.status !== 'succeeded') { console.log(`Job ${r.jobId}: failed (${r.error})`); return; }
   console.log(`Job ${r.jobId} (${r.category}, ${r.model}): ${r.created.length} pending review, ${r.rejected.length} rejected`);
   for (const c of r.created) console.log(`  + ${c.text} (${c.answers} answers)${c.warnings.length ? ` [${c.warnings.join('; ')}]` : ''}`);
@@ -55,11 +56,11 @@ const report = r => {
 
 let failed = 0;
 try {
-  for (const r of await processQueuedJobs(db, deps)) { report(r); if (r.status !== 'succeeded') failed++; }
+  for (const r of await processQueuedJobs(db, deps)) { report(r); if (r.status === 'failed') failed++; }
   if (!args.includes('--queued-only')) {
     const r = await runBatch(db, { category: opt('--category'), count: opt('--count') }, deps);
     report(r);
-    if (r.status !== 'succeeded') failed++;
+    if (r.status === 'failed') failed++;
   }
 } finally {
   await db.close?.();
