@@ -1,0 +1,6 @@
+{
+  "name": "delve",
+  "private": true,
+  "type": "module",
+  "description": "Lets Node run the shared ES modules in engine/ (used by the daily Action)."
+}
