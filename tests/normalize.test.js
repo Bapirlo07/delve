@@ -36,6 +36,13 @@ Deno.test('Saint/St and Mount/Mt are the same word', () => {
   assertEquals(normalizeAnswer('Mount Everest'), normalizeAnswer('Mt Everest'));
 });
 
+Deno.test('plus and sharp signs keep C, C++ and C# apart', () => {
+  const forms = ['C', 'C++', 'C#', 'F#'].map(normalizeAnswer);
+  assertEquals(new Set(forms).size, 4);
+  assertEquals(normalizeAnswer('c++'), normalizeAnswer('C plus plus'));
+  assertEquals(normalizeAnswer('C#'), normalizeAnswer('C Sharp'));
+});
+
 Deno.test('different answers stay different', () => {
   assertNotEquals(normalizeAnswer('Niger'), normalizeAnswer('Nigeria'));
   assertNotEquals(normalizeAnswer('Austria'), normalizeAnswer('Australia'));

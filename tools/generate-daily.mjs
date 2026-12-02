@@ -14,6 +14,8 @@
 
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { CATEGORIES } from '../engine/wikidata-categories.js';
+import { createClient, buildCategory, toTierStrings } from '../engine/wikidata.js';
 
 const args = process.argv.slice(2);
 const flag = n => args.includes(n);
@@ -79,128 +81,15 @@ async function readJSON(url, fallback) {
 }
 
 // ---------- Wikidata categories ----------
-// Page views rank answers well only for long lists where knowledge really varies (presidents,
-// elements, breeds). For lists most people know almost entirely (countries, capitals, US states)
-// they mostly measure what's in the news, so those topics live in the hand-ranked bank instead.
-// Lists shorter than MIN_ANSWERS are skipped for the same reason.
-const MIN_ANSWERS = 25;
-
-const CATEGORIES = [
-  { key: 'elements', q: 'Name a chemical element', where: '?item wdt:P31 wd:Q11344; wdt:P1086 ?z. FILTER(?z >= 1 && ?z <= 118)' },
-  { key: 'dog-breeds', q: 'Name a dog breed', where: '?item wdt:P31 wd:Q39367; wikibase:sitelinks ?sl. FILTER(?sl >= 8)' },
-  { key: 'cat-breeds', q: 'Name a cat breed', where: '?item wdt:P31 wd:Q43577; wikibase:sitelinks ?sl. FILTER(?sl >= 5)' },
-  { key: 'constellations', q: 'Name a constellation', where: '?item wdt:P31 wd:Q8928.' },
-  { key: 'japan-prefectures', q: 'Name a prefecture of Japan', where: '?item wdt:P31 wd:Q50337.', dropSuffix: ' Prefecture' },
-  { key: 'pixar-films', q: 'Name a Pixar feature film', where: '?item wdt:P272 wd:Q127552; wdt:P31/wdt:P279* wd:Q11424.' },
-  { key: 'nobel-physics', q: 'Name a winner of the Nobel Prize in Physics', where: '?item wdt:P166 wd:Q38104.' },
-  { key: 'us-presidents', q: 'Name a president of the United States', where: '?item wdt:P39 wd:Q11696.' },
-  { key: 'uk-prime-ministers', q: 'Name a prime minister of the United Kingdom', where: '?item wdt:P39 wd:Q14211.' },
-  { key: 'roman-emperors', q: 'Name a Roman emperor', where: '?item wdt:P39 wd:Q842606.' },
-  { key: 'volcanoes', q: 'Name a volcano', where: '?item wdt:P31/wdt:P279* wd:Q8072; wikibase:sitelinks ?sl. FILTER(?sl >= 25)' },
-  { key: 'programming-languages', q: 'Name a programming language', where: '?item wdt:P31/wdt:P279* wd:Q9143; wikibase:sitelinks ?sl. FILTER(?sl >= 20)' },
-  { key: 'nobel-literature', q: 'Name a winner of the Nobel Prize in Literature', where: '?item wdt:P166 wd:Q37922.' },
-  { key: 'nobel-peace', q: 'Name a winner of the Nobel Peace Prize', where: '?item wdt:P166 wd:Q35637.' },
-  { key: 'nobel-chemistry', q: 'Name a winner of the Nobel Prize in Chemistry', where: '?item wdt:P166 wd:Q44585.' },
-  { key: 'best-picture', q: 'Name a film that won the Oscar for Best Picture', where: '?item wdt:P166 wd:Q102427.' },
-  { key: 'popes', q: 'Name a pope', where: '?item wdt:P39 wd:Q19546.' },
-  { key: 'ghibli-films', q: 'Name a Studio Ghibli film', where: '?item wdt:P272 wd:Q182950; wdt:P31/wdt:P279* wd:Q11424.' },];
-
-async function sparql(where) {
-  const query = `SELECT ?item ?label ?title (GROUP_CONCAT(DISTINCT ?alt; separator="|") AS ?alts) WHERE {
-  ${where}
-  FILTER NOT EXISTS { ?item wdt:P576 [] }
-  ?item rdfs:label ?label. FILTER(LANG(?label) = "en")
-  ?article schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>; schema:name ?title.
-  OPTIONAL { ?item skos:altLabel ?alt. FILTER(LANG(?alt) = "en") }
-} GROUP BY ?item ?label ?title LIMIT 700`;
-  const url = 'https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(query);
-  const data = await getJSON(url, { headers: { Accept: 'application/sparql-results+json' } });
-  return data.results.bindings.map(b => ({
-    label: b.label.value,
-    title: b.title.value,
-    alts: b.alts && b.alts.value ? b.alts.value.split('|') : [],
-  }));
-}
-
-// Returns page views per title, plus the article each title resolves to after redirects.
-async function pageviews(titles) {
-  const views = new Map();
-  const resolved = new Map();
-  for (let i = 0; i < titles.length; i += 50) {
-    const batch = titles.slice(i, i + 50);
-    const base = 'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&prop=pageviews&pvipdays=60&titles=' + encodeURIComponent(batch.join('|'));
-    let cont = '';
-    const map = new Map(batch.map(t => [t, t]));
-    for (let guard = 0; guard < 10; guard++) {
-      const data = await getJSON(base + cont);
-      const q = data.query || {};
-      (q.normalized || []).forEach(n => { for (const [k, v] of map) if (v === n.from) map.set(k, n.to); });
-      (q.redirects || []).forEach(r => { for (const [k, v] of map) if (v === r.from) map.set(k, r.to); });
-      for (const p of q.pages || []) {
-        if (!p.pageviews) continue;
-        const sum = Object.values(p.pageviews).reduce((a, b) => a + (b || 0), 0);
-        views.set(p.title, (views.get(p.title) || 0) + sum);
-      }
-      if (!data.continue) break;
-      cont = '&' + new URLSearchParams(data.continue).toString();
-    }
-    for (const [orig, target] of map) {
-      resolved.set(orig, target);
-      if (views.has(target)) views.set(orig, views.get(target));
-    }
-    await sleep(200);
-  }
-  return { views, resolved };
-}
-
-function tierSplit(n) {
-  const copper = Math.max(2, Math.ceil(n * 0.12));
-  const silver = Math.max(2, Math.ceil(n * 0.23));
-  const gold = Math.max(2, Math.ceil(n * 0.3));
-  return [copper, copper + silver, copper + silver + gold];
-}
+// The category list and the Wikidata pipeline (queries, retries, cleaning, page-view ranking)
+// live in engine/ and are shared with the database import, tools/import-wikidata.mjs.
+const wikidata = createClient({ userAgent: UA, log: m => log(`  ${m}`) });
 
 async function buildWikidataPrompt(cat) {
-  const rows = await sparql(cat.where);
-  const byLabel = new Map();
-  for (const r of rows) {
-    const label = clean(r.label);
-    if (!label || label.length > 40 || /^Q\d+$/.test(label)) continue;
-    const k = norm(label);
-    if (!k || byLabel.has(k)) continue;
-    const alts = r.alts.map(clean)
-      .filter(a => a.length >= 3 && a.length <= 40 && !/^[A-Z0-9 .-]+$/.test(a) && norm(a) !== k)
-      .slice(0, 4);
-    if (cat.dropSuffix && label.endsWith(cat.dropSuffix)) alts.unshift(label.slice(0, -cat.dropSuffix.length));
-    byLabel.set(k, { label, alts, title: r.title });
-  }
-  if (byLabel.size < MIN_ANSWERS) throw new Error(`only ${byLabel.size} answers`);
-  const { views, resolved } = await pageviews([...byLabel.values()].map(i => i.title));
-
-  // Items whose article redirects to another item's article (a sub-variety, an old name) would
-  // inherit its page views. Fold them into that item as alternative answers instead.
-  const byArticle = new Map();
-  for (const it of byLabel.values()) {
-    const target = resolved.get(it.title) || it.title;
-    const own = target === it.title;
-    const cur = byArticle.get(target);
-    if (!cur) byArticle.set(target, { ...it, own });
-    else if (own && !cur.own) byArticle.set(target, { ...it, own, alts: [...it.alts, cur.label, ...cur.alts] });
-    else cur.alts.push(it.label, ...it.alts);
-  }
-  const items = [...byArticle.entries()].map(([target, it]) => ({ ...it, views: views.get(target) || views.get(it.title) || 0 }));
-  if (items.length < MIN_ANSWERS) throw new Error(`only ${items.length} answers after merging`);
-  items.sort((a, b) => b.views - a.views);
-  const [c, s, g] = tierSplit(items.length);
-  const seen = new Set();
-  const t = [[], [], [], []];
-  items.forEach((it, idx) => {
-    const tier = idx < c ? 0 : idx < s ? 1 : idx < g ? 2 : 3;
-    const names = [it.label, ...it.alts].filter(n => { const k = norm(n); if (!k || seen.has(k)) return false; seen.add(k); return true; });
-    if (names.length) t[tier].push(names.join('|'));
-  });
-  if (t.some(x => !x.length)) throw new Error('empty tier');
-  return { id: `wd-${cat.key}`, q: cat.q, t: t.map(x => x.join(',')), src: 'wikidata' };
+  const { answers } = await buildCategory(wikidata, cat);
+  const t = toTierStrings(answers);
+  if (t.some(x => !x)) throw new Error('empty tier');
+  return { id: `wd-${cat.key}`, q: cat.q, t, src: 'wikidata' };
 }
 
 // ---------- Gemini ----------

@@ -77,8 +77,10 @@ function toAliasInput(a) {
 // Adds answers to a question. Re-importing the same answer merges its aliases instead of
 // duplicating it. A written form already claimed by a different answer is reported as a
 // conflict and skipped, so one typed answer can never match two answers.
-async function addAnswersTx(q, questionId, answers, { sourceKind = 'manual', sourceId = null } = {}) {
-  const report = { added: 0, merged: 0, aliasesAdded: 0, conflicts: [], skipped: [] };
+// With activeNew = false, new answers are stored switched off until an admin reviews them.
+// Runs inside the caller's transaction (q).
+export async function addAnswersTx(q, questionId, answers, { sourceKind = 'manual', sourceId = null, activeNew = true } = {}) {
+  const report = { added: 0, merged: 0, aliasesAdded: 0, conflicts: [], skipped: [], addedAnswers: [] };
   for (const raw of answers) {
     const a = toAnswerInput(raw);
     const canonical = a.canonical.trim().replace(/\s+/g, ' ');
@@ -99,13 +101,14 @@ async function addAnswersTx(q, questionId, answers, { sourceKind = 'manual', sou
       const owner = await formOwner(q, questionId, canonicalNorm);
       if (owner) { report.conflicts.push({ form: canonical, ownedBy: owner, attempted: canonical }); continue; }
       const row = await one(q,
-        `insert into accepted_answers (question_id, canonical, canonical_norm, entity_id, source_kind, source_id, provisional_tier, prior_score)
-         values ($1, $2, $3, $4, $5, $6, $7, $8)
+        `insert into accepted_answers (question_id, canonical, canonical_norm, entity_id, source_kind, source_id, provisional_tier, prior_score, active)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          on conflict (question_id, canonical_norm) do nothing returning id`,
-        [questionId, canonical, canonicalNorm, a.entityId || null, sourceKind, sourceId, a.provisionalTier ?? null, a.priorScore ?? null]);
+        [questionId, canonical, canonicalNorm, a.entityId || null, sourceKind, sourceId, a.provisionalTier ?? null, a.priorScore ?? null, activeNew]);
       if (row) {
         answerId = row.id;
         report.added++;
+        report.addedAnswers.push({ id: Number(row.id), canonical });
       } else {
         // Another import added the same answer a moment ago: merge into it.
         answerId = (await one(q, 'select id from accepted_answers where question_id = $1 and canonical_norm = $2', [questionId, canonicalNorm])).id;
@@ -185,7 +188,7 @@ export async function setAnswerActive(db, answerId, active, { actor } = {}) {
   });
 }
 
-async function insertSource(q, questionId, source) {
+export async function insertSource(q, questionId, source) {
   const row = await one(q,
     `insert into question_sources (question_id, kind, reference, license, attribution, details)
      values ($1, $2, $3, $4, $5, $6) returning id`,
@@ -350,7 +353,7 @@ export async function findRelated(q, id) {
   return out.sort((a, b) => score(b) - score(a));
 }
 
-async function detectRelated(q, id) {
+export async function detectRelated(q, id) {
   const related = await findRelated(q, id);
   await q.query('delete from question_relations where question_id = $1 or related_id = $1', [id]);
   for (const r of related) {

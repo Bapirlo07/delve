@@ -1,0 +1,275 @@
+// Wikidata pipeline tests. A fake fetch stands in for the network, so these run offline and can
+// simulate rate limits, outages and timeouts.
+import { assert, assertEquals, assertRejects, assertStringIncludes } from '@std/assert';
+import {
+  buildQuery, parseBindings, createClient, cleanRows, rankAnswers, buildCategory, toTierStrings, tierCutoffs,
+  WikidataError, SPARQL_ENDPOINT, WIKIPEDIA_API,
+} from '../engine/wikidata.js';
+
+const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers });
+
+function binding(id, label, title = label, alts = []) {
+  return {
+    item: { value: `http://www.wikidata.org/entity/${id}` },
+    label: { value: label },
+    title: { value: title },
+    ...(alts.length ? { alts: { value: alts.join('|') } } : {}),
+  };
+}
+const sparqlBody = rows => ({ results: { bindings: rows } });
+
+// A fake clock: sleep() advances time instantly and records how long it was asked to wait.
+function fakeTime() {
+  let t = 1_000_000;
+  const sleeps = [];
+  return { now: () => t, sleep: async ms => { sleeps.push(ms); t += ms; }, sleeps, advance: ms => { t += ms; } };
+}
+
+function fakeFetch(handler) {
+  const calls = [];
+  const f = async (url, init) => { calls.push({ url: String(url), init }); return handler(String(url), calls.length, init); };
+  f.calls = calls;
+  return f;
+}
+
+function client(fetch, extra = {}) {
+  const time = extra.time || fakeTime();
+  return { time, c: createClient({ userAgent: 'DelveTest/1.0 (test)', fetch, sleep: time.sleep, now: time.now, minIntervalMs: 1000, ...extra }) };
+}
+
+// ---------------------------------------------------------------- query building
+Deno.test('queries keep only current entities with an English article, and fetch spelling variants', () => {
+  const q = buildQuery({ where: '?item wdt:P31 wd:Q11344.' });
+  assertStringIncludes(q, '?item wdt:P31 wd:Q11344.');
+  assertStringIncludes(q, 'FILTER NOT EXISTS { ?item wdt:P576 [] }');
+  assertStringIncludes(q, 'schema:isPartOf <https://en.wikipedia.org/>');
+  assertStringIncludes(q, '"en-gb"');
+  assertStringIncludes(q, 'LIMIT 700');
+});
+
+Deno.test('response rows keep the entity id and drop incomplete rows', () => {
+  const rows = parseBindings(sparqlBody([
+    binding('Q1', 'Hydrogen', 'Hydrogen', ['H2', 'Hydrogenium']),
+    { item: { value: 'http://www.wikidata.org/entity/Q2' }, label: { value: 'No article' } },
+    binding('L5', 'Not an item'),
+  ]));
+  assertEquals(rows, [{ entityId: 'Q1', label: 'Hydrogen', title: 'Hydrogen', alts: ['H2', 'Hydrogenium'] }]);
+  assertRejects(async () => parseBindings({}), WikidataError);
+});
+
+// ---------------------------------------------------------------- client behaviour
+Deno.test('a User-Agent is required and sent', async () => {
+  let threw = false;
+  try { createClient({ fetch: () => {} }); } catch (e) { threw = e instanceof WikidataError; }
+  assert(threw);
+  const f = fakeFetch(() => json(sparqlBody([])));
+  await client(f).c.sparql('SELECT 1');
+  assertEquals(f.calls[0].init.headers['User-Agent'], 'DelveTest/1.0 (test)');
+  assert(f.calls[0].url.startsWith(SPARQL_ENDPOINT));
+});
+
+Deno.test('rate limiting: waits as long as Retry-After asks, then succeeds', async () => {
+  const f = fakeFetch((url, n) => (n === 1 ? json({}, 429, { 'retry-after': '7' }) : json(sparqlBody([binding('Q1', 'Gold')]))));
+  const { c, time } = client(f);
+  const rows = await c.sparql('SELECT 1');
+  assertEquals(rows.length, 1);
+  assert(time.sleeps.includes(7000), `expected a 7 s wait, got ${time.sleeps}`);
+  assertEquals(c.stats.retries, 1);
+});
+
+Deno.test('server errors back off and finally give up with a clear error', async () => {
+  const f = fakeFetch(() => json({}, 503));
+  const { c, time } = client(f, { maxRetries: 3 });
+  await assertRejects(() => c.sparql('SELECT 1'), WikidataError, 'HTTP 503 after 4 tries');
+  assertEquals(f.calls.length, 4);
+  const backoffs = time.sleeps.filter(ms => ms >= 2000);
+  assertEquals(backoffs, [2000, 4000, 8000]);
+});
+
+Deno.test('a bad request is not retried', async () => {
+  const f = fakeFetch(() => new Response('syntax error', { status: 400 }));
+  const { c } = client(f);
+  const e = await assertRejects(() => c.sparql('SELECT'), WikidataError, 'HTTP 400');
+  assertEquals(e.code, 'http');
+  assertEquals(f.calls.length, 1);
+});
+
+Deno.test('network failures are retried', async () => {
+  const f = fakeFetch((url, n) => { if (n < 3) throw new TypeError('connection reset'); return json(sparqlBody([])); });
+  const { c } = client(f);
+  assertEquals(await c.sparql('SELECT 1'), []);
+  assertEquals(f.calls.length, 3);
+});
+
+Deno.test('a request that hangs is cut off by the timeout', async () => {
+  const f = (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+  const c = createClient({ userAgent: 'DelveTest/1.0', fetch: f, timeoutMs: 20, maxRetries: 0, minIntervalMs: 0 });
+  await assertRejects(() => c.sparql('SELECT 1'), WikidataError, 'Request failed after 1 tries');
+});
+
+Deno.test('a response that stalls while its body is read is cut off by the timeout', async () => {
+  const f = (url, init) => Promise.resolve({
+    ok: true, status: 200, headers: new Headers(),
+    json: () => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))),
+  });
+  const c = createClient({ userAgent: 'DelveTest/1.0', fetch: f, timeoutMs: 20, maxRetries: 0, minIntervalMs: 0 });
+  const e = await assertRejects(() => c.sparql('SELECT 1'), WikidataError, 'timed out reading the response');
+  assertEquals(e.code, 'timeout');
+});
+
+Deno.test('a cut-off response body is retried, then a clear error if it keeps happening', async () => {
+  const f = fakeFetch((url, n) => (n === 1 ? new Response('{"results": {"bindings": [', { status: 200 }) : json(sparqlBody([binding('Q1', 'Gold')]))));
+  const { c } = client(f);
+  assertEquals((await c.sparql('SELECT 1')).length, 1);
+  assertEquals(f.calls.length, 2);
+  const broken = fakeFetch(() => new Response('<html>timeout</html>', { status: 200 }));
+  const e = await assertRejects(() => client(broken, { maxRetries: 1 }).c.sparql('SELECT 1'), WikidataError, 'unreadable response');
+  assertEquals(e.code, 'bad_response');
+});
+
+Deno.test('names with symbols are kept, and each typed form appears once in a daily file', () => {
+  const { items } = cleanRows([
+    { entityId: 'Q2407', label: 'C++', title: 'C++', alts: [] },
+    { entityId: 'Q15777', label: 'C', title: 'C (programming language)', alts: [] },
+    { entityId: 'Q2370', label: 'C#', title: 'C Sharp (programming language)', alts: ['C Sharp'] },
+  ]);
+  assertEquals(items.map(i => i.label), ['C++', 'C', 'C#']);
+  const t = toTierStrings([
+    { canonical: 'Real Madrid', provisionalTier: 0, aliases: [{ text: 'Real' }] },
+    { canonical: 'Real Sociedad', provisionalTier: 2, aliases: [{ text: 'Real' }, { text: 'La Real' }] },
+    { canonical: 'Sporting CP', provisionalTier: 3, aliases: [{ text: 'real madrid' }] },
+  ]);
+  assertEquals(t, ['Real Madrid|Real', '', 'Real Sociedad|La Real', 'Sporting CP']);
+});
+
+Deno.test('requests are spaced out by the minimum interval', async () => {
+  const f = fakeFetch(() => json(sparqlBody([])));
+  const { c, time } = client(f);
+  await c.sparql('SELECT 1');
+  await c.sparql('SELECT 2');
+  time.advance(300);
+  await c.sparql('SELECT 3');
+  assertEquals(time.sleeps, [1000, 700]);
+});
+
+Deno.test('cached responses are reused until they expire', async () => {
+  const store = new Map();
+  const cache = { get: async k => store.get(k) ?? null, set: async (k, v) => { store.set(k, v); } };
+  const f = fakeFetch(() => json(sparqlBody([binding('Q1', 'Gold')])));
+  const { c, time } = client(f, { cache, cacheTtlMs: 60_000 });
+  await c.sparql('SELECT 1');
+  await c.sparql('SELECT 1');
+  assertEquals(f.calls.length, 1);
+  assertEquals(c.stats.cacheHits, 1);
+  time.advance(61_000);
+  await c.sparql('SELECT 1');
+  assertEquals(f.calls.length, 2);
+});
+
+Deno.test('page views are fetched 50 titles at a time and follow redirects', async () => {
+  const titles = Array.from({ length: 120 }, (_, i) => `Item ${i}`).concat(['Groenendael']);
+  const f = fakeFetch(url => {
+    assert(url.startsWith(WIKIPEDIA_API));
+    const batch = decodeURIComponent(url.match(/titles=([^&]*)/)[1]).split('|');
+    const redirects = batch.includes('Groenendael') ? [{ from: 'Groenendael', to: 'Belgian Shepherd' }] : [];
+    const pages = batch.filter(t => t !== 'Groenendael').map((t, i) => ({ title: t, pageviews: { a: 10 + i, b: null } }));
+    if (redirects.length) pages.push({ title: 'Belgian Shepherd', pageviews: { a: 5000 } });
+    return json({ query: { redirects, pages } });
+  });
+  const { c } = client(f);
+  const { views, resolved } = await c.pageviews(titles);
+  assertEquals(f.calls.length, 3);
+  assertEquals(views.get('Item 0'), 10);
+  assertEquals(resolved.get('Groenendael'), 'Belgian Shepherd');
+  assertEquals(views.get('Groenendael'), 5000);
+});
+
+// ---------------------------------------------------------------- cleaning and ranking
+Deno.test('unsuitable entities are dropped with a reason', () => {
+  const { items, dropped } = cleanRows([
+    { entityId: 'Q1', label: 'Hokkaido Prefecture', title: 'Hokkaido', alts: ['Hokkaidō', 'JP-01', 'HOKKAIDO', 'Ezo'] },
+    { entityId: 'Q2', label: 'Q2', title: 'x', alts: [] },
+    { entityId: 'Q3', label: 'A very long name that nobody could ever type in twenty-five seconds', title: 'y', alts: [] },
+    { entityId: 'Q4', label: '東京都', title: 'Tokyo', alts: [] },
+    { entityId: 'Q5', label: 'hokkaido prefecture', title: 'z', alts: [] },
+    { entityId: 'Q6', label: 'Aomori Prefecture (Japan)', title: 'Aomori', alts: ['Aomori, Japan'] },
+    { entityId: 'Q1', label: 'Hokkaido Prefecture', title: 'Hokkaido', alts: [] },
+  ], { dropSuffix: ' Prefecture' });
+  assertEquals(items.map(i => i.label), ['Hokkaido Prefecture', 'Aomori Prefecture']);
+  // "JP-01" and "HOKKAIDO" look like codes and are dropped; "Hokkaidō" types the same as
+  // "Hokkaido" so only one is stored; the old name "Ezo" is kept.
+  assertEquals(items[0].aliases, ['Hokkaido', 'Ezo']);
+  assertEquals(items[1].aliases, ['Aomori', 'Aomori Japan']);
+  assertEquals(dropped.map(d => d.reason), ['no English label', 'name too long', 'not in Latin script', 'same name as Q1']);
+});
+
+Deno.test('short forms of club names are accepted, and lowercase names get capitals', () => {
+  const trimPatterns = [/\s+(A\.?F\.?C\.?|F\.?C\.?)$/i, /^(F\.?C\.?)\s+/i];
+  const { items } = cleanRows([
+    { entityId: 'Q18656', label: 'Manchester United F.C.', title: 'Manchester United F.C.', alts: ['Man Utd', 'MUFC'] },
+    { entityId: 'Q131', label: 'FC Porto', title: 'FC Porto', alts: ['Futebol Clube do Porto'] },
+    { entityId: 'Q5994', label: 'piano', title: 'Piano', alts: ['pianoforte'] },
+  ], { trimPatterns });
+  assertEquals(items[0].aliases, ['Manchester United', 'Man Utd']);
+  assertEquals(items[1].aliases, ['Porto', 'Futebol Clube do Porto']);
+  assertEquals(items[2].label, 'Piano');
+  assertEquals(items[2].aliases, ['Pianoforte']);
+});
+
+Deno.test('a category can exclude names by pattern, and trimmed names still pass the alias checks', () => {
+  const { items, dropped } = cleanRows([
+    { entityId: 'Q1406', label: 'Microsoft Windows', title: 'Microsoft Windows', alts: [] },
+    { entityId: 'Q11215', label: 'Windows 7', title: 'Windows 7', alts: [] },
+    { entityId: 'Q9617', label: 'Arsenal F.C.', title: 'Arsenal F.C.', alts: ['1886 FC'] },
+  ], { excludeLabel: /\d/, trimPatterns: [/\s+F\.?C\.?$/i] });
+  assertEquals(items.map(i => i.label), ['Microsoft Windows', 'Arsenal F.C.']);
+  assertEquals(dropped.map(d => d.reason), ['excluded by category rule']);
+  // "1886 FC" trims to "1886" (no letters) and is itself all digits and capitals like a code,
+  // so neither form is accepted.
+  assertEquals(items[1].aliases, ['Arsenal']);
+});
+
+Deno.test('answers are ranked into tiers by page views, redirects folded in', () => {
+  const items = Array.from({ length: 30 }, (_, i) => ({ entityId: `Q${i}`, label: `Breed ${i}`, title: `Breed ${i}`, aliases: [] }));
+  items.push({ entityId: 'Q99', label: 'Groenendael', title: 'Groenendael', aliases: ['Groenendael dog'] });
+  const views = new Map(items.map((it, i) => [it.title, 1000 - i * 10]));
+  views.set('Belgian Shepherd', 5000);
+  const resolved = new Map(items.map(it => [it.title, it.title]));
+  resolved.set('Groenendael', 'Breed 3');
+  const { answers, folded } = rankAnswers(items, { views, resolved });
+  assertEquals(answers.length, 30);
+  assertEquals(folded, [{ entityId: 'Q99', into: 'Q3' }]);
+  assertEquals(answers.find(a => a.entityId === 'Q3').aliases.map(a => a.text), ['Groenendael', 'Groenendael dog']);
+  assertEquals(answers[0].canonical, 'Breed 0');
+  assertEquals(answers[0].provisionalTier, 0);
+  assertEquals(answers.at(-1).provisionalTier, 3);
+  const [c, s, g] = tierCutoffs(30);
+  assertEquals(answers.filter(a => a.provisionalTier === 0).length, c);
+  assertEquals(answers.filter(a => a.provisionalTier === 1).length, s - c);
+  assertEquals(answers.filter(a => a.provisionalTier === 2).length, g - s);
+});
+
+Deno.test('a list that is too short is refused before anything is written', async () => {
+  const f = fakeFetch(url => (url.startsWith(SPARQL_ENDPOINT)
+    ? json(sparqlBody(Array.from({ length: 10 }, (_, i) => binding(`Q${i}`, `Thing ${i}`))))
+    : json({ query: { pages: [] } })));
+  const { c } = client(f);
+  const e = await assertRejects(() => buildCategory(c, { key: 't', where: '?item ?p ?o.' }), WikidataError, 'only 10 usable answers');
+  assertEquals(e.code, 'too_few');
+});
+
+Deno.test('a full category build produces ranked answers and daily-file strings', async () => {
+  const rows = Array.from({ length: 30 }, (_, i) => binding(`Q${i}`, `Volcano ${i}`, `Volcano ${i}`, i === 0 ? ['Mount Volcano Zero'] : []));
+  const f = fakeFetch(url => {
+    if (url.startsWith(SPARQL_ENDPOINT)) return json(sparqlBody(rows));
+    const batch = decodeURIComponent(url.match(/titles=([^&]*)/)[1]).split('|');
+    return json({ query: { pages: batch.map(t => ({ title: t, pageviews: { a: 1000 - Number(t.split(' ')[1]) } })) } });
+  });
+  const { c } = client(f);
+  const { answers, stats } = await buildCategory(c, { key: 'v', where: '?item ?p ?o.' });
+  assertEquals(stats.fetched, 30);
+  assertEquals(answers[0].entityId, 'Q0');
+  const t = toTierStrings(answers);
+  assertEquals(t.length, 4);
+  assert(t[0].startsWith('Volcano 0|Mount Volcano Zero,Volcano 1'));
+});

@@ -14,6 +14,8 @@ export function normalizeAnswer(input) {
   let s = input.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
   s = s.replace(/[ßæœøđðłþı]/g, ch => LETTERS[ch]);
   s = s.replace(/&/g, ' and ');
+  // Symbols that tell names apart: "C", "C++" and "C#" are different languages.
+  s = s.replace(/\+/g, ' plus ').replace(/#/g, ' sharp ');
   // Apostrophes and full stops join letters: "U.K." -> "uk", "Côte d'Ivoire" -> "cote divoire".
   s = s.replace(/['’‘`´.]/g, '');
   s = s.replace(/[^a-z0-9]+/g, ' ').trim();

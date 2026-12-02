@@ -38,7 +38,31 @@ To rebuild the seed after editing `js/questions.js` or after new daily files arr
 deno task seed
 ```
 
-## 4. Make yourself an admin
+## 4. Import Wikidata questions
+
+`tools/import-wikidata.mjs` turns each list in `engine/wikidata-categories.js` into a question, or refreshes the existing one. Try it without touching your database first:
+
+```bash
+deno task import-wikidata --local --only elements,popes
+```
+
+`--local` loads the seed into an in-memory database and prints what would change. To import for real, set `SUPABASE_DB_URL` and run without `--local`:
+
+```bash
+SUPABASE_DB_URL="<connection string>" deno task import-wikidata
+```
+
+What an import does:
+
+- **New lists** become questions in `reviewing`. Nothing is published until an admin approves it.
+- **Existing lists** are refreshed. Answers are matched by Wikidata entity ID, so a renamed entity keeps its answer and gains the new name as an alternative.
+- **Approved questions** never change silently. New answers are stored switched off and listed in the review queue (`imported_answers`), along with any answers Wikidata no longer returns. Nothing is deleted automatically.
+- **Sources:** every run records the query, the licence (Wikidata is CC0) and what was kept or dropped, in `question_sources`.
+- **Politeness:** requests are spaced out, retried with back-off when Wikidata is busy, and cached in `.cache/wikidata` for 7 days.
+
+The **Wikidata import** Action (`.github/workflows/wikidata-import.yml`) runs this every Monday and can be started by hand from the Actions tab. It does nothing until you add the `SUPABASE_DB_URL` secret.
+
+## 5. Make yourself an admin
 
 Sign in to the game once (or create a user in **Authentication → Users**). Then in the **SQL Editor**:
 
@@ -55,6 +79,7 @@ Only admins and editors can manage questions. Players can never change their own
 | `SUPABASE_URL` | Game page, server functions | No | Where the game and functions reach the database |
 | `SUPABASE_ANON_KEY` | Game page | No (designed to be public) | Anonymous and signed-in players. Row-level security limits what it can read. |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase function secrets, GitHub Actions secrets | **Yes** | Server functions and background jobs. Bypasses row-level security, so it must never reach the browser. |
+| `SUPABASE_DB_URL` | GitHub Actions secrets, your shell | **Yes** | Direct database connection for the Wikidata import. Use the connection string from **Project Settings → Database** (session pooler). |
 | `GEMINI_API_KEY` | GitHub Actions secrets, Supabase function secrets | **Yes** | AI question batches |
 | `GEMINI_MODEL` | GitHub Actions variables (optional) | No | Pins a Gemini model. Without it, the newest stable Flash model is used. |
 

@@ -1,0 +1,53 @@
+name: Wikidata import
+
+# Refreshes the Wikidata questions in the database once a week. New questions and new answers
+# for approved questions wait for admin review; nothing is published automatically.
+on:
+  schedule:
+    - cron: '30 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Comma-separated category keys (empty for all)
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wikidata-import
+  cancel-in-progress: false
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Restore Wikidata response cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/wikidata
+          key: wikidata-${{ github.run_id }}
+          restore-keys: wikidata-
+
+      - name: Import into the database
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "SUPABASE_DB_URL is not set. Add it under Settings > Secrets and variables > Actions to enable imports."
+            exit 0
+          fi
+          if [ -n "$ONLY" ]; then
+            deno task import-wikidata --only "$ONLY"
+          else
+            deno task import-wikidata
+          fi
