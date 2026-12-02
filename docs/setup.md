@@ -30,6 +30,8 @@ This applies every file in `supabase/migrations/` in order.
 psql "<connection string>" -f supabase/seed.sql
 ```
 
+Load it into a **new, empty** database, right after step 2. The file keeps the exact ids from when it was built, so it is a starting point, not an update: running it again later skips every row that already exists and adds nothing new. To bring new questions into a live database, use the import tools from Milestone 2 instead.
+
 To rebuild the seed after editing `js/questions.js` or after new daily files arrive:
 
 ```bash

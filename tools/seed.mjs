@@ -127,8 +127,8 @@ export async function dumpSql(db) {
     const { rows } = await db.query(`select coalesce(json_agg(x order by x), '[]') as j from ${t} x`);
     const json = JSON.stringify(rows[0].j);
     if (json.includes('$seed$')) throw new Error(`table ${t} contains the dollar-quote tag`);
-    const conflict = t === 'categories' ? ' on conflict do nothing' : '';
-    out.push(`insert into ${t} overriding system value select * from json_populate_recordset(null::${t}, $seed$${json}$seed$)${conflict};`);
+    // Rows that already exist are skipped, so loading the file twice is harmless.
+    out.push(`insert into ${t} overriding system value select * from json_populate_recordset(null::${t}, $seed$${json}$seed$) on conflict do nothing;`);
   }
   for (const t of IDENTITY_TABLES) {
     out.push(`select setval(pg_get_serial_sequence('${t}', 'id'), (select coalesce(max(id), 1) from ${t}));`);

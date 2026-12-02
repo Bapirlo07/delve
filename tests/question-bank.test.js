@@ -263,6 +263,58 @@ Deno.test('row-level security: players cannot manage questions, admins can', asy
   assertEquals((await db.query(`select count(*)::int n from categories where slug = 'mythology'`)).rows[0].n, 1);
 });
 
+Deno.test('a question scheduled in a challenge cannot be deleted, only archived', async () => {
+  const db = await createTestDb();
+  const r = await planetQuestion(db);
+  const { rows: [c] } = await db.query(`insert into daily_challenges (day) values ('2027-01-01') returning id`);
+  await db.query(`insert into daily_challenge_questions (challenge_id, position, question_id, scoring) values ($1, 1, $2, '{}')`, [c.id, r.id]);
+  await assertRejects(() => deleteQuestion(db, r.id), QuestionBankError, 'scheduled');
+  assertEquals((await archiveQuestion(db, r.id)).to, 'archived');
+});
+
+Deno.test('a narrower question is a variant of a broader one and can still be approved', async () => {
+  const db = await createTestDb();
+  const broad = await createQuestion(db, { text: 'Name a colour', category: 'general-knowledge', answers: colours(20) });
+  await approve(db, broad.id);
+  const narrow = await createQuestion(db, { text: 'Name a colour of the rainbow', category: 'general-knowledge', answers: colours(8) });
+  const rel = narrow.related.find(x => x.id === broad.id);
+  assertEquals(rel.kind, 'variant');
+  assertEquals(rel.subsetOverlap, 1);
+  assertEquals(rel.answerOverlap, 0.4);
+  await setStatus(db, narrow.id, 'reviewing');
+  assertEquals((await approveQuestion(db, narrow.id)).to, 'approved');
+});
+
+Deno.test('the listing total is right on a page past the end, and bad paging input is tolerated', async () => {
+  const db = await createTestDb();
+  await planetQuestion(db);
+  await createQuestion(db, { text: 'Name a dog breed', category: 'nature', answers: dogs(9) });
+  const past = await listQuestions(db, { limit: 10, offset: 50 });
+  assertEquals(past.total, 2);
+  assertEquals(past.questions, []);
+  const loose = await listQuestions(db, { limit: 'lots', offset: '1' });
+  assertEquals(loose.total, 2);
+  assertEquals(loose.questions.length, 1);
+});
+
+Deno.test('an over-long alias is refused with a clear error', async () => {
+  const db = await createTestDb();
+  const r = await planetQuestion(db);
+  const q = await getQuestion(db, r.id);
+  await assertRejects(() => addAlias(db, q.answers[0].id, 'x'.repeat(81)), QuestionBankError, 'at most 80');
+});
+
+Deno.test('a form claimed by another answer in the meantime is reported, not thrown', async () => {
+  const db = await createTestDb();
+  const r = await planetQuestion(db);
+  const q = await getQuestion(db, r.id);
+  const venus = q.answers.find(a => a.canonical === 'Venus');
+  // Another writer claims "Morning Star" for Venus first.
+  await db.query(`insert into answer_aliases (answer_id, question_id, alias, alias_norm, kind) values ($1, $2, 'Morning Star', 'morning star', 'alias')`, [venus.id, r.id]);
+  const rep = await addAnswers(db, r.id, [{ canonical: 'Mercury', aliases: ['Morning Star'] }]);
+  assertEquals(rep.conflicts.map(c => c.form), ['Morning Star']);
+});
+
 Deno.test('new accounts get a player profile and cannot promote themselves', async () => {
   const db = await createTestDb();
   const player = await makeUser(db, 'player');
@@ -274,6 +326,11 @@ Deno.test('new accounts get a player profile and cannot promote themselves', asy
   const row = (await db.query('select role, display_name from profiles where id = $1', [player])).rows[0];
   assertEquals(row, { role: 'player', display_name: 'Delver' });
 });
+
+function colours(n) {
+  const all = ['Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Indigo', 'Violet', 'Purple', 'Pink', 'Brown', 'Black', 'White', 'Grey', 'Gold', 'Silver', 'Teal', 'Navy', 'Maroon', 'Beige', 'Cyan'];
+  return all.slice(0, n);
+}
 
 function dogs(n, offset = 0) {
   const all = ['Beagle', 'Poodle', 'Boxer', 'Pug', 'Husky', 'Dachshund', 'Rottweiler', 'Corgi', 'Dalmatian', 'Whippet', 'Akita', 'Basenji', 'Borzoi', 'Vizsla', 'Saluki'];

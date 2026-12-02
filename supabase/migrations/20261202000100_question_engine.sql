@@ -31,6 +31,12 @@ language sql stable security definer set search_path = public as $$
   select exists (select 1 from profiles where id = auth.uid() and role in ('editor', 'admin'));
 $$;
 
+-- Only full admins manage people and roles; editors manage questions.
+create function is_full_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from profiles where id = auth.uid() and role = 'admin');
+$$;
+
 -- ---------------------------------------------------------------- question content
 create table categories (
   id smallint generated always as identity primary key,
@@ -125,7 +131,8 @@ create table accepted_answers (
   prior_score real,
   active boolean not null default true,
   created_at timestamptz not null default now(),
-  unique (question_id, canonical_norm)
+  unique (question_id, canonical_norm),
+  unique (id, question_id)
 );
 create index accepted_answers_question_idx on accepted_answers (question_id) where active;
 create unique index accepted_answers_entity_idx on accepted_answers (question_id, entity_id) where entity_id is not null;
@@ -134,13 +141,15 @@ create unique index accepted_answers_entity_idx on accepted_answers (question_id
 -- exactly one answer per question, so validation is a single indexed lookup.
 create table answer_aliases (
   id bigint generated always as identity primary key,
-  answer_id bigint not null references accepted_answers (id) on delete cascade,
+  answer_id bigint not null,
   question_id uuid not null references questions (id) on delete cascade,
   alias text not null check (char_length(alias) between 1 and 80),
   alias_norm text not null,
   kind alias_kind not null,
   created_at timestamptz not null default now(),
-  unique (question_id, alias_norm)
+  unique (question_id, alias_norm),
+  -- The alias and its answer must belong to the same question.
+  foreign key (answer_id, question_id) references accepted_answers (id, question_id) on delete cascade
 );
 create index answer_aliases_answer_idx on answer_aliases (answer_id);
 
@@ -181,7 +190,8 @@ create table daily_challenges (
 
 create table daily_challenge_questions (
   challenge_id bigint not null references daily_challenges (id) on delete cascade,
-  position smallint not null check (position between 1 and 7),
+  -- How many questions a challenge has comes from scoring_config ('daily'.questions).
+  position smallint not null check (position >= 1),
   question_id uuid not null references questions (id),
   scoring jsonb not null,
   primary key (challenge_id, position),
@@ -225,7 +235,7 @@ create table raid_participants (
 create table raid_rounds (
   id bigint generated always as identity primary key,
   room_id uuid not null references raid_rooms (id) on delete cascade,
-  position smallint not null check (position between 1 and 7),
+  position smallint not null check (position >= 1),
   question_id uuid not null references questions (id),
   scoring jsonb not null,
   started_at timestamptz not null,
@@ -239,7 +249,8 @@ create table player_submissions (
   question_id uuid not null references questions (id) on delete cascade,
   player_id uuid not null,
   context play_context not null,
-  challenge_id bigint references daily_challenges (id) on delete set null,
+  -- A challenge with scored answers can't be deleted; that would erase players' history.
+  challenge_id bigint references daily_challenges (id),
   raid_round_id bigint references raid_rounds (id) on delete cascade,
   raw_text text not null check (char_length(raw_text) <= 80),
   normalized text not null,
@@ -248,7 +259,11 @@ create table player_submissions (
   tier smallint check (tier between 0 and 3),
   points smallint not null default 0 check (points between 0 and 100),
   bonus_points smallint not null default 0 check (bonus_points >= 0),
-  submitted_at timestamptz not null default now()
+  submitted_at timestamptz not null default now(),
+  -- Daily answers always name their challenge and raid answers their round, so the
+  -- one-answer-per-prompt indexes below can't be skipped with a null.
+  check ((context = 'daily') = (challenge_id is not null)),
+  check ((context = 'raid') = (raid_round_id is not null))
 );
 -- One scored answer per player per prompt.
 create unique index player_submissions_daily_once on player_submissions (challenge_id, question_id, player_id) where context = 'daily';
@@ -343,7 +358,7 @@ alter table ai_content_jobs enable row level security;
 alter table admin_actions enable row level security;
 
 create policy "read own profile" on profiles for select to authenticated using (id = auth.uid() or is_admin());
-create policy "admins manage profiles" on profiles for all to authenticated using (is_admin()) with check (is_admin());
+create policy "admins manage profiles" on profiles for all to authenticated using (is_full_admin()) with check (is_full_admin());
 
 create policy "anyone reads categories" on categories for select to anon, authenticated using (true);
 create policy "anyone reads published question text" on questions for select to anon, authenticated

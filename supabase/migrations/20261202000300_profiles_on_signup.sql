@@ -10,10 +10,10 @@ end $$;
 create trigger on_auth_user_created after insert on auth.users
   for each row execute function handle_new_user();
 
--- Players cannot promote themselves: only admins may change roles.
+-- Players and editors cannot change roles, their own or anyone else's: only full admins can.
 create function protect_profile_role() returns trigger language plpgsql as $$
 begin
-  if new.role is distinct from old.role and current_user in ('anon', 'authenticated') and not is_admin() then
+  if new.role is distinct from old.role and current_user in ('anon', 'authenticated') and not is_full_admin() then
     raise exception 'only admins can change roles' using errcode = 'insufficient_privilege';
   end if;
   return new;

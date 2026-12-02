@@ -88,46 +88,64 @@ async function addAnswersTx(q, questionId, answers, { sourceKind = 'manual', sou
       throw new QuestionBankError('invalid_answer', `Provisional tier must be 0 to 3 for "${canonical}"`);
     }
 
-    // A form owned by another answer blocks this canonical name entirely.
-    const owner = await one(q, 'select answer_id from answer_aliases where question_id = $1 and alias_norm = $2', [questionId, canonicalNorm]);
     let answerId;
     const existing = await one(q, 'select id from accepted_answers where question_id = $1 and canonical_norm = $2', [questionId, canonicalNorm]);
     if (existing) {
       answerId = existing.id;
       report.merged++;
       if (a.entityId) await q.query('update accepted_answers set entity_id = coalesce(entity_id, $2) where id = $1', [answerId, a.entityId]);
-    } else if (owner) {
-      report.conflicts.push({ form: canonical, ownedBy: Number(owner.answer_id), attempted: canonical });
-      continue;
     } else {
+      // A form owned by another answer blocks this canonical name entirely.
+      const owner = await formOwner(q, questionId, canonicalNorm);
+      if (owner) { report.conflicts.push({ form: canonical, ownedBy: owner, attempted: canonical }); continue; }
       const row = await one(q,
         `insert into accepted_answers (question_id, canonical, canonical_norm, entity_id, source_kind, source_id, provisional_tier, prior_score)
-         values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+         values ($1, $2, $3, $4, $5, $6, $7, $8)
+         on conflict (question_id, canonical_norm) do nothing returning id`,
         [questionId, canonical, canonicalNorm, a.entityId || null, sourceKind, sourceId, a.provisionalTier ?? null, a.priorScore ?? null]);
-      answerId = row.id;
-      report.added++;
-      await q.query(
-        `insert into answer_aliases (answer_id, question_id, alias, alias_norm, kind) values ($1, $2, $3, $4, 'canonical')`,
-        [answerId, questionId, canonical, canonicalNorm]);
+      if (row) {
+        answerId = row.id;
+        report.added++;
+      } else {
+        // Another import added the same answer a moment ago: merge into it.
+        answerId = (await one(q, 'select id from accepted_answers where question_id = $1 and canonical_norm = $2', [questionId, canonicalNorm])).id;
+        report.merged++;
+      }
+      const claim = await claimForm(q, questionId, answerId, canonical, canonicalNorm, 'canonical');
+      if (claim.ownedBy) report.conflicts.push({ form: canonical, ownedBy: claim.ownedBy, attempted: canonical });
     }
 
     for (const rawAlias of a.aliases || []) {
       const al = toAliasInput(rawAlias);
       const text = al.text.trim().replace(/\s+/g, ' ');
       const norm = normalizeAnswer(text);
-      if (!norm || text.length > 80) continue;
-      const taken = await one(q, 'select answer_id from answer_aliases where question_id = $1 and alias_norm = $2', [questionId, norm]);
-      if (taken) {
-        if (String(taken.answer_id) !== String(answerId)) report.conflicts.push({ form: text, ownedBy: Number(taken.answer_id), attempted: canonical });
-        continue;
-      }
-      await q.query(
-        'insert into answer_aliases (answer_id, question_id, alias, alias_norm, kind) values ($1, $2, $3, $4, $5)',
-        [answerId, questionId, text, norm, al.kind]);
-      report.aliasesAdded++;
+      if (!norm || text.length > MAX_FORM_LENGTH) continue;
+      const claim = await claimForm(q, questionId, answerId, text, norm, al.kind);
+      if (claim.added) report.aliasesAdded++;
+      else if (claim.ownedBy) report.conflicts.push({ form: text, ownedBy: claim.ownedBy, attempted: canonical });
     }
   }
   return report;
+}
+
+const MAX_FORM_LENGTH = 80;
+
+async function formOwner(q, questionId, norm) {
+  const row = await one(q, 'select answer_id from answer_aliases where question_id = $1 and alias_norm = $2', [questionId, norm]);
+  return row ? Number(row.answer_id) : null;
+}
+
+// Gives a typed form to an answer. Safe when two imports run at once: the unique index decides,
+// and the loser learns which answer owns the form instead of failing with a database error.
+// Returns { added: true }, { added: false } (already this answer's) or { ownedBy: <answer id> }.
+async function claimForm(q, questionId, answerId, text, norm, kind) {
+  const row = await one(q,
+    `insert into answer_aliases (answer_id, question_id, alias, alias_norm, kind) values ($1, $2, $3, $4, $5)
+     on conflict (question_id, alias_norm) do nothing returning id`,
+    [answerId, questionId, text, norm, kind]);
+  if (row) return { added: true };
+  const owner = await formOwner(q, questionId, norm);
+  return owner === Number(answerId) ? { added: false } : { ownedBy: owner };
 }
 
 export async function addAnswers(db, questionId, answers, { source, actor } = {}) {
@@ -146,17 +164,14 @@ export async function addAlias(db, answerId, alias, { actor } = {}) {
     const ans = await one(tx, 'select id, question_id, canonical from accepted_answers where id = $1', [answerId]);
     if (!ans) throw new QuestionBankError('not_found', `Answer ${answerId} not found`);
     const al = toAliasInput(alias);
-    const norm = normalizeAnswer(al.text);
+    const text = al.text.trim().replace(/\s+/g, ' ');
+    const norm = normalizeAnswer(text);
     if (!norm) throw new QuestionBankError('invalid_alias', 'Alias is empty after normalisation');
-    const taken = await one(tx, 'select answer_id from answer_aliases where question_id = $1 and alias_norm = $2', [ans.question_id, norm]);
-    if (taken) {
-      if (String(taken.answer_id) === String(answerId)) return { added: false };
-      throw new QuestionBankError('alias_conflict', `"${al.text}" already belongs to another answer`, { ownedBy: Number(taken.answer_id) });
-    }
-    await tx.query('insert into answer_aliases (answer_id, question_id, alias, alias_norm, kind) values ($1, $2, $3, $4, $5)',
-      [answerId, ans.question_id, al.text.trim(), norm, al.kind]);
-    await logAction(tx, actor, 'add_alias', 'answer', answerId, { alias: al.text, kind: al.kind });
-    return { added: true };
+    if (text.length > MAX_FORM_LENGTH) throw new QuestionBankError('invalid_alias', `Alias must be at most ${MAX_FORM_LENGTH} characters`);
+    const claim = await claimForm(tx, ans.question_id, answerId, text, norm, al.kind);
+    if (claim.ownedBy) throw new QuestionBankError('alias_conflict', `"${text}" already belongs to another answer`, { ownedBy: claim.ownedBy });
+    if (claim.added) await logAction(tx, actor, 'add_alias', 'answer', answerId, { alias: text, kind: al.kind });
+    return { added: !!claim.added };
   });
 }
 
@@ -281,8 +296,13 @@ export const archiveQuestion = (db, id, opts) => setStatus(db, id, 'archived', o
 export async function deleteQuestion(db, id, { actor } = {}) {
   return db.transaction(async tx => {
     const cur = await requireQuestion(tx, id);
-    const used = await one(tx, 'select (select count(*) from player_submissions where question_id = $1) + (select count(*) from question_usage where question_id = $1) as n', [id]);
-    if (cur.times_used > 0 || Number(used.n) > 0) throw new QuestionBankError('in_use', 'This question has been played. Archive it instead.');
+    const used = await one(tx,
+      `select (select count(*) from player_submissions where question_id = $1)
+            + (select count(*) from question_usage where question_id = $1) as played,
+              (select count(*) from daily_challenge_questions where question_id = $1)
+            + (select count(*) from raid_rounds where question_id = $1) as scheduled`, [id]);
+    if (cur.times_used > 0 || Number(used.played) > 0) throw new QuestionBankError('in_use', 'This question has been played. Archive it instead.');
+    if (Number(used.scheduled) > 0) throw new QuestionBankError('in_use', 'This question is scheduled in a daily challenge or Raid. Archive it instead.');
     await tx.query('delete from questions where id = $1', [id]);
     await logAction(tx, actor, 'delete_question', 'question', id, { text: cur.text });
     return { deleted: true };
@@ -311,14 +331,23 @@ export async function findRelated(q, id) {
   for (const o of others) {
     const textSim = jaccard(mine, questionTokens(o.text));
     const s = shared.get(o.id) || 0;
-    const answerSim = s && myN ? s / Math.min(myN, sizeOf.get(o.id) || 1) : 0;
+    const theirN = sizeOf.get(o.id) || 0;
+    // answerOverlap: shared answers over the larger set. Near 1 means the two answer sets are
+    // effectively the same. subsetOverlap: over the smaller set. Near 1 with a low answerOverlap
+    // means one question is a narrower version of the other, which is fine to keep, so it is
+    // recorded as a variant and doesn't block approval.
+    const answerSim = s && myN && theirN ? s / Math.max(myN, theirN) : 0;
+    const subsetSim = s && myN && theirN ? s / Math.min(myN, theirN) : 0;
     let kind = null;
     if (textSim >= SIMILARITY.duplicateText) kind = 'duplicate';
     else if (answerSim >= SIMILARITY.overlapAnswers) kind = 'overlap';
-    else if (textSim >= SIMILARITY.variantText) kind = 'variant';
-    if (kind) out.push({ id: o.id, text: o.text, status: o.status, kind, textSimilarity: round(textSim), answerOverlap: round(answerSim) });
+    else if (textSim >= SIMILARITY.variantText || subsetSim >= SIMILARITY.overlapAnswers) kind = 'variant';
+    if (kind) {
+      out.push({ id: o.id, text: o.text, status: o.status, kind, textSimilarity: round(textSim), answerOverlap: round(answerSim), subsetOverlap: round(subsetSim) });
+    }
   }
-  return out.sort((a, b) => Math.max(b.textSimilarity, b.answerOverlap) - Math.max(a.textSimilarity, a.answerOverlap));
+  const score = r => Math.max(r.textSimilarity, r.answerOverlap, r.subsetOverlap);
+  return out.sort((a, b) => score(b) - score(a));
 }
 
 async function detectRelated(q, id) {
@@ -328,7 +357,7 @@ async function detectRelated(q, id) {
     await q.query(
       `insert into question_relations (question_id, related_id, kind, similarity) values ($1, $2, $3, $4)
        on conflict (question_id, related_id) do update set kind = excluded.kind, similarity = excluded.similarity`,
-      [id, r.id, r.kind, Math.max(r.textSimilarity, r.answerOverlap)]);
+      [id, r.id, r.kind, Math.max(r.textSimilarity, r.answerOverlap, r.subsetOverlap)]);
   }
   return related;
 }
@@ -365,14 +394,15 @@ export async function listQuestions(db, { search, category, difficulty, status, 
   if (category) where.push(`c.slug = ${add(category)}`);
   if (difficulty) where.push(`q.difficulty = ${add(difficulty)}`);
   if (status) where.push(Array.isArray(status) ? `q.status = any(${add(pgArray(status))}::question_status[])` : `q.status = ${add(status)}`);
-  const sql = `select q.id, q.slug, q.text, c.slug as category, q.difficulty, q.status, q.answer_diversity,
-                      q.times_used, q.last_used_on, q.created_at, count(*) over () as total
-                 from questions q join categories c on c.id = q.category_id
-                ${where.length ? 'where ' + where.join(' and ') : ''}
-                order by q.created_at desc, q.id
-                limit ${add(Math.min(200, Math.max(1, limit)))} offset ${add(Math.max(0, offset))}`;
-  const { rows } = await db.query(sql, params);
-  return { total: rows.length ? Number(rows[0].total) : 0, questions: rows.map(({ total, ...r }) => r) };
+  const from = `from questions q join categories c on c.id = q.category_id ${where.length ? 'where ' + where.join(' and ') : ''}`;
+  // The total is counted separately so it stays right on a page past the end.
+  const total = Number((await one(db, `select count(*) as n ${from}`, params)).n);
+  const lim = Math.min(200, Math.max(1, Math.trunc(Number(limit)) || 50));
+  const off = Math.max(0, Math.trunc(Number(offset)) || 0);
+  const { rows } = await db.query(
+    `select q.id, q.slug, q.text, c.slug as category, q.difficulty, q.status, q.answer_diversity, q.times_used, q.last_used_on, q.created_at
+     ${from} order by q.created_at desc, q.id limit ${add(lim)} offset ${add(off)}`, params);
+  return { total, questions: rows };
 }
 
 // Export in the same tiered format the game and the daily files already use.
