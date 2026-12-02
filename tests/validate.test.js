@@ -3,6 +3,7 @@ import { assert, assertEquals, assertRejects } from '@std/assert';
 import { createTestDb } from './helpers/db.js';
 import { createQuestion, setStatus, approveQuestion, setAnswerActive, getQuestion, QuestionBankError } from '../engine/question-bank.js';
 import { submitAnswer, raidRoundAnswers, ValidationError } from '../engine/validate.js';
+import { lockDailyScoring, lockRaidRoundScoring } from '../engine/rarity.js';
 import { listReviewItems, acceptAsAlias, acceptAsNewAnswer, rejectItem } from '../engine/review.js';
 
 const ANSWERS = [
@@ -20,6 +21,7 @@ async function setup() {
   await approveQuestion(db, q.id);
   const { rows: [c] } = await db.query(`insert into daily_challenges (day) values ((now() at time zone 'utc')::date) returning id`);
   await db.query(`insert into daily_challenge_questions (challenge_id, position, question_id, scoring) values ($1, 1, $2, '{}')`, [c.id, q.id]);
+  await lockDailyScoring(db, Number(c.id));
   return { db, questionId: q.id, challengeId: Number(c.id) };
 }
 
@@ -214,6 +216,7 @@ async function raidRound(s, { players = 3, startedAgo = 5, length = 25 } = {}) {
     `insert into raid_rounds (room_id, position, question_id, scoring, started_at, ends_at)
      values ($1, 1, $2, '{}', now() - make_interval(secs => $3), now() - make_interval(secs => $3) + make_interval(secs => $4)) returning id`,
     [room.id, s.questionId, startedAgo, length]);
+  await lockRaidRoundScoring(s.db, Number(round.id));
   const answer = (raw, p, questionId = s.questionId) => submitAnswer(s.db, { questionId, playerId: p, context: 'raid', raidRoundId: Number(round.id), raw });
   return { ids, roomId: room.id, roundId: Number(round.id), answer };
 }

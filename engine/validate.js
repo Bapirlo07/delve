@@ -13,6 +13,7 @@
 import { normalizeAnswer } from './normalize.js';
 import { createIndex, nearMisses, singularCandidates } from './match.js';
 import { PLAYABLE } from './question-bank.js';
+import { scoringFor, pointsTable } from './rarity.js';
 
 export const CONTEXTS = ['daily', 'practice', 'raid'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -170,6 +171,10 @@ export async function submitAnswer(db, input, { scoring = null } = {}) {
     if (!question) throw new ValidationError('not_found', 'Question not found');
     if (!PLAYABLE.includes(question.status)) throw new ValidationError('not_playable', 'This question is not in play');
     await checkPrompt(tx, { questionId, playerId, context, challengeId, raidRoundId });
+    // Daily prompts and raid rounds score against their locked table; practice against the
+    // latest rarity snapshot. A caller-supplied table (tests, tools) takes precedence.
+    const table = scoring || await scoringFor(tx, { context, questionId, challengeId, raidRoundId });
+    if (!table && context !== 'practice') throw new ValidationError('scoring_not_locked', 'Scoring for this prompt has not been locked yet');
 
     const prev = await previousSubmission(tx, { questionId, playerId, context, challengeId, raidRoundId });
     if (prev) return { ...resultOf(prev), outcome: 'duplicate', points: 0, previousOutcome: prev.outcome };
@@ -184,9 +189,9 @@ export async function submitAnswer(db, input, { scoring = null } = {}) {
       if (found.answer) {
         answer = found.answer;
         const tiersCfg = await config(tx, 'tiers');
-        const pts = tiersCfg.points || [10, 30, 60, 100];
-        tier = tierFor(answer, scoring, tiersCfg);
-        points = Math.min(100, Math.max(0, Number(pts[tier]) || 0));
+        const pts = Array.isArray(table?.points) && table.points.length === 4 ? pointsTable({ points: table.points }) : pointsTable(tiersCfg);
+        tier = tierFor(answer, table, tiersCfg);
+        points = pts[tier];
         outcome = 'correct';
       } else if (!norm || await wasRejected(tx, questionId, norm)) {
         outcome = 'incorrect';
