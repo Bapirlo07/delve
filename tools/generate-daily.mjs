@@ -79,22 +79,30 @@ async function readJSON(url, fallback) {
 }
 
 // ---------- Wikidata categories ----------
+// Lists shorter than this are too noisy to rank by page views; the hand-ranked bank covers them.
+const MIN_ANSWERS = 25;
+
+// Current capitals only: skips capital statements with an end date and countries that no longer exist.
+function capitalOf(continent) {
+  return `?country wdt:P31 wd:Q3624078; wdt:P30 wd:${continent}; p:P36 ?cs.
+  ?cs ps:P36 ?item.
+  FILTER NOT EXISTS { ?cs pq:P582 [] }
+  FILTER NOT EXISTS { ?country wdt:P576 [] }`;
+}
+
 const CATEGORIES = [
   { key: 'countries-africa', q: 'Name a country in Africa', where: '?item wdt:P31 wd:Q3624078; wdt:P30 wd:Q15.' },
   { key: 'countries-europe', q: 'Name a country in Europe', where: '?item wdt:P31 wd:Q3624078; wdt:P30 wd:Q46.' },
   { key: 'countries-asia', q: 'Name a country in Asia', where: '?item wdt:P31 wd:Q3624078; wdt:P30 wd:Q48.' },
-  { key: 'countries-south-america', q: 'Name a country in South America', where: '?item wdt:P31 wd:Q3624078; wdt:P30 wd:Q18.' },
-  { key: 'countries-north-america', q: 'Name a country in North America', where: '?item wdt:P31 wd:Q3624078; wdt:P30 wd:Q49.' },
-  { key: 'capitals-europe', q: 'Name a capital city in Europe', where: '?country wdt:P31 wd:Q3624078; wdt:P30 wd:Q46; wdt:P36 ?item.' },
-  { key: 'capitals-asia', q: 'Name a capital city in Asia', where: '?country wdt:P31 wd:Q3624078; wdt:P30 wd:Q48; wdt:P36 ?item.' },
-  { key: 'capitals-africa', q: 'Name a capital city in Africa', where: '?country wdt:P31 wd:Q3624078; wdt:P30 wd:Q15; wdt:P36 ?item.' },
+  { key: 'capitals-europe', q: 'Name a capital city in Europe', where: capitalOf('Q46') },
+  { key: 'capitals-asia', q: 'Name a capital city in Asia', where: capitalOf('Q48') },
+  { key: 'capitals-africa', q: 'Name a capital city in Africa', where: capitalOf('Q15') },
   { key: 'elements', q: 'Name a chemical element', where: '?item wdt:P31 wd:Q11344.' },
   { key: 'dog-breeds', q: 'Name a dog breed', where: '?item wdt:P31 wd:Q39367; wikibase:sitelinks ?sl. FILTER(?sl >= 8)' },
   { key: 'cat-breeds', q: 'Name a cat breed', where: '?item wdt:P31 wd:Q43577; wikibase:sitelinks ?sl. FILTER(?sl >= 5)' },
   { key: 'constellations', q: 'Name a constellation', where: '?item wdt:P31 wd:Q8928.' },
   { key: 'us-states', q: 'Name a US state', where: '?item wdt:P31 wd:Q35657.' },
-  { key: 'japan-prefectures', q: 'Name a prefecture of Japan', where: '?item wdt:P31 wd:Q50337.' },
-  { key: 'canada-provinces', q: 'Name a Canadian province or territory', where: 'VALUES ?type { wd:Q11828004 wd:Q9357527 } ?item wdt:P31 ?type.' },
+  { key: 'japan-prefectures', q: 'Name a prefecture of Japan', where: '?item wdt:P31 wd:Q50337.', dropSuffix: ' Prefecture' },
   { key: 'pixar-films', q: 'Name a Pixar feature film', where: '?item wdt:P272 wd:Q127552; wdt:P31/wdt:P279* wd:Q11424.' },
   { key: 'nobel-physics', q: 'Name a winner of the Nobel Prize in Physics', where: '?item wdt:P166 wd:Q38104.' },
   { key: 'us-presidents', q: 'Name a president of the United States', where: '?item wdt:P39 wd:Q11696.' },
@@ -107,6 +115,7 @@ const CATEGORIES = [
 async function sparql(where) {
   const query = `SELECT ?item ?label ?title (GROUP_CONCAT(DISTINCT ?alt; separator="|") AS ?alts) WHERE {
   ${where}
+  FILTER NOT EXISTS { ?item wdt:P576 [] }
   ?item rdfs:label ?label. FILTER(LANG(?label) = "en")
   ?article schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>; schema:name ?title.
   OPTIONAL { ?item skos:altLabel ?alt. FILTER(LANG(?alt) = "en") }
@@ -120,8 +129,10 @@ async function sparql(where) {
   }));
 }
 
+// Returns page views per title, plus the article each title resolves to after redirects.
 async function pageviews(titles) {
   const views = new Map();
+  const resolved = new Map();
   for (let i = 0; i < titles.length; i += 50) {
     const batch = titles.slice(i, i + 50);
     const base = 'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&prop=pageviews&pvipdays=60&titles=' + encodeURIComponent(batch.join('|'));
@@ -140,10 +151,13 @@ async function pageviews(titles) {
       if (!data.continue) break;
       cont = '&' + new URLSearchParams(data.continue).toString();
     }
-    for (const [orig, resolved] of map) if (views.has(resolved)) views.set(orig, views.get(resolved));
+    for (const [orig, target] of map) {
+      resolved.set(orig, target);
+      if (views.has(target)) views.set(orig, views.get(target));
+    }
     await sleep(200);
   }
-  return views;
+  return { views, resolved };
 }
 
 function tierSplit(n) {
@@ -164,12 +178,25 @@ async function buildWikidataPrompt(cat) {
     const alts = r.alts.map(clean)
       .filter(a => a.length >= 3 && a.length <= 40 && !/^[A-Z0-9 .-]+$/.test(a) && norm(a) !== k)
       .slice(0, 4);
+    if (cat.dropSuffix && label.endsWith(cat.dropSuffix)) alts.unshift(label.slice(0, -cat.dropSuffix.length));
     byLabel.set(k, { label, alts, title: r.title });
   }
-  const items = [...byLabel.values()];
-  if (items.length < 10) throw new Error(`only ${items.length} answers`);
-  const views = await pageviews(items.map(i => i.title));
-  items.forEach(i => { i.views = views.get(i.title) || 0; });
+  if (byLabel.size < MIN_ANSWERS) throw new Error(`only ${byLabel.size} answers`);
+  const { views, resolved } = await pageviews([...byLabel.values()].map(i => i.title));
+
+  // Items whose article redirects to another item's article (a sub-variety, an old name) would
+  // inherit its page views. Fold them into that item as alternative answers instead.
+  const byArticle = new Map();
+  for (const it of byLabel.values()) {
+    const target = resolved.get(it.title) || it.title;
+    const own = target === it.title;
+    const cur = byArticle.get(target);
+    if (!cur) byArticle.set(target, { ...it, own });
+    else if (own && !cur.own) byArticle.set(target, { ...it, own, alts: [...it.alts, cur.label, ...cur.alts] });
+    else cur.alts.push(it.label, ...it.alts);
+  }
+  const items = [...byArticle.entries()].map(([target, it]) => ({ ...it, views: views.get(target) || views.get(it.title) || 0 }));
+  if (items.length < MIN_ANSWERS) throw new Error(`only ${items.length} answers after merging`);
   items.sort((a, b) => b.views - a.views);
   const [c, s, g] = tierSplit(items.length);
   const seen = new Set();
@@ -303,9 +330,15 @@ async function bankPrompts() {
 // ---------- main ----------
 async function buildDay(dateKey, history, bank) {
   log(`\n${dateKey}`);
+  if (FORCE) {
+    for (const k of Object.keys(history.cats)) if (history.cats[k] === dateKey) delete history.cats[k];
+    history.ai = history.ai.filter(a => a.date !== dateKey);
+  }
   const rnd = mulberry32(strHash('delve-' + dateKey));
   const fresh = c => !history.cats[c.key] || daysBetween(history.cats[c.key], dateKey) >= REPEAT_GAP_DAYS;
-  const candidates = shuffle(CATEGORIES.filter(fresh), rnd).concat(shuffle(CATEGORIES.filter(c => !fresh(c)), rnd));
+  const only = opt('--only', '');
+  const cats = only ? CATEGORIES.filter(c => only.split(',').includes(c.key)) : CATEGORIES;
+  const candidates = shuffle(cats.filter(fresh), rnd).concat(shuffle(cats.filter(c => !fresh(c)), rnd));
 
   const prompts = [];
   let ai = [];
@@ -358,7 +391,7 @@ async function main() {
     const file = new URL(`${key}.json`, DAILY);
     if (existsSync(file) && !FORCE) { log(`\n${key}: already exists`); continue; }
     const day = await buildDay(key, history, bank);
-    if (DRY) { console.log(JSON.stringify(day, null, 2).slice(0, 4000)); continue; }
+    if (DRY) { console.log(JSON.stringify(day, null, 2)); continue; }
     await mkdir(DAILY, { recursive: true });
     await writeFile(file, JSON.stringify(day) + '\n');
     const byId = new Map(pool.prompts.map(p => [p.id, p]));
