@@ -107,6 +107,41 @@ Deno.test('a request that hangs is cut off by the timeout', async () => {
   await assertRejects(() => c.sparql('SELECT 1'), WikidataError, 'Request failed after 1 tries');
 });
 
+Deno.test('a response that stalls while its body is read is cut off by the timeout', async () => {
+  const f = (url, init) => Promise.resolve({
+    ok: true, status: 200, headers: new Headers(),
+    json: () => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))),
+  });
+  const c = createClient({ userAgent: 'DelveTest/1.0', fetch: f, timeoutMs: 20, maxRetries: 0, minIntervalMs: 0 });
+  const e = await assertRejects(() => c.sparql('SELECT 1'), WikidataError, 'timed out reading the response');
+  assertEquals(e.code, 'timeout');
+});
+
+Deno.test('a cut-off response body is retried, then a clear error if it keeps happening', async () => {
+  const f = fakeFetch((url, n) => (n === 1 ? new Response('{"results": {"bindings": [', { status: 200 }) : json(sparqlBody([binding('Q1', 'Gold')]))));
+  const { c } = client(f);
+  assertEquals((await c.sparql('SELECT 1')).length, 1);
+  assertEquals(f.calls.length, 2);
+  const broken = fakeFetch(() => new Response('<html>timeout</html>', { status: 200 }));
+  const e = await assertRejects(() => client(broken, { maxRetries: 1 }).c.sparql('SELECT 1'), WikidataError, 'unreadable response');
+  assertEquals(e.code, 'bad_response');
+});
+
+Deno.test('names with symbols are kept, and each typed form appears once in a daily file', () => {
+  const { items } = cleanRows([
+    { entityId: 'Q2407', label: 'C++', title: 'C++', alts: [] },
+    { entityId: 'Q15777', label: 'C', title: 'C (programming language)', alts: [] },
+    { entityId: 'Q2370', label: 'C#', title: 'C Sharp (programming language)', alts: ['C Sharp'] },
+  ]);
+  assertEquals(items.map(i => i.label), ['C++', 'C', 'C#']);
+  const t = toTierStrings([
+    { canonical: 'Real Madrid', provisionalTier: 0, aliases: [{ text: 'Real' }] },
+    { canonical: 'Real Sociedad', provisionalTier: 2, aliases: [{ text: 'Real' }, { text: 'La Real' }] },
+    { canonical: 'Sporting CP', provisionalTier: 3, aliases: [{ text: 'real madrid' }] },
+  ]);
+  assertEquals(t, ['Real Madrid|Real', '', 'Real Sociedad|La Real', 'Sporting CP']);
+});
+
 Deno.test('requests are spaced out by the minimum interval', async () => {
   const f = fakeFetch(() => json(sparqlBody([])));
   const { c, time } = client(f);

@@ -104,6 +104,59 @@ Deno.test('answers Wikidata stops returning are reported, never deleted', async 
   assertEquals(item.payload.no_longer_returned.map(m => m.canonical), ['Neptune']);
 });
 
+Deno.test('on an approved question, new alternative names are proposed, not switched on', async () => {
+  const db = await createTestDb();
+  const first = await importCategory(db, DEF, built(PLANETS));
+  await approved(db, first.questionId);
+  const next = PLANETS.map(p => {
+    if (p[1] === 'Q2') return ['Planet Earth', 'Q2', 0, ['Terra', 'Blue Planet']];
+    if (p[0] === 'Mars') return ['Mars', 'Q111', 0, ['Red Planet']];
+    return p;
+  });
+  const r = await importCategory(db, DEF, built(next));
+  assertEquals(r.proposedAliases, 3);
+  assertEquals(r.aliasesAdded, 0);
+  const forms = (await db.query(`select alias_norm from answer_aliases where question_id = $1`, [first.questionId])).rows.map(x => x.alias_norm);
+  assert(!forms.includes('red planet') && !forms.includes('planet earth') && !forms.includes('blue planet'));
+  const { rows: [item] } = await db.query(`select payload from question_review_queue where question_id = $1`, [first.questionId]);
+  assertEquals(item.payload.proposed_aliases.map(a => a.alias).sort(), ['Blue Planet', 'Planet Earth', 'Red Planet']);
+});
+
+Deno.test('on an approved question, tier changes are proposed, not applied', async () => {
+  const db = await createTestDb();
+  const first = await importCategory(db, DEF, built(PLANETS));
+  await approved(db, first.questionId);
+  const r = await importCategory(db, DEF, built(PLANETS.map(p => (p[0] === 'Uranus' ? ['Uranus', 'Q324', 0] : p))));
+  assertEquals(r.proposedTiers, 1);
+  const q = await getQuestion(db, first.questionId);
+  assertEquals(q.answers.find(a => a.canonical === 'Uranus').provisional_tier, 2);
+  const { rows: [item] } = await db.query(`select payload from question_review_queue where question_id = $1`, [first.questionId]);
+  assertEquals(item.payload.proposed_tiers, [{ answer_id: item.payload.proposed_tiers[0].answer_id, canonical: 'Uranus', from: 2, to: 0 }]);
+});
+
+Deno.test('repeated imports keep one review item and never re-raise what an admin has seen', async () => {
+  const db = await createTestDb();
+  const first = await importCategory(db, DEF, built(PLANETS));
+  await approved(db, first.questionId);
+  const without = built(PLANETS.filter(p => p[0] !== 'Neptune'));
+  const a = await importCategory(db, DEF, without);
+  const b = await importCategory(db, DEF, without);
+  assertEquals(b.reviewItem, a.reviewItem);
+  const count = async () => (await db.query(`select count(*)::int n from question_review_queue where question_id = $1`, [first.questionId])).rows[0].n;
+  assertEquals(await count(), 1);
+  // Something new is merged into the same open item.
+  await importCategory(db, DEF, built(PLANETS.filter(p => p[0] !== 'Neptune').concat([['Pluto', 'Q339', 3]])));
+  assertEquals(await count(), 1);
+  const { rows: [item] } = await db.query(`select payload from question_review_queue where question_id = $1`, [first.questionId]);
+  assertEquals(item.payload.no_longer_returned.map(m => m.canonical), ['Neptune']);
+  assertEquals(item.payload.new_answers.map(x => x.canonical), ['Pluto']);
+  // Once the admin resolves it, the same findings are not raised again.
+  await db.query(`update question_review_queue set status = 'accepted' where question_id = $1`, [first.questionId]);
+  const c = await importCategory(db, DEF, built(PLANETS.filter(p => p[0] !== 'Neptune').concat([['Pluto', 'Q339', 3]])));
+  assertEquals(c.reviewItem, null);
+  assertEquals(await count(), 1);
+});
+
 Deno.test('a definition without a database category is refused', async () => {
   const db = await createTestDb();
   await assertRejects(() => importCategory(db, { key: 'x', q: 'Name a thing please' }, built(PLANETS)), QuestionBankError, 'no database category');

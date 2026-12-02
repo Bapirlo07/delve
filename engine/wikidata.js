@@ -83,35 +83,49 @@ export function createClient({
       lastRequest = now();
       stats.requests++;
       let retryMs = Math.min(60_000, 2000 * 2 ** attempt);
-      let res;
+      let failure; // { code, message } when this attempt should be retried
+      // The timeout covers the whole exchange, including reading the body: the query service
+      // streams large results and can stall halfway.
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
-        res = await fetchImpl(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json', ...headers }, signal: ctrl.signal });
-      } catch (e) {
+        let res;
+        try {
+          res = await fetchImpl(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json', ...headers }, signal: ctrl.signal });
+        } catch (e) {
+          failure = { code: 'network', message: `network error (${e.message})` };
+        }
+        if (res && (res.status === 429 || res.status >= 500)) {
+          const ra = Number(res.headers?.get?.('retry-after'));
+          if (ra > 0) retryMs = Math.min(120_000, ra * 1000);
+          await res.body?.cancel?.();
+          failure = { code: 'unavailable', message: `HTTP ${res.status}`, status: res.status };
+        } else if (res && !res.ok) {
+          const text = await res.text().catch(() => '');
+          throw new WikidataError('http', `HTTP ${res.status}: ${text.slice(0, 200)}`, { status: res.status });
+        } else if (res) {
+          // A query that hits the server's own time limit after streaming has begun arrives as a
+          // 200 with a cut-off body; treat it like a server error and try again.
+          try {
+            return await res.json();
+          } catch (e) {
+            failure = ctrl.signal.aborted
+              ? { code: 'timeout', message: 'timed out reading the response' }
+              : { code: 'bad_response', message: `unreadable response (${e.message})` };
+          }
+        }
+      } finally {
         clearTimeout(timer);
-        if (attempt >= maxRetries) throw new WikidataError('network', `Request failed after ${attempt + 1} tries: ${e.message}`);
-        stats.retries++;
-        log(`network error (${e.message}), retrying in ${retryMs} ms`);
-        await sleep(retryMs);
-        continue;
       }
-      clearTimeout(timer);
-      if (res.status === 429 || res.status >= 500) {
-        const ra = Number(res.headers?.get?.('retry-after'));
-        if (ra > 0) retryMs = Math.min(120_000, ra * 1000);
-        await res.body?.cancel?.();
-        if (attempt >= maxRetries) throw new WikidataError('unavailable', `HTTP ${res.status} after ${attempt + 1} tries`, { status: res.status });
-        stats.retries++;
-        log(`HTTP ${res.status}, retrying in ${retryMs} ms`);
-        await sleep(retryMs);
-        continue;
+      if (attempt >= maxRetries) {
+        const msg = failure.code === 'unavailable'
+          ? `HTTP ${failure.status} after ${attempt + 1} tries`
+          : `Request failed after ${attempt + 1} tries: ${failure.message}`;
+        throw new WikidataError(failure.code, msg, failure.status ? { status: failure.status } : {});
       }
-      if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw new WikidataError('http', `HTTP ${res.status}: ${text.slice(0, 200)}`, { status: res.status });
-      }
-      return res.json();
+      stats.retries++;
+      log(`${failure.message}, retrying in ${retryMs} ms`);
+      await sleep(retryMs);
     }
   }
 
@@ -177,7 +191,8 @@ export function createClient({
 // Answers are stored as "a|b,c|d" in daily files, so commas and pipes inside names go.
 export const cleanName = s => String(s).replace(/\s*\([^)]*\)\s*/g, ' ').replace(/[,|]/g, ' ').replace(/\s+/g, ' ').trim();
 
-const LATIN = /^[\p{Script=Latin}\p{N}\p{P}\p{Zs}\p{Sk}\p{Mn}'’-]+$/u;
+// Latin letters plus digits, punctuation, symbols ("C++", "Ke$ha") and combining marks.
+const LATIN = /^[\p{Script=Latin}\p{N}\p{P}\p{S}\p{Zs}\p{Mn}'’-]+$/u;
 const MAX_NAME = 40;
 
 // Why an entity's label is not usable as an answer, or null if it is.
@@ -287,9 +302,20 @@ export async function buildCategory(client, def) {
 }
 
 // The daily file format: four tier strings of "name|alias,name|alias".
+// Each typed form appears once in the whole file. Answers arrive most common first, so a form
+// shared by two answers stays with the more common one, as the game client would read it.
 export function toTierStrings(answers) {
   const t = [[], [], [], []];
-  for (const a of answers) t[a.provisionalTier].push([a.canonical, ...a.aliases.map(x => x.text)].map(cleanName).join('|'));
+  const seen = new Set();
+  for (const a of answers) {
+    const names = [a.canonical, ...a.aliases.map(x => x.text)].map(cleanName).filter(n => {
+      const k = normalizeAnswer(n);
+      if (!k || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    if (names.length) t[a.provisionalTier].push(names.join('|'));
+  }
   return t.map(x => x.join(','));
 }
 

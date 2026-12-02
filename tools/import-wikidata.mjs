@@ -24,11 +24,13 @@ const flag = n => args.includes(n);
 const opt = n => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null; };
 
 const only = opt('--only');
-const defs = only ? CATEGORIES.filter(c => only.split(',').includes(c.key)) : CATEGORIES;
-if (only && defs.length !== only.split(',').length) {
-  console.error(`Unknown category in --only. Known: ${CATEGORIES.map(c => c.key).join(', ')}`);
+const wanted = only ? [...new Set(only.split(',').map(s => s.trim()).filter(Boolean))] : null;
+const unknown = wanted ? wanted.filter(k => !CATEGORIES.some(c => c.key === k)) : [];
+if (unknown.length) {
+  console.error(`Unknown categories in --only: ${unknown.join(', ')}. Known: ${CATEGORIES.map(c => c.key).join(', ')}`);
   Deno.exit(2);
 }
+const defs = wanted ? CATEGORIES.filter(c => wanted.includes(c.key)) : CATEGORIES;
 
 const repo = Deno.env.get('GITHUB_SERVER_URL') && Deno.env.get('GITHUB_REPOSITORY')
   ? `${Deno.env.get('GITHUB_SERVER_URL')}/${Deno.env.get('GITHUB_REPOSITORY')}` : 'local run';
@@ -62,6 +64,8 @@ for (const def of defs) {
     const parts = [
       r.created ? `created (${r.added} answers, waiting for review)` : `updated: ${r.added} new, ${r.merged} matched`,
       r.waitingReview ? `${r.waitingReview} new answers waiting for review` : '',
+      r.proposedAliases ? `${r.proposedAliases} alternative names proposed for review` : '',
+      r.proposedTiers ? `${r.proposedTiers} tier changes proposed for review` : '',
       r.missing.length ? `${r.missing.length} no longer returned by Wikidata` : '',
       r.conflicts.length ? `${r.conflicts.length} name conflicts skipped` : '',
       built.stats.dropped.length ? `${built.stats.dropped.length} entities unsuitable` : '',
