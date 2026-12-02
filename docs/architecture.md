@@ -73,7 +73,7 @@ Row-level security is on for every table. Anonymous users can read categories an
 3. **Done.** Answer validation: normalisation, exact and alias matching, outcomes (correct, incorrect, duplicate, unrecognised), review queue. No automatic fuzzy acceptance.
 4. **Done.** Rarity: distinct-player counts, rolling window, Bayesian smoothing toward the provisional tier, minimum samples, snapshots.
 5. **Done.** Daily scheduler: 7 approved questions per UTC day, 30-day cooldown, category rotation, difficulty balance, answer-overlap checks, generated ahead and locked.
-6. Gemini batches through a server function: JSON schema, validation, duplicate checks, review queue.
+6. **Done.** Gemini batches through a server function: JSON schema, validation, duplicate checks, review queue.
 7. Raid Mode: rooms, synchronised rounds, server timer, Lone Find bonus on canonical answers, reconnects.
 8. Admin dashboard (`admin.html`): browse, edit, approve, review unrecognised answers, trigger jobs, import and export.
 9. Load tests, backups, rate limits and full documentation.
@@ -138,3 +138,15 @@ Admins resolve unrecognised answers (`engine/review.js`): accept as a spelling o
 - **Practice:** `practicePicks` gives a player questions they haven't answered, unseen ones first.
 
 With the starting bank (28 approved questions, none marked hard), the difficulty mix can't be met, and the cooldown must relax from day 5. Approving the Wikidata questions waiting for review, and Milestone 6's Gemini batches, are what fix that.
+
+## AI question batches (Milestone 6)
+
+`engine/ai-generation.js` asks Gemini (`engine/gemini.js`, plain REST, server-side only) for new questions in batches. AI never decides whether a live answer is correct, and nothing it writes is played without an admin's approval.
+
+1. **Category:** the one with the fewest playable questions, unless a batch names one.
+2. **Prompt:** asks for open-ended "Name a ..." prompts with tiered answers as JSON matching a schema, and lists existing questions in that category so they aren't repeated.
+3. **Checks:** each idea is rejected if it has fewer than `ai.min_answers` (30) answers, an empty tier, opinion wording ("best", "favourite"...), time-sensitive wording ("current", "this year", recent years), doesn't start with "Name", or duplicates an existing question or another idea in the batch (by wording or answer set). Repeated answers are removed, and an unknown category or difficulty falls back with a warning.
+4. **Wikidata cross-check:** if Gemini suggests a Wikidata query (a plain `?item` pattern only), the answers are checked against it. The share confirmed is shown to the reviewer, with a warning under 50%.
+5. **Review:** questions that pass are created as `pending`, with their source (`ai`, model, job) and a `generated_question` review item listing warnings and the cross-check.
+6. **Jobs:** each batch is an `ai_content_jobs` row: queued, running, then succeeded or failed, with the model, created and rejected questions, and errors. `queueBatch()` lets the admin dashboard queue one.
+7. **Running:** `deno task generate-questions` runs queued batches, then one new batch. The **AI question batches** Action does this weekly, or by hand with a category, a count, or a **dry run** that works without a database. `ai.enabled = false` turns it all off, and a missing key or a Gemini outage fails the job without affecting the game.
