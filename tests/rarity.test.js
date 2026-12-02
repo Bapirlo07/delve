@@ -23,17 +23,26 @@ async function setup() {
   return { db, questionId: q.id, answers };
 }
 
-// Inserts correct answers directly: [answer name, number of distinct players].
-async function played(s, plan, { daysAgo = 1, playerIds = null } = {}) {
+// Each inserted answer gets its own past daily challenge, so one player can answer many times
+// (as across many days) without tripping the one-answer-per-prompt rule.
+let dayCounter = 0;
+async function insertDaily(s, playerId, name, { daysAgo = 1, minutesAgo = 0, context = 'daily' } = {}) {
+  let challenge = null;
+  if (context === 'daily') {
+    const { rows: [c] } = await s.db.query(`insert into daily_challenges (day) values (date '1990-01-01' + $1::int) returning id`, [dayCounter++]);
+    challenge = c.id;
+  }
+  await s.db.query(
+    `insert into player_submissions (question_id, player_id, context, challenge_id, raw_text, normalized, answer_id, outcome, tier, points, submitted_at)
+     values ($1, $2, $3, $4, $5, $5, $6, 'correct', 1, 30, now() - make_interval(days => $7, mins => $8))`,
+    [s.questionId, playerId, context, challenge, name, s.answers[name], daysAgo, minutesAgo]);
+}
+
+// Inserts correct daily answers: [answer name, number of distinct players].
+async function played(s, plan, { daysAgo = 1, playerIds = null, context = 'daily' } = {}) {
   let i = 0;
   for (const [name, n] of plan) {
-    for (let k = 0; k < n; k++) {
-      const p = playerIds ? playerIds[i++] : crypto.randomUUID();
-      await s.db.query(
-        `insert into player_submissions (question_id, player_id, context, raw_text, normalized, answer_id, outcome, tier, points, submitted_at)
-         values ($1, $2, 'practice', $3, $3, $4, 'correct', 1, 30, now() - make_interval(days => $5))`,
-        [s.questionId, p, name, s.answers[name], daysAgo]);
-    }
+    for (let k = 0; k < n; k++) await insertDaily(s, playerIds ? playerIds[i++] : crypto.randomUUID(), name, { daysAgo, context });
   }
 }
 const tierOf = (r, s, name) => r.answers.find(a => a.answerId === s.answers[name]).tier;
@@ -110,12 +119,7 @@ Deno.test('one player repeating an answer counts once', async () => {
 Deno.test('one player cycling through many answers counts only for the first', async () => {
   const s = await setup();
   const cheat = crypto.randomUUID();
-  for (const [i, name] of OPENINGS.entries()) {
-    await s.db.query(
-      `insert into player_submissions (question_id, player_id, context, raw_text, normalized, answer_id, outcome, tier, points, submitted_at)
-       values ($1, $2, 'practice', $3, $3, $4, 'correct', 1, 30, now() - make_interval(mins => $5))`,
-      [s.questionId, cheat, name, s.answers[name], 100 - i]);
-  }
+  for (const [i, name] of OPENINGS.entries()) await insertDaily(s, cheat, name, { daysAgo: 0, minutesAgo: 100 - i });
   const r = await computeRarity(s.db, s.questionId);
   assertEquals(r.totalPlayers, 1);
   assertEquals(r.answers.filter(a => a.players > 0).map(a => a.answerId), [s.answers['Sicilian Defence']]);
@@ -216,4 +220,42 @@ Deno.test('practice uses the latest rarity snapshot', async () => {
   await snapshotRarity(s.db, s.questionId);
   const r = await submitAnswer(s.db, { questionId: s.questionId, playerId: crypto.randomUUID(), context: 'practice', raw: 'Sicilian Defence' });
   assertEquals([r.tier, r.points], [0, 10]);
+});
+
+Deno.test('practice answers never move rarity', async () => {
+  const s = await setup();
+  await played(s, [['Alekhine Defence', 60]], { context: 'practice' });
+  await played(s, [['Sicilian Defence', 45]]);
+  const r = await computeRarity(s.db, s.questionId);
+  assertEquals(r.totalPlayers, 45);
+  assertEquals(tierOf(r, s, 'Alekhine Defence') >= 2, true);
+});
+
+Deno.test('players of a switched-off answer don\'t count toward the total, and its statistics are removed', async () => {
+  const s = await setup();
+  await played(s, [['Sicilian Defence', 30], ['French Defence', 9], ['Ruy Lopez', 31]]);
+  await snapshotRarity(s.db, s.questionId);
+  await s.db.query('update accepted_answers set active = false where id = $1', [s.answers['Sicilian Defence']]);
+  const r = await snapshotRarity(s.db, s.questionId);
+  assertEquals(r.totalPlayers, 40);
+  const { rows } = await s.db.query('select answer_id from answer_statistics where question_id = $1 and answer_id = $2', [s.questionId, s.answers['Sicilian Defence']]);
+  assertEquals(rows, []);
+});
+
+Deno.test('a caller cannot replace the locked scoring of a daily prompt', async () => {
+  const s = await setup();
+  const challengeId = await todaysChallenge(s);
+  await lockDailyScoring(s.db, challengeId);
+  const tiers = Object.fromEntries(Object.values(s.answers).map(id => [String(id), 3]));
+  const r = await submitAnswer(s.db, { questionId: s.questionId, playerId: crypto.randomUUID(), context: 'daily', challengeId, raw: 'Sicilian Defence' }, { scoring: { tiers, points: [100, 100, 100, 100] } });
+  assertEquals([r.tier, r.points], [1, 30]);
+});
+
+Deno.test('a fractional rarity window is rounded instead of breaking queries', async () => {
+  const s = await setup();
+  await s.db.query(`update scoring_config set value = value || '{"window_days": 7.5}' where key = 'rarity'`);
+  await played(s, [['Sicilian Defence', 3]], { daysAgo: 1 });
+  const r = await computeRarity(s.db, s.questionId);
+  assertEquals([r.windowDays, r.totalPlayers], [7, 3]);
+  assertEquals((await refreshRarity(s.db)).length, 1);
 });

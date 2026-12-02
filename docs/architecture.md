@@ -114,7 +114,7 @@ Admins resolve unrecognised answers (`engine/review.js`): accept as a spelling o
 
 `engine/rarity.js` turns real answers into tiers. All the numbers below live in `scoring_config` and can be tuned without code changes.
 
-- **Who counts:** each player counts once per question, by their first correct answer in the last `rarity.window_days` (90) days. Spelling variants are already the same answer. Repeating an answer, or cycling through every answer in practice, can't move the numbers.
+- **Who counts:** each player counts once per question, by their first correct daily or Raid answer in the last `rarity.window_days` (90) days. Practice answers are unlimited, so they never count. Answers that have been switched off are left out of the total. Spelling variants are already the same answer. Repeating an answer, or cycling through every answer in practice, can't move the numbers.
 - **Smoothing:** each answer's share is blended with what its provisional tier expects (`rarity.prior_weights`, strength `rarity.prior_strength` = 25 players). Small samples lean on the provisional tiers; large ones follow the players.
 - **Minimum sample:** below `rarity.min_players` (40) players, the provisional tiers stand unchanged.
 - **Tiers:** a smoothed share of at least 10% is Copper, 3% Silver, 1% Gold, and anything less is Relic (`tiers.share_at_least`). Points per tier come from `tiers.points` and are capped at 100, so 7 prompts can never exceed 700 steps.

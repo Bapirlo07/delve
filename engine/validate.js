@@ -151,7 +151,7 @@ function tierFor(answer, scoring, tiersCfg) {
   return Number.isInteger(d) && d >= 0 && d <= 3 ? d : 1;
 }
 
-// scoring (optional): a locked scoring table for this prompt, { tiers: { [answerId]: tier } }.
+// scoring (optional, practice only): a scoring table { tiers: { [answerId]: tier }, points }.
 // Points per tier come from scoring_config and never exceed 100.
 export async function submitAnswer(db, input, { scoring = null } = {}) {
   const { questionId, playerId, context, challengeId = null, raidRoundId = null } = input;
@@ -171,9 +171,10 @@ export async function submitAnswer(db, input, { scoring = null } = {}) {
     if (!question) throw new ValidationError('not_found', 'Question not found');
     if (!PLAYABLE.includes(question.status)) throw new ValidationError('not_playable', 'This question is not in play');
     await checkPrompt(tx, { questionId, playerId, context, challengeId, raidRoundId });
-    // Daily prompts and raid rounds score against their locked table; practice against the
-    // latest rarity snapshot. A caller-supplied table (tests, tools) takes precedence.
-    const table = scoring || await scoringFor(tx, { context, questionId, challengeId, raidRoundId });
+    // Daily prompts and raid rounds always score against their locked table: a caller can't
+    // replace it. Practice uses a caller-supplied table if given (tools, tests), else the latest
+    // rarity snapshot.
+    const table = context === 'practice' && scoring ? scoring : await scoringFor(tx, { context, questionId, challengeId, raidRoundId });
     if (!table && context !== 'practice') throw new ValidationError('scoring_not_locked', 'Scoring for this prompt has not been locked yet');
 
     const prev = await previousSubmission(tx, { questionId, playerId, context, challengeId, raidRoundId });

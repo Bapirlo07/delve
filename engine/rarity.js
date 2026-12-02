@@ -26,6 +26,9 @@ export class RarityError extends Error {
   }
 }
 
+// window_days as a whole number of days, at least 1 (make_interval only takes integers).
+const windowDaysOf = cfg => Math.max(1, Math.trunc(Number(cfg.window_days)) || 90);
+
 async function config(q, key, defaults) {
   const { rows } = await q.query('select value from scoring_config where key = $1', [key]);
   return { ...defaults, ...(rows[0]?.value || {}) };
@@ -77,12 +80,17 @@ export function rarityFrom(answers, counts, rarityCfg, tiersCfg) {
 }
 
 // Distinct players per answer for one question, each player once (first correct answer).
+// Only daily and raid answers count: those allow one answer per player per prompt, while practice
+// is unlimited and could be used to steer rarity. Only active answers count, so a switched-off
+// answer's players don't inflate the total.
 async function playerCounts(q, questionId, windowDays) {
   const { rows } = await q.query(
     `with firsts as (
        select distinct on (player_id) player_id, answer_id
          from player_submissions
         where question_id = $1 and outcome = 'correct' and answer_id is not null
+          and context in ('daily', 'raid')
+          and answer_id in (select id from accepted_answers where question_id = $1 and active)
           and submitted_at >= now() - make_interval(days => $2)
         order by player_id, submitted_at, id)
      select answer_id, count(*)::int as n from firsts group by answer_id`,
@@ -96,8 +104,9 @@ export async function computeRarity(db, questionId) {
   const { rows } = await db.query(
     'select id, provisional_tier from accepted_answers where question_id = $1 and active order by id', [questionId]);
   const answers = rows.map(r => ({ id: Number(r.id), provisionalTier: r.provisional_tier }));
-  const counts = await playerCounts(db, questionId, Number(rarityCfg.window_days) || 90);
-  return { questionId, windowDays: Number(rarityCfg.window_days) || 90, ...rarityFrom(answers, counts, rarityCfg, tiersCfg) };
+  const windowDays = windowDaysOf(rarityCfg);
+  const counts = await playerCounts(db, questionId, windowDays);
+  return { questionId, windowDays, ...rarityFrom(answers, counts, rarityCfg, tiersCfg) };
 }
 
 // Computes rarity, keeps it as history (rarity_snapshots) and as current statistics
@@ -123,6 +132,10 @@ async function snapshotRarityTx(tx, questionId) {
            window_days = excluded.window_days, updated_at = now()`,
         [questionId, a.answerId, a.players, r.windowDays]);
     }
+    // Statistics for answers no longer scored (switched off) are removed, not left frozen.
+    await tx.query(
+      `delete from answer_statistics where question_id = $1
+         and answer_id not in (select id from accepted_answers where question_id = $1 and active)`, [questionId]);
     return { ...r, snapshotId: Number(snap.id) };
   }
 }
@@ -133,7 +146,8 @@ export async function refreshRarity(db, { log = () => {} } = {}) {
   const { rows } = await db.query(
     `select distinct q.id from questions q join player_submissions s on s.question_id = q.id
       where q.status in ('approved', 'published') and s.outcome = 'correct'
-        and s.submitted_at >= now() - make_interval(days => $1)`, [Number(rarityCfg.window_days) || 90]);
+        and s.context in ('daily', 'raid')
+        and s.submitted_at >= now() - make_interval(days => $1)`, [windowDaysOf(rarityCfg)]);
   const done = [];
   for (const { id } of rows) {
     const r = await snapshotRarity(db, id);
