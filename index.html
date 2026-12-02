@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Delve</title>
+  <meta name="description" content="A daily trivia descent. Rarer answers take you deeper.">
+  <meta name="theme-color" content="#14101c">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;700&family=Silkscreen&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <section class="stage" id="stage" aria-label="Dungeon view">
+      <canvas id="scene"></canvas>
+      <div class="hud">
+        <div class="hud-layer" id="hudLayer">The Surface</div>
+        <div class="hud-depth" aria-live="off">
+          <span class="odo" id="hudOdo"></span>
+          <small>steps</small>
+        </div>
+      </div>
+      <div class="float-layer" id="floatLayer" aria-hidden="true"></div>
+      <div class="flash" id="flash" aria-hidden="true"></div>
+    </section>
+
+    <section class="panel" id="panel">
+      <div class="screen" id="screenHome">
+        <header class="brand">
+          <h1 class="logo" id="logo" aria-label="Delve">Delve</h1>
+          <p class="tag">A daily trivia descent. Rarer answers take you deeper.</p>
+        </header>
+        <div class="menu">
+          <button class="btn btn-main" id="btnDaily">
+            <span class="btn-label">Today's delve</span>
+            <small id="dailySub">7 prompts · 25 seconds each</small>
+          </button>
+          <button class="btn" id="btnPractice">
+            <span class="btn-label">Practice delve</span>
+            <small>Fresh prompts, any time</small>
+          </button>
+          <button class="btn btn-quiet" id="btnRaid">
+            <span class="btn-label">Raid mode</span>
+            <span class="chip">Soon</span>
+          </button>
+        </div>
+        <div class="stats">
+          <div class="stat"><b id="statBest">0</b><span>Best depth</span></div>
+          <div class="stat"><b id="statStreak">0</b><span>Day streak</span></div>
+          <div class="stat"><b id="statPlayed">0</b><span>Delves</span></div>
+        </div>
+        <footer class="foot">
+          <button class="link" id="btnHow">How to play</button>
+          <button class="link" id="btnSettings">Settings</button>
+        </footer>
+      </div>
+
+      <div class="screen" id="screenPlay" hidden>
+        <div class="play-top">
+          <span class="pill" id="promptNum">Prompt 1 of 7</span>
+          <button class="link" id="btnLeave">Leave</button>
+        </div>
+        <div class="prompt-row">
+          <div class="candle" id="candle" aria-hidden="true">
+            <div class="flame"></div>
+            <div class="wax"></div>
+            <div class="dish"></div>
+          </div>
+          <div class="tablet" id="tablet">
+            <p class="prompt" id="promptText"></p>
+            <span class="secs" id="secs">25</span>
+          </div>
+        </div>
+        <form class="answer" id="answerForm" autocomplete="off">
+          <label class="sr-only" for="answerInput">Your answer</label>
+          <input id="answerInput" type="text" maxlength="48" placeholder="Type your answer" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
+          <button class="btn btn-main btn-go" type="submit" id="btnDescend">Descend <kbd>Enter</kbd></button>
+        </form>
+        <p class="err" id="answerErr" role="alert"></p>
+        <div class="reveal" id="reveal" aria-live="polite"></div>
+      </div>
+
+      <div class="screen" id="screenResults" hidden>
+        <p class="eyebrow" id="resKind">Today's delve</p>
+        <h2 class="res-depth"><span class="odo odo-big" id="resOdo"></span> <span class="res-unit">steps</span></h2>
+        <p class="res-layer" id="resLayer"></p>
+        <div class="res-body">
+          <div class="minimap" id="minimap" aria-hidden="true"></div>
+          <ol class="res-list" id="resList"></ol>
+        </div>
+        <div class="tally" id="resTally"></div>
+        <div class="menu menu-row">
+          <button class="btn btn-main" id="btnShare">Share result</button>
+          <button class="btn" id="btnAgain">Practice delve</button>
+          <button class="btn btn-quiet" id="btnHome">Back to the entrance</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="slab-wrap" id="slab" aria-live="polite">
+    <div class="slab"><small>You enter</small><h2 id="slabName"></h2></div>
+  </div>
+  <div class="toast" id="toast" role="status"></div>
+
+  <dialog id="dlgHow">
+    <h2>How to play</h2>
+    <ol class="how">
+      <li>Each delve has 7 prompts, like "Name a dog breed". Type any answer that fits.</li>
+      <li>You have until the candle burns out: 25 seconds.</li>
+      <li>Rarer answers take you deeper:</li>
+    </ol>
+    <ul class="tier-list" id="tierList"></ul>
+    <p class="muted">Spelling slips are forgiven. There's a new daily delve at midnight, and a dragon sleeps at the bottom.</p>
+    <form method="dialog"><button class="btn btn-main">Got it</button></form>
+  </dialog>
+
+  <dialog id="dlgSettings">
+    <h2>Settings</h2>
+    <label class="check"><input type="checkbox" id="optSound"> <span>Sound effects</span></label>
+    <label class="check"><input type="checkbox" id="optMotion"> <span>Reduce motion</span></label>
+    <form method="dialog"><button class="btn btn-main">Done</button></form>
+  </dialog>
+
+  <dialog id="dlgLeave">
+    <h2>Leave this delve?</h2>
+    <p class="muted">Your progress on this run will be lost.</p>
+    <form method="dialog" class="menu menu-row">
+      <button class="btn" value="stay">Keep delving</button>
+      <button class="btn btn-danger" value="leave">Leave</button>
+    </form>
+  </dialog>
+
+  <script src="js/questions.js"></script>
+  <script src="js/pixel.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/scene.js"></script>
+  <script src="js/game.js"></script>
+</body>
+</html>

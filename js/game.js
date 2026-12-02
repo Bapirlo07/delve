@@ -1,0 +1,583 @@
+(() => {
+  'use strict';
+
+  const $ = s => document.querySelector(s);
+  const TIERS = [
+    { id: 'copper', name: 'Copper', pts: 10 },
+    { id: 'silver', name: 'Silver', pts: 30 },
+    { id: 'gold', name: 'Gold', pts: 60 },
+    { id: 'relic', name: 'Relic', pts: 100 },
+  ];
+  const ROUND = 7;
+  const SECONDS = 25;
+
+  // ---------- storage ----------
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('delve.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem('delve.' + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
+  };
+  const prefersRM = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const settings = Object.assign({ sound: true, reducedMotion: prefersRM }, store.get('settings', {}));
+
+  // ---------- dates and randomness ----------
+  function dayKey(d = new Date()) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  function dayNum(d = new Date()) {
+    return Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(2026, 0, 1)) / 864e5);
+  }
+  function strHash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+  function mulberry32(a) {
+    return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  }
+  function shuffle(arr, rnd = Math.random) {
+    for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; }
+    return arr;
+  }
+
+  // ---------- answer matching ----------
+  const SMALL = new Set(['and', 'of', 'the', 'in', 'on', 'a', 'an', 'to', 'for', 'with', 'du', 'de', 'la', 'af', 'van', 'von', 'der', 'di', 'del']);
+  const UPPER = new Set(['drc', 'dr', 'us', 'uk', 'usa']);
+  function titleCase(s) {
+    return s.split(' ').map((w, i) => {
+      if (UPPER.has(w)) return w.toUpperCase();
+      if (i > 0 && /^[ivx]+$/.test(w) && w.length <= 4) return w.toUpperCase();
+      if (i > 0 && SMALL.has(w)) return w;
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    }).join(' ').replace(/-(\w)/g, (m, c) => '-' + c.toUpperCase());
+  }
+  function norm(s) {
+    return s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/&/g, ' and ').replace(/['’`.]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
+      .replace(/^(the|a|an) /, '').replace(/\bsaint\b/g, 'st');
+  }
+  const sing = s => (s.length > 3 && s.endsWith('s') && !s.endsWith('ss') ? s.slice(0, -1) : s);
+  function lev(a, b) {
+    const m = a.length, n = b.length;
+    let prev = Array.from({ length: n + 1 }, (_, i) => i);
+    for (let i = 1; i <= m; i++) {
+      const cur = [i];
+      for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+    return prev[n];
+  }
+  const indexCache = new Map();
+  function indexFor(p) {
+    if (indexCache.has(p.id)) return indexCache.get(p.id);
+    const list = [], seen = new Set();
+    p.t.forEach((group, tier) => {
+      if (!group) return;
+      group.split(',').forEach(entry => {
+        const aliases = entry.split('|').map(a => a.trim()).filter(Boolean);
+        if (!aliases.length) return;
+        const display = /[A-Z]/.test(aliases[0]) ? aliases[0] : titleCase(aliases[0]);
+        aliases.forEach(a => {
+          const n = norm(a);
+          if (!n || seen.has(n)) return;
+          seen.add(n);
+          list.push({ n, s: sing(n), tier, display, words: n.split(' ').length });
+        });
+      });
+    });
+    indexCache.set(p.id, list);
+    return list;
+  }
+  function judge(p, raw) {
+    const n = norm(raw);
+    if (!n) return null;
+    const s = sing(n), list = indexFor(p);
+    let hit = list.find(e => e.n === n || e.s === s);
+    if (hit) return hit;
+    const parts = n.split(' ');
+    if (parts.length > 1) {
+      const last = parts[parts.length - 1];
+      hit = list.find(e => e.words === 1 && (e.n === last || e.s === sing(last)));
+      if (hit) return hit;
+    }
+    const tol = n.length >= 9 ? 2 : n.length >= 5 ? 1 : 0;
+    if (!tol) return null;
+    let best = null, bd = 99;
+    for (const e of list) {
+      if (Math.abs(e.n.length - n.length) > tol) continue;
+      const d = lev(e.n, n);
+      if (d < bd) { bd = d; best = e; }
+    }
+    return bd <= tol ? best : null;
+  }
+  function rarest(p, exclude) {
+    const rnd = mulberry32(strHash(p.id + dayKey()));
+    const names = g => (p.t[g] || '').split(',').map(e => e.split('|')[0].trim()).filter(Boolean)
+      .map(x => (/[A-Z]/.test(x) ? x : titleCase(x))).filter(x => x !== exclude);
+    let out = shuffle(names(3), rnd).slice(0, 3).map(d => ({ d, tier: 3 }));
+    if (out.length < 3) out = out.concat(shuffle(names(2), rnd).slice(0, 3 - out.length).map(d => ({ d, tier: 2 })));
+    return out;
+  }
+
+  // ---------- question sources ----------
+  function validPrompt(p) {
+    return p && typeof p.id === 'string' && typeof p.q === 'string' && Array.isArray(p.t) && p.t.length === 4 && p.t.every(x => typeof x === 'string');
+  }
+  async function fetchJSON(url) {
+    const r = await fetch(url, { cache: 'no-cache' });
+    if (!r.ok) throw new Error(String(r.status));
+    return r.json();
+  }
+  async function dailyPrompts() {
+    try {
+      const data = await fetchJSON(`data/daily/${dayKey()}.json`);
+      const list = (data.prompts || []).filter(validPrompt);
+      if (list.length >= ROUND) return list.slice(0, ROUND);
+      if (list.length) return list.concat(bankDaily().filter(b => !list.some(l => l.id === b.id))).slice(0, ROUND);
+    } catch { /* fall back to the built-in bank */ }
+    return bankDaily();
+  }
+  function bankDaily() {
+    const rnd = mulberry32((dayNum() * 2654435761) >>> 0);
+    return shuffle(PROMPTS.slice(), rnd).slice(0, ROUND);
+  }
+  async function practicePrompts() {
+    let pool = PROMPTS.slice();
+    try {
+      const data = await fetchJSON('data/pool.json');
+      const extra = (data.prompts || []).filter(validPrompt);
+      const ids = new Set(pool.map(p => p.id));
+      extra.forEach(p => { if (!ids.has(p.id)) { ids.add(p.id); pool.push(p); } });
+    } catch { /* bank only */ }
+    const seen = store.get('seen', {});
+    const unseen = shuffle(pool.filter(p => !seen[p.id]));
+    const old = pool.filter(p => seen[p.id]).sort((a, b) => seen[a.id] - seen[b.id]);
+    return unseen.concat(old).slice(0, ROUND);
+  }
+  function markSeen(id) {
+    const seen = store.get('seen', {});
+    seen[id] = Date.now();
+    const keys = Object.keys(seen);
+    if (keys.length > 800) keys.sort((a, b) => seen[a] - seen[b]).slice(0, keys.length - 800).forEach(k => delete seen[k]);
+    store.set('seen', seen);
+  }
+
+  // ---------- odometer ----------
+  function Odometer(el, digits) {
+    el.innerHTML = '';
+    const strips = [];
+    for (let i = 0; i < digits; i++) {
+      const d = document.createElement('span');
+      d.className = 'd';
+      const s = document.createElement('span');
+      s.className = 'strip';
+      for (let n = 0; n < 10; n++) { const c = document.createElement('span'); c.textContent = n; s.appendChild(c); }
+      d.appendChild(s); el.appendChild(d); strips.push({ d, s });
+    }
+    let current = -1;
+    return {
+      set(v) {
+        v = Math.max(0, Math.round(v));
+        if (v === current) return;
+        current = v;
+        const str = String(v).padStart(digits, '0');
+        const lead = str.length - String(v).length;
+        strips.forEach((o, i) => {
+          o.s.style.transform = `translateY(${-Number(str[i]) * 10}%)`;
+          o.d.classList.toggle('lead', i < lead);
+        });
+        el.setAttribute('aria-label', String(v));
+      },
+    };
+  }
+
+  // ---------- ui helpers ----------
+  const ui = {
+    home: $('#screenHome'), play: $('#screenPlay'), results: $('#screenResults'),
+    hudLayer: $('#hudLayer'), input: $('#answerInput'), err: $('#answerErr'), reveal: $('#reveal'),
+    tablet: $('#tablet'), promptText: $('#promptText'), promptNum: $('#promptNum'), secs: $('#secs'), candle: $('#candle'),
+    floatLayer: $('#floatLayer'), flash: $('#flash'), slab: $('#slab'), slabName: $('#slabName'), toast: $('#toast'),
+  };
+  const hudOdo = Odometer($('#hudOdo'), 3);
+  const resOdo = Odometer($('#resOdo'), 3);
+
+  function show(name) {
+    ['home', 'play', 'results'].forEach(k => { ui[k].hidden = k !== name; });
+    const el = ui[name];
+    el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter');
+    $('#panel').scrollTop = 0;
+  }
+  let toastTimer;
+  function toast(msg) {
+    ui.toast.textContent = msg;
+    ui.toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => ui.toast.classList.remove('show'), 2400);
+  }
+  function retrigger(el, cls) { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); }
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const isTouch = window.matchMedia && window.matchMedia('(hover: none)').matches;
+
+  function setLayerHud(depth) {
+    const li = Scene.layerIndex(depth);
+    ui.hudLayer.textContent = li < 0 ? 'The Surface' : Scene.LAYERS[li].name;
+  }
+  function floatText(text, cls = '') {
+    const p = Scene.playerScreen();
+    const el = document.createElement('div');
+    el.className = 'float ' + cls;
+    el.textContent = text;
+    el.style.left = p.x + 'px';
+    el.style.top = p.y + 'px';
+    ui.floatLayer.appendChild(el);
+    setTimeout(() => el.remove(), 1600);
+  }
+  function flash() { retrigger(ui.flash, 'go'); }
+
+  async function slab(layerIdx) {
+    const L = Scene.LAYERS[layerIdx];
+    ui.slabName.textContent = L.name;
+    ui.slab.dataset.layer = layerIdx;
+    if (settings.reducedMotion) { toast(`You enter ${L.name}`); return; }
+    retrigger(ui.slab, 'show');
+    await wait(520);
+    Sfx.gong();
+    Scene.bump(0.45);
+    const s = ui.slab.querySelector('.slab').getBoundingClientRect();
+    for (let i = 0; i < 14; i++) {
+      const d = document.createElement('i');
+      d.className = 'dust';
+      d.style.left = (s.left + Math.random() * s.width) + 'px';
+      d.style.top = (s.bottom - 4) + 'px';
+      d.style.setProperty('--dx', ((Math.random() - 0.5) * 140).toFixed(0) + 'px');
+      d.style.setProperty('--dy', (-10 - Math.random() * 40).toFixed(0) + 'px');
+      document.body.appendChild(d);
+      setTimeout(() => d.remove(), 900);
+    }
+    await wait(1700);
+  }
+
+  // ---------- logo ----------
+  (() => {
+    const logo = $('#logo');
+    logo.innerHTML = [...'Delve'].map((ch, i) => `<span style="--i:${i}" aria-hidden="true">${ch}</span>`).join('');
+  })();
+  $('#tierList').innerHTML = TIERS.map(t => `<li>${Pix.icon(t.id)}<b class="t-${t.id}">${t.name}</b><span>+${t.pts} steps</span></li>`).join('');
+
+  // ---------- stats ----------
+  function stats() { return Object.assign({ best: 0, played: 0, streak: 0, lastDaily: null }, store.get('stats', {})); }
+  function refreshHome() {
+    const s = stats();
+    $('#statBest').textContent = s.best;
+    const yest = dayKey(new Date(Date.now() - 864e5));
+    $('#statStreak').textContent = (s.lastDaily === dayKey() || s.lastDaily === yest) ? s.streak : 0;
+    $('#statPlayed').textContent = s.played;
+    const rec = store.get('daily.' + dayKey(), null);
+    $('#dailySub').textContent = rec ? `Done · ${rec.depth} steps · See your result` : `7 prompts · ${SECONDS} seconds each`;
+  }
+
+  // ---------- run ----------
+  let run = null;
+
+  async function startRun(kind) {
+    Sfx.unlock();
+    if (kind === 'daily') {
+      const rec = store.get('daily.' + dayKey(), null);
+      if (rec) { showRecord(rec, 'daily'); return; }
+    }
+    const btns = [$('#btnDaily'), $('#btnPractice')];
+    btns.forEach(b => b.setAttribute('aria-busy', 'true'));
+    const prompts = kind === 'daily' ? await dailyPrompts() : await practicePrompts();
+    btns.forEach(b => b.removeAttribute('aria-busy'));
+
+    run = { kind, prompts, i: 0, depth: 0, results: [], cancelled: false, timer: null, phase: 'intro' };
+    const me = run;
+    Scene.clearMarkers();
+    hudOdo.set(0);
+    show('play');
+    ui.reveal.innerHTML = '';
+    ui.promptText.textContent = '';
+    ui.tablet.classList.add('empty');
+    ui.input.value = '';
+    ui.input.disabled = true;
+    $('#btnDescend').disabled = true;
+    ui.promptNum.textContent = `Prompt 1 of ${ROUND}`;
+    setCandle(1);
+
+    Sfx.gate();
+    await Scene.enter(() => Sfx.step());
+    if (me.cancelled) return;
+    setLayerHud(0);
+    await slab(0);
+    if (me.cancelled) return;
+    loadPrompt();
+  }
+
+  function setCandle(frac) {
+    const h = Math.max(3, Math.round(frac * 20) * 3);
+    ui.candle.style.setProperty('--h', h + 'px');
+    ui.candle.classList.toggle('low', frac <= 5 / SECONDS && frac > 0);
+    ui.candle.classList.toggle('out', frac <= 0);
+  }
+
+  function loadPrompt() {
+    const p = run.prompts[run.i];
+    run.phase = 'answer';
+    ui.promptNum.textContent = `Prompt ${run.i + 1} of ${ROUND}`;
+    ui.promptText.textContent = p.q;
+    ui.tablet.classList.remove('empty');
+    retrigger(ui.tablet, 'in');
+    ui.reveal.innerHTML = '';
+    ui.err.textContent = '';
+    ui.input.value = '';
+    ui.input.disabled = false;
+    ui.input.classList.remove('shake', 'good', 'bad');
+    $('#btnDescend').disabled = false;
+    if (!isTouch) setTimeout(() => ui.input.focus(), 60);
+    else ui.input.focus();
+
+    const start = performance.now();
+    let lastSec = SECONDS;
+    ui.secs.textContent = SECONDS;
+    setCandle(1);
+    clearInterval(run.timer);
+    run.timer = setInterval(() => {
+      const left = Math.max(0, SECONDS - (performance.now() - start) / 1000);
+      const sec = Math.ceil(left);
+      if (sec !== lastSec) {
+        lastSec = sec;
+        ui.secs.textContent = sec;
+        if (sec <= 5 && sec > 0) Sfx.tick();
+      }
+      setCandle(left / SECONDS);
+      if (left <= 0) { clearInterval(run.timer); resolveAnswer(null); }
+    }, 100);
+  }
+
+  async function resolveAnswer(raw) {
+    if (!run || run.phase !== 'answer') return;
+    const me = run;
+    run.phase = 'reveal';
+    clearInterval(run.timer);
+    const p = run.prompts[run.i];
+    markSeen(p.id);
+    const hit = raw ? judge(p, raw) : null;
+    const tier = hit ? hit.tier : -1;
+    const pts = tier >= 0 ? TIERS[tier].pts : 0;
+    run.results.push({ q: p.q, answer: raw || '', display: hit ? hit.display : (raw || ''), tier, pts });
+
+    ui.input.disabled = true;
+    $('#btnDescend').disabled = true;
+    ui.input.blur();
+    renderReveal(p, hit, raw);
+
+    if (pts) {
+      ui.input.classList.add('good');
+      Sfx.correct(TIERS[tier].id);
+      Scene.celebrate(tier);
+      if (tier === 3) flash();
+      floatText(`+${pts}`, 't-' + TIERS[tier].id);
+      const from = run.depth;
+      run.depth += pts;
+      let lastLayer = Scene.layerIndex(from);
+      await Scene.descend(from, run.depth, {
+        onStep: k => { if (k % 2 === 0) Sfx.step(); },
+        onProgress: d => {
+          hudOdo.set(d);
+          const li = Scene.layerIndex(d);
+          if (li !== lastLayer) { lastLayer = li; setLayerHud(d); }
+        },
+      });
+      if (me.cancelled) return;
+      hudOdo.set(run.depth);
+      Scene.addMarker(run.depth, tier);
+      const newLayer = Scene.layerIndex(run.depth);
+      if (newLayer > Scene.layerIndex(from)) await slab(newLayer);
+    } else {
+      ui.input.classList.add('bad');
+      retrigger(ui.input, 'shake');
+      if (raw) Sfx.wrong(); else Sfx.burnout();
+      Scene.wrong();
+      await wait(500);
+    }
+    if (me.cancelled) return;
+    const last = run.i === ROUND - 1;
+    const cont = document.createElement('button');
+    cont.className = 'btn btn-main btn-continue';
+    cont.innerHTML = `${last ? 'See how deep you went' : 'Next prompt'} <kbd>Enter</kbd>`;
+    cont.addEventListener('click', () => {
+      Sfx.click();
+      if (last) finishRun();
+      else { run.i++; loadPrompt(); }
+    });
+    ui.reveal.appendChild(cont);
+    cont.focus({ preventScroll: true });
+    cont.scrollIntoView({ block: 'nearest', behavior: settings.reducedMotion ? 'auto' : 'smooth' });
+  }
+
+  function renderReveal(p, hit, raw) {
+    let head;
+    if (hit) {
+      const T = TIERS[hit.tier];
+      head = `<div class="verdict"><span class="badge t-${T.id}">${Pix.icon(T.id)}${T.name}</span><span class="plus">+${T.pts} steps</span></div>
+        <p class="you">${esc(hit.display)}${norm(raw) !== norm(hit.display) ? ` <span class="muted">(you typed ${esc(raw)})</span>` : ''}</p>`;
+    } else {
+      head = `<div class="verdict"><span class="badge t-miss">${Pix.icon('miss')}${raw ? 'Not on the list' : 'Candle burned out'}</span></div>
+        ${raw ? `<p class="you muted">${esc(raw)}</p>` : ''}`;
+    }
+    const finds = rarest(p, hit ? hit.display : '');
+    const cards = finds.map((f, i) => `<div class="card" style="--i:${i}">${Pix.icon(TIERS[f.tier].id)}<span>${esc(f.d)}</span></div>`).join('');
+    ui.reveal.innerHTML = `${head}<p class="rare-h">Rarest finds</p><div class="cards">${cards}</div>`;
+  }
+
+  function finishRun() {
+    const rec = { date: dayKey(), n: dayNum() + 1, kind: run.kind, depth: run.depth, results: run.results };
+    const s = stats();
+    s.played += 1;
+    s.best = Math.max(s.best, run.depth);
+    if (run.kind === 'daily') {
+      const yest = dayKey(new Date(Date.now() - 864e5));
+      if (s.lastDaily !== dayKey()) s.streak = s.lastDaily === yest ? s.streak + 1 : 1;
+      s.lastDaily = dayKey();
+      store.set('daily.' + dayKey(), rec);
+    }
+    store.set('stats', s);
+    Sfx.finish();
+    run.phase = 'done';
+    showRecord(rec, run.kind, true);
+  }
+
+  function showRecord(rec, kind, fresh = false) {
+    run = run && run.phase === 'done' ? run : null;
+    if (!fresh) {
+      let d = 0;
+      const marks = [];
+      rec.results.forEach(r => { d += r.pts; if (r.pts) marks.push({ d, tier: r.tier }); });
+      Scene.showDepth(rec.depth, marks);
+      hudOdo.set(rec.depth);
+    }
+    setLayerHud(rec.depth);
+    $('#resKind').textContent = kind === 'daily' ? `Today's delve · #${rec.n}` : 'Practice delve';
+    const li = Scene.layerIndex(rec.depth);
+    $('#resLayer').textContent = rec.depth >= Scene.MAX
+      ? 'You reached the deep vault floor. The dragon is awake.'
+      : rec.depth === 0 ? 'You never left the cellar stairs.' : `You reached ${Scene.LAYERS[li].name}.`;
+
+    const map = $('#minimap');
+    let html = '';
+    Scene.LAYERS.forEach((L, i) => {
+      html += `<div class="band b${i}" style="top:${(L.from / Scene.MAX) * 100}%;height:${((L.to - L.from) / Scene.MAX) * 100}%"></div>`;
+    });
+    let acc = 0;
+    rec.results.forEach((r, i) => {
+      acc += r.pts;
+      if (r.pts) html += `<i class="mark t-${TIERS[r.tier].id}" style="top:${(acc / Scene.MAX) * 100}%;left:${i % 2 ? 62 : 22}%"></i>`;
+    });
+    html += `<i class="you-mark" style="top:${Math.min(100, (rec.depth / Scene.MAX) * 100)}%">${Pix.icon('torch')}</i>`;
+    map.innerHTML = html;
+
+    $('#resList').innerHTML = rec.results.map(r => {
+      const id = r.tier >= 0 ? TIERS[r.tier].id : 'miss';
+      return `<li>${Pix.icon(id)}<div><small>${esc(r.q)}</small><b>${r.answer ? esc(r.display) : '<span class="muted">No answer</span>'}</b></div><span class="pts">${r.pts ? '+' + r.pts : '0'}</span></li>`;
+    }).join('');
+
+    $('#resTally').innerHTML = TIERS.map((t, i) => {
+      const n = rec.results.filter(r => r.tier === i).length;
+      return `<span class="tl ${n ? '' : 'none'}">${Pix.icon(t.id)}<b>${n}</b> ${t.name}</span>`;
+    }).join('');
+
+    show('results');
+    resOdo.set(0);
+    if (settings.reducedMotion) resOdo.set(rec.depth);
+    else {
+      const t0 = performance.now();
+      const tick = now => {
+        const k = Math.min(1, (now - t0) / 1200);
+        resOdo.set(rec.depth * (1 - Math.pow(1 - k, 3)));
+        if (k < 1) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }
+    lastRecord = rec;
+    refreshHome();
+  }
+  let lastRecord = null;
+
+  function shareText(rec) {
+    const marks = rec.results.map(r => (r.tier < 0 ? '·' : 'CSGR'[r.tier])).join(' ');
+    const li = Scene.layerIndex(rec.depth);
+    const head = rec.kind === 'daily' ? `Delve #${rec.n}` : 'Delve (practice)';
+    return `${head}: ${rec.depth} steps, ${Scene.LAYERS[li].name}\n${marks}\n${location.origin}${location.pathname}`;
+  }
+
+  function goHome() {
+    if (run) { run.cancelled = true; clearInterval(run.timer); }
+    run = null;
+    Scene.home();
+    hudOdo.set(0);
+    setLayerHud(-1);
+    refreshHome();
+    show('home');
+  }
+
+  // ---------- events ----------
+  $('#btnDaily').addEventListener('click', () => { Sfx.click(); startRun('daily'); });
+  $('#btnPractice').addEventListener('click', () => { Sfx.click(); startRun('practice'); });
+  $('#btnAgain').addEventListener('click', () => { Sfx.click(); startRun('practice'); });
+  $('#btnHome').addEventListener('click', () => { Sfx.click(); goHome(); });
+  $('#btnRaid').addEventListener('click', () => { Sfx.click(); toast('Raid mode is coming soon'); });
+  $('#btnHow').addEventListener('click', () => $('#dlgHow').showModal());
+  $('#btnSettings').addEventListener('click', () => {
+    $('#optSound').checked = settings.sound;
+    $('#optMotion').checked = settings.reducedMotion;
+    $('#dlgSettings').showModal();
+  });
+  $('#optSound').addEventListener('change', e => { settings.sound = e.target.checked; applySettings(); });
+  $('#optMotion').addEventListener('change', e => { settings.reducedMotion = e.target.checked; applySettings(); });
+  $('#btnLeave').addEventListener('click', () => $('#dlgLeave').showModal());
+  $('#dlgLeave').addEventListener('close', () => { if ($('#dlgLeave').returnValue === 'leave') goHome(); });
+  $('#btnShare').addEventListener('click', async () => {
+    if (!lastRecord) return;
+    const text = shareText(lastRecord);
+    try {
+      if (navigator.share && isTouch) { await navigator.share({ text }); return; }
+      await navigator.clipboard.writeText(text);
+      toast('Result copied');
+    } catch { toast('Couldn’t share. Try again.'); }
+  });
+
+  $('#answerForm').addEventListener('submit', e => {
+    e.preventDefault();
+    if (!run || run.phase !== 'answer') return;
+    const v = ui.input.value.trim();
+    if (!v) {
+      ui.err.textContent = 'Type an answer first';
+      retrigger(ui.input, 'shake');
+      return;
+    }
+    resolveAnswer(v);
+  });
+  let keyT = 0;
+  ui.input.addEventListener('input', () => {
+    ui.err.textContent = '';
+    const now = performance.now();
+    if (now - keyT > 40) { keyT = now; Sfx.key(); }
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && run && !ui.play.hidden && !$('#dlgLeave').open) { e.preventDefault(); $('#dlgLeave').showModal(); }
+  });
+
+  function applySettings() {
+    Sfx.enabled = settings.sound;
+    Scene.setReducedMotion(settings.reducedMotion);
+    document.documentElement.classList.toggle('rm', settings.reducedMotion);
+    store.set('settings', settings);
+  }
+
+  // ---------- boot ----------
+  Scene.init($('#scene'));
+  applySettings();
+  hudOdo.set(0);
+  refreshHome();
+  if (!store.get('seenHow', false)) { store.set('seenHow', true); setTimeout(() => $('#dlgHow').showModal(), 700); }
+
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+})();
