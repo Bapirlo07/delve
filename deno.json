@@ -2,12 +2,16 @@
   "tasks": {
     "test": "deno test --allow-read --allow-env tests/",
     "seed": "deno run --allow-read --allow-write --allow-env tools/seed.mjs",
-    "import-wikidata": "deno run --allow-net --allow-read --allow-write --allow-env tools/import-wikidata.mjs"
+    "import-wikidata": "deno run --allow-net --allow-read --allow-write --allow-env tools/import-wikidata.mjs",
+    "refresh-rarity": "deno run --allow-net --allow-read --allow-env tools/refresh-rarity.mjs"
   },
   "imports": {
     "@electric-sql/pglite": "npm:@electric-sql/pglite@0.6.1",
     "@std/assert": "jsr:@std/assert@1"
   },
   "nodeModulesDir": "none",
-  "fmt": { "singleQuote": true, "lineWidth": 140 }
+  "fmt": {
+    "singleQuote": true,
+    "lineWidth": 140
+  }
 }

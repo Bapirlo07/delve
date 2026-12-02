@@ -1,0 +1,36 @@
+name: Rarity refresh
+
+# Recomputes rarity from real player answers every night. Locked daily challenges and raid
+# rounds are never changed; new numbers apply to challenges locked afterwards and to practice.
+on:
+  schedule:
+    - cron: '15 23 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rarity-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Refresh rarity
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "SUPABASE_DB_URL is not set. Add it under Settings > Secrets and variables > Actions to enable rarity refresh."
+            exit 0
+          fi
+          deno task refresh-rarity

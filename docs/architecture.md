@@ -71,7 +71,7 @@ Row-level security is on for every table. Anonymous users can read categories an
 1. **Done.** Database schema, migrations and the question management module, seeded from the existing bank. Tests run on real Postgres (PGlite).
 2. **Done.** Wikidata import into the database: entity IDs, aliases, source and licence (Wikidata is CC0), caching, retries and rate limits.
 3. **Done.** Answer validation: normalisation, exact and alias matching, outcomes (correct, incorrect, duplicate, unrecognised), review queue. No automatic fuzzy acceptance.
-4. Rarity: distinct-player counts, rolling window, Bayesian smoothing toward the provisional tier, minimum samples, snapshots.
+4. **Done.** Rarity: distinct-player counts, rolling window, Bayesian smoothing toward the provisional tier, minimum samples, snapshots.
 5. Daily scheduler: 7 approved questions per UTC day, 30-day cooldown, category rotation, difficulty balance, answer-overlap checks, generated ahead and locked.
 6. Gemini batches through a server function: JSON schema, validation, duplicate checks, review queue.
 7. Raid Mode: rooms, synchronised rounds, server timer, Lone Find bonus on canonical answers, reconnects.
@@ -109,3 +109,15 @@ Answers without a tier score the configured `default_tier` (Silver). A locked sc
 Lone Finds are counted with `raidRoundAnswers()` once a Raid round is in, per answer rather than per spelling, so the result never depends on who answered first.
 
 Admins resolve unrecognised answers (`engine/review.js`): accept as a spelling of an existing answer, accept as a new answer with a tier, or reject. Accepting re-labels earlier submissions of that text as correct, so rarity statistics include them; points already awarded don't change. Rejected text is not raised again for that question.
+
+## Rarity (Milestone 4)
+
+`engine/rarity.js` turns real answers into tiers. All the numbers below live in `scoring_config` and can be tuned without code changes.
+
+- **Who counts:** each player counts once per question, by their first correct daily or Raid answer in the last `rarity.window_days` (90) days. Practice answers are unlimited, so they never count. Answers that have been switched off are left out of the total. Spelling variants are already the same answer. Repeating an answer, or cycling through every answer in practice, can't move the numbers.
+- **Smoothing:** each answer's share is blended with what its provisional tier expects (`rarity.prior_weights`, strength `rarity.prior_strength` = 25 players). Small samples lean on the provisional tiers; large ones follow the players.
+- **Minimum sample:** below `rarity.min_players` (40) players, the provisional tiers stand unchanged.
+- **Tiers:** a smoothed share of at least 10% is Copper, 3% Silver, 1% Gold, and anything less is Relic (`tiers.share_at_least`). Points per tier come from `tiers.points` and are capped at 100, so 7 prompts can never exceed 700 steps.
+- **History:** every calculation is saved in `rarity_snapshots`, and the current per-answer counts in `answer_statistics`. `deno task refresh-rarity` (run nightly by the Rarity refresh Action) refreshes all playable questions.
+- **Locked scoring:** `lockDailyScoring()` freezes the tiers and points of every prompt in a daily challenge before it starts, and daily answers are refused until it is locked. `lockRaidRoundScoring()` does the same for a Raid round using the whole player population, never just the room. Later changes to rarity or points don't affect a locked challenge or round.
+- **Practice** scores against the latest snapshot, or the provisional tiers if there is none yet.
