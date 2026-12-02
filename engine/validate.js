@@ -118,10 +118,12 @@ async function queueForReview(q, questionId, norm, sample, payload) {
 // The server never trusts the question id on its own.
 async function checkPrompt(q, { questionId, playerId, context, challengeId, raidRoundId }) {
   if (context === 'daily') {
+    // "Today" follows the same reset hour as the scheduler.
+    const reset = Math.min(23, Math.max(0, Math.trunc(Number((await config(q, 'daily')).reset_utc_hour)) || 0));
     const { rows: [c] } = await q.query(
-      `select c.status, c.day = (now() at time zone 'utc')::date as is_today,
+      `select c.status, c.day = ((now() at time zone 'utc') - make_interval(hours => $3))::date as is_today,
               exists (select 1 from daily_challenge_questions dq where dq.challenge_id = c.id and dq.question_id = $2) as has_question
-         from daily_challenges c where c.id = $1`, [challengeId, questionId]);
+         from daily_challenges c where c.id = $1`, [challengeId, questionId, reset]);
     if (!c) throw new ValidationError('unknown_challenge', 'That daily challenge does not exist');
     if (!c.has_question) throw new ValidationError('wrong_question', 'That question is not part of this daily challenge');
     if (!c.is_today || c.status === 'closed') throw new ValidationError('challenge_closed', 'That daily challenge is not open');

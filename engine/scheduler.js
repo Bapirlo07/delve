@@ -1,0 +1,316 @@
+// Daily challenge scheduler.
+//
+// Every UTC day (shifted by 'daily'.reset_utc_hour) gets exactly 'daily'.questions approved
+// questions, chosen so that:
+//   - no question repeats within a day, or within 'daily'.cooldown_days of another day it's on
+//   - duplicates and overlapping answer sets never share a day or the cooldown; close variants
+//     wait 'daily'.variant_cooldown_days
+//   - at most 'daily'.max_per_category questions share a category, and categories used the day
+//     before are picked last
+//   - the day aims for 'daily'.difficulty_mix easy / medium / hard questions
+//   - never-used and least recently used questions come first
+// If the bank can't satisfy that, rules are relaxed one at a time (difficulty mix, category limit,
+// variant cooldown, cooldown) and the day records which. Unapproved questions are never used: if
+// even the most relaxed pass can't fill the day, nothing is created and an error explains why.
+//
+// Days are created ahead (scheduleAhead), kept exactly as created, and their scoring is locked
+// the day before (lockDue). Every player gets the same challenge for a day.
+
+import { lockDailyScoring } from './rarity.js';
+import { PLAYABLE } from './question-bank.js';
+
+const DEFAULTS = { questions: 7, cooldown_days: 30, reset_utc_hour: 0, days_ahead: 3, max_per_category: 2, difficulty_mix: [2, 3, 2], variant_cooldown_days: 14 };
+
+export class SchedulerError extends Error {
+  constructor(code, message, details = {}) {
+    super(message);
+    this.name = 'SchedulerError';
+    this.code = code;
+    this.details = details;
+  }
+}
+
+async function dailyConfig(q) {
+  const { rows } = await q.query(`select value from scoring_config where key = 'daily'`);
+  const c = { ...DEFAULTS, ...(rows[0]?.value || {}) };
+  c.questions = Math.max(1, Math.trunc(Number(c.questions)) || 7);
+  c.cooldown_days = Math.max(0, Math.trunc(Number(c.cooldown_days)) || 0);
+  c.variant_cooldown_days = Math.max(0, Math.trunc(Number(c.variant_cooldown_days)) || 0);
+  c.max_per_category = Math.max(1, Math.trunc(Number(c.max_per_category)) || 2);
+  c.days_ahead = Math.max(0, Math.trunc(Number(c.days_ahead)) || 0);
+  c.reset_utc_hour = Math.min(23, Math.max(0, Math.trunc(Number(c.reset_utc_hour)) || 0));
+  return c;
+}
+
+// ---------------------------------------------------------------- dates (YYYY-MM-DD, UTC)
+const DAY_MS = 864e5;
+export const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
+export const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / DAY_MS);
+
+// Today's challenge day: the UTC date, shifted so a day starts at reset_utc_hour.
+export async function currentDay(q) {
+  const cfg = await dailyConfig(q);
+  const { rows: [r] } = await q.query(
+    `select to_char((now() at time zone 'utc') - make_interval(hours => $1), 'YYYY-MM-DD') as day`, [cfg.reset_utc_hour]);
+  return r.day;
+}
+
+// ---------------------------------------------------------------- random (seeded by date)
+function seedFrom(text) {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+export function rng(seed) {
+  let a = typeof seed === 'string' ? seedFrom(seed) : seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
+// ---------------------------------------------------------------- selection (pure)
+// candidates: [{ id, category, difficulty, uses: [YYYY-MM-DD...], related: [{ id, kind }] }]
+// usage:      Map(questionId -> [days]) for every question (to check related questions' use)
+// yesterday:  category slugs used on the previous day
+// Returns { ids, relaxed: [rule...] } or throws SchedulerError('not_enough_questions').
+export const RELAXATIONS = ['difficulty_mix', 'category_limit', 'variant_cooldown', 'cooldown'];
+
+export function selectQuestions({ day, candidates, usage, yesterday = [], cfg: rawCfg }) {
+  const cfg = { ...DEFAULTS, ...rawCfg };
+  // Tie-breaks come from the date and each question's own id, so the result doesn't depend on
+  // the order the database returned candidates in.
+  const tie = id => rng(`delve-day-${day}-${id}`)();
+  const byId = new Map(candidates.map(c => [c.id, c]));
+  const nearDay = (days, window) => (days || []).some(d => Math.abs(daysBetween(d, day)) < window);
+  // How far (in days) a question is from its nearest use on any other day, before or after.
+  // Questions already scheduled for upcoming days are therefore treated as just used.
+  const distance = c => Math.min(Infinity, ...(c.uses || []).filter(d => d !== day).map(d => Math.abs(daysBetween(d, day))));
+
+  // Order: never used first, then the furthest from any other day they're on; ties broken by the
+  // day's seed. Categories used yesterday go after the others at the same freshness.
+  const yest = new Set(yesterday);
+  const order = candidates.map(c => ({ c, r: tie(c.id), d: distance(c) })).sort((a, b) => {
+    if (a.d !== b.d) return b.d - a.d;
+    const ya = yest.has(a.c.category), yb = yest.has(b.c.category);
+    if (ya !== yb) return ya ? 1 : -1;
+    return a.r - b.r || (a.c.id < b.c.id ? -1 : 1);
+  }).map(x => x.c);
+
+  for (let level = 0; level <= RELAXATIONS.length; level++) {
+    const relaxed = RELAXATIONS.slice(0, level);
+    const relax = rule => relaxed.includes(rule);
+    const eligible = order.filter(c => {
+      if (!relax('cooldown') && nearDay(c.uses, cfg.cooldown_days)) return false;
+      for (const r of c.related || []) {
+        const window = r.kind === 'variant' ? (relax('variant_cooldown') ? 0 : cfg.variant_cooldown_days) : (relax('cooldown') ? 0 : cfg.cooldown_days);
+        if (window && nearDay(usage.get(r.id), window)) return false;
+      }
+      return true;
+    });
+    const picked = [];
+    const perCategory = new Map();
+    const conflicts = c => picked.some(p => (c.related || []).some(r => r.id === p.id) || (p.related || []).some(r => r.id === c.id));
+    const fits = c => !picked.includes(c) && !conflicts(c)
+      && (relax('category_limit') || (perCategory.get(c.category) || 0) < cfg.max_per_category);
+    const take = c => { picked.push(c); perCategory.set(c.category, (perCategory.get(c.category) || 0) + 1); };
+
+    if (!relax('difficulty_mix')) {
+      const mix = cfg.difficulty_mix;
+      for (const [i, want] of mix.entries()) {
+        let n = 0;
+        for (const c of eligible) {
+          if (picked.length >= cfg.questions || n >= want) break;
+          if (c.difficulty === i + 1 && fits(c)) { take(c); n++; }
+        }
+      }
+    }
+    for (const c of eligible) {
+      if (picked.length >= cfg.questions) break;
+      if (fits(c)) take(c);
+    }
+    if (picked.length === cfg.questions && (relax('difficulty_mix') || mixMet(picked, cfg))) {
+      // Shuffle the final order (seeded) so the first prompt isn't always the easiest.
+      const ids = picked.map(c => ({ id: c.id, r: tie(`order-${c.id}`) })).sort((a, b) => a.r - b.r).map(x => x.id);
+      return { ids, relaxed };
+    }
+  }
+  throw new SchedulerError('not_enough_questions',
+    `Only ${byId.size} approved questions are available; a day needs ${cfg.questions} that don't repeat or overlap. Approve more questions.`,
+    { available: byId.size, needed: cfg.questions });
+}
+
+function mixMet(picked, cfg) {
+  const want = cfg.difficulty_mix;
+  if (want.reduce((a, b) => a + b, 0) !== cfg.questions) return true;
+  return want.every((n, i) => picked.filter(c => c.difficulty === i + 1).length >= n);
+}
+
+// ---------------------------------------------------------------- database
+async function loadCandidates(q, day, cfg) {
+  const { rows: qs } = await q.query(
+    `select q.id, c.slug as category, q.difficulty
+       from questions q join categories c on c.id = q.category_id
+      where q.status = any($1::question_status[]) and q.answer_diversity > 0`, [`{${PLAYABLE.join(',')}}`]);
+  const span = Math.max(cfg.cooldown_days, cfg.variant_cooldown_days) + cfg.days_ahead + 1;
+  const { rows: uses } = await q.query(
+    `select question_id, to_char(used_on, 'YYYY-MM-DD') as day from question_usage
+      where context = 'daily' and used_on between $1::date - $2::int and $1::date + $2::int`, [day, span]);
+  const usage = new Map();
+  for (const u of uses) { if (!usage.has(u.question_id)) usage.set(u.question_id, []); usage.get(u.question_id).push(u.day); }
+  const { rows: lastUses } = await q.query(
+    `select question_id, to_char(max(used_on), 'YYYY-MM-DD') as day from question_usage where context = 'daily' and used_on < $1::date group by question_id`, [day]);
+  const last = new Map(lastUses.map(r => [r.question_id, r.day]));
+  const { rows: rel } = await q.query('select question_id, related_id, kind from question_relations');
+  const related = new Map();
+  for (const r of rel) {
+    for (const [a, b] of [[r.question_id, r.related_id], [r.related_id, r.question_id]]) {
+      if (!related.has(a)) related.set(a, []);
+      related.get(a).push({ id: b, kind: r.kind });
+    }
+  }
+  const candidates = qs.map(x => ({
+    id: x.id, category: x.category, difficulty: x.difficulty,
+    uses: [...new Set([...(usage.get(x.id) || []), ...(last.get(x.id) ? [last.get(x.id)] : [])])],
+    related: related.get(x.id) || [],
+  }));
+  return { candidates, usage };
+}
+
+// Creates the challenge for a day, or returns the existing one unchanged.
+export async function scheduleDay(db, day) {
+  return db.transaction(async tx => {
+    const existing = await tx.query('select id from daily_challenges where day = $1', [day]);
+    if (existing.rows.length) return { day, challengeId: Number(existing.rows[0].id), created: false };
+    const cfg = await dailyConfig(tx);
+    const { candidates, usage } = await loadCandidates(tx, day, cfg);
+    const { rows: prev } = await tx.query(
+      `select distinct c.slug from daily_challenges d join daily_challenge_questions dq on dq.challenge_id = d.id
+         join questions q on q.id = dq.question_id join categories c on c.id = q.category_id where d.day = $1::date - 1`, [day]);
+    const { ids, relaxed } = selectQuestions({ day, candidates, usage, yesterday: prev.map(r => r.slug), cfg });
+
+    const { rows: [c] } = await tx.query(
+      `insert into daily_challenges (day, selection) values ($1, $2) on conflict (day) do nothing returning id`,
+      [day, JSON.stringify({ relaxed, candidates: candidates.length })]);
+    if (!c) {
+      // Another scheduler run created this day a moment ago: keep theirs.
+      const { rows: [other] } = await tx.query('select id from daily_challenges where day = $1', [day]);
+      return { day, challengeId: Number(other.id), created: false };
+    }
+    for (const [i, id] of ids.entries()) {
+      await tx.query(`insert into daily_challenge_questions (challenge_id, position, question_id, scoring) values ($1, $2, $3, '{}')`, [c.id, i + 1, id]);
+      await tx.query(`insert into question_usage (question_id, used_on, context, challenge_id) values ($1, $2, 'daily', $3)`, [id, day, c.id]);
+      await tx.query(
+        `update questions set times_used = times_used + 1,
+                last_used_on = greatest(coalesce(last_used_on, $2::date), $2::date),
+                status = case when status = 'approved' then 'published'::question_status else status end
+          where id = $1`, [id, day]);
+    }
+    return { day, challengeId: Number(c.id), created: true, relaxed, questions: ids };
+  });
+}
+
+// Creates today's challenge and the next 'daily'.days_ahead days that don't exist yet.
+// Days that can't be filled come back with an error instead of stopping the rest.
+export async function scheduleAhead(db, { from = null } = {}) {
+  const cfg = await dailyConfig(db);
+  const start = from || await currentDay(db);
+  const out = [];
+  // Each day stands alone: a day that can't be filled is reported and the others still happen,
+  // so a shortage three days out never stops today's challenge.
+  for (let i = 0; i <= cfg.days_ahead; i++) {
+    const day = addDays(start, i);
+    try {
+      out.push(await scheduleDay(db, day));
+    } catch (e) {
+      if (!(e instanceof SchedulerError)) throw e;
+      out.push({ day, created: false, error: e.message, code: e.code });
+    }
+  }
+  return out;
+}
+
+// Locks the scoring of every scheduled challenge up to and including tomorrow.
+export async function lockDue(db, { through = null } = {}) {
+  const until = through || addDays(await currentDay(db), 1);
+  const { rows } = await db.query(
+    `select id, to_char(day, 'YYYY-MM-DD') as day from daily_challenges where status = 'scheduled' and day <= $1 order by day`, [until]);
+  const out = [];
+  for (const r of rows) {
+    await lockDailyScoring(db, Number(r.id));
+    out.push(r.day);
+  }
+  return out;
+}
+
+// What players see before answering: prompt text only, never answers.
+export async function getDailyChallenge(db, day) {
+  const { rows: [c] } = await db.query(`select id, status from daily_challenges where day = $1`, [day]);
+  if (!c) return null;
+  const { rows } = await db.query(
+    `select dq.position, q.id as question_id, q.text from daily_challenge_questions dq join questions q on q.id = dq.question_id
+      where dq.challenge_id = $1 order by dq.position`, [c.id]);
+  return { day, challengeId: Number(c.id), status: c.status, prompts: rows.map(r => ({ position: r.position, questionId: r.question_id, text: r.text })) };
+}
+
+// The game's offline daily file format (data/daily/<day>.json), built from a locked challenge so
+// the tiers are the frozen ones. Only active answers are included.
+export async function challengeToDailyFile(db, day) {
+  const { rows: [c] } = await db.query(`select id, status from daily_challenges where day = $1`, [day]);
+  if (!c) throw new SchedulerError('not_found', `No challenge for ${day}`);
+  if (c.status === 'scheduled') throw new SchedulerError('not_locked', `The challenge for ${day} isn't locked yet`);
+  const { rows: prompts } = await db.query(
+    `select dq.position, dq.scoring, q.id, q.slug, q.text from daily_challenge_questions dq join questions q on q.id = dq.question_id
+      where dq.challenge_id = $1 order by dq.position`, [c.id]);
+  const out = [];
+  for (const p of prompts) {
+    const { rows: answers } = await db.query(
+      `select a.id, a.canonical, a.provisional_tier,
+              coalesce(array_agg(al.alias order by al.id) filter (where al.kind <> 'canonical'), '{}') as aliases
+         from accepted_answers a left join answer_aliases al on al.answer_id = a.id
+        where a.question_id = $1 and a.active group by a.id order by a.id`, [p.id]);
+    const t = [[], [], [], []];
+    for (const a of answers) {
+      const locked = p.scoring?.tiers?.[String(a.id)];
+      const tier = Number.isInteger(locked) ? locked : Number.isInteger(a.provisional_tier) ? a.provisional_tier : 1;
+      t[tier].push([a.canonical, ...a.aliases].map(n => String(n).replace(/[,|]/g, ' ').trim()).join('|'));
+    }
+    out.push({ id: p.slug || p.id, q: p.text, t: t.map(x => x.join(',')), src: 'database' });
+  }
+  return { date: day, generated: new Date().toISOString(), prompts: out };
+}
+
+// Non-competitive practice: questions this player hasn't answered recently, unseen ones first.
+export async function practicePicks(db, { playerId, count = 7 }) {
+  const { rows } = await db.query(
+    `select q.id, q.text, max(s.submitted_at) as last_seen
+       from questions q left join player_submissions s on s.question_id = q.id and s.player_id = $1
+      where q.status = any($2::question_status[]) and q.answer_diversity > 0
+      group by q.id order by max(s.submitted_at) nulls first, random() limit $3`,
+    [playerId, `{${PLAYABLE.join(',')}}`, count]);
+  return rows.map(r => ({ questionId: r.id, text: r.text, seenBefore: r.last_seen !== null }));
+}
+
+// Writes the game's daily files for locked days so they always match the database's challenge.
+// A day's file is rewritten unless it already came from that same locked challenge; files left by
+// the old Wikidata generator are replaced. With force, every file is rewritten.
+// io: { read(day) -> text | null, write(day, text) } so callers decide where files live.
+export async function syncDailyFiles(db, io, { force = false, since = null } = {}) {
+  const from = since || addDays(await currentDay(db), -1);
+  const { rows } = await db.query(
+    `select to_char(day, 'YYYY-MM-DD') as day from daily_challenges where status <> 'scheduled' and day >= $1 order by day`, [from]);
+  const written = [];
+  for (const { day } of rows) {
+    const file = await challengeToDailyFile(db, day);
+    if (!force) {
+      const existing = await io.read(day);
+      let same = false;
+      try {
+        const old = existing ? JSON.parse(existing) : null;
+        same = !!old && old.prompts?.length === file.prompts.length
+          && old.prompts.every((p, i) => p.src === 'database' && p.id === file.prompts[i].id);
+      } catch { same = false; }
+      if (same) continue;
+    }
+    await io.write(day, JSON.stringify(file) + '\n');
+    written.push(day);
+  }
+  return written;
+}
