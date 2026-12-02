@@ -79,29 +79,17 @@ async function readJSON(url, fallback) {
 }
 
 // ---------- Wikidata categories ----------
-// Lists shorter than this are too noisy to rank by page views; the hand-ranked bank covers them.
+// Page views rank answers well only for long lists where knowledge really varies (presidents,
+// elements, breeds). For lists most people know almost entirely (countries, capitals, US states)
+// they mostly measure what's in the news, so those topics live in the hand-ranked bank instead.
+// Lists shorter than MIN_ANSWERS are skipped for the same reason.
 const MIN_ANSWERS = 25;
 
-// Current capitals only: skips capital statements with an end date and countries that no longer exist.
-function capitalOf(continent) {
-  return `?country wdt:P31 wd:Q3624078; wdt:P30 wd:${continent}; p:P36 ?cs.
-  ?cs ps:P36 ?item.
-  FILTER NOT EXISTS { ?cs pq:P582 [] }
-  FILTER NOT EXISTS { ?country wdt:P576 [] }`;
-}
-
 const CATEGORIES = [
-  { key: 'countries-africa', q: 'Name a country in Africa', where: '?item wdt:P31 wd:Q3624078; wdt:P30 wd:Q15.' },
-  { key: 'countries-europe', q: 'Name a country in Europe', where: '?item wdt:P31 wd:Q3624078; wdt:P30 wd:Q46.' },
-  { key: 'countries-asia', q: 'Name a country in Asia', where: '?item wdt:P31 wd:Q3624078; wdt:P30 wd:Q48.' },
-  { key: 'capitals-europe', q: 'Name a capital city in Europe', where: capitalOf('Q46') },
-  { key: 'capitals-asia', q: 'Name a capital city in Asia', where: capitalOf('Q48') },
-  { key: 'capitals-africa', q: 'Name a capital city in Africa', where: capitalOf('Q15') },
-  { key: 'elements', q: 'Name a chemical element', where: '?item wdt:P31 wd:Q11344.' },
+  { key: 'elements', q: 'Name a chemical element', where: '?item wdt:P31 wd:Q11344; wdt:P1086 ?z. FILTER(?z >= 1 && ?z <= 118)' },
   { key: 'dog-breeds', q: 'Name a dog breed', where: '?item wdt:P31 wd:Q39367; wikibase:sitelinks ?sl. FILTER(?sl >= 8)' },
   { key: 'cat-breeds', q: 'Name a cat breed', where: '?item wdt:P31 wd:Q43577; wikibase:sitelinks ?sl. FILTER(?sl >= 5)' },
   { key: 'constellations', q: 'Name a constellation', where: '?item wdt:P31 wd:Q8928.' },
-  { key: 'us-states', q: 'Name a US state', where: '?item wdt:P31 wd:Q35657.' },
   { key: 'japan-prefectures', q: 'Name a prefecture of Japan', where: '?item wdt:P31 wd:Q50337.', dropSuffix: ' Prefecture' },
   { key: 'pixar-films', q: 'Name a Pixar feature film', where: '?item wdt:P272 wd:Q127552; wdt:P31/wdt:P279* wd:Q11424.' },
   { key: 'nobel-physics', q: 'Name a winner of the Nobel Prize in Physics', where: '?item wdt:P166 wd:Q38104.' },
@@ -110,7 +98,12 @@ const CATEGORIES = [
   { key: 'roman-emperors', q: 'Name a Roman emperor', where: '?item wdt:P39 wd:Q842606.' },
   { key: 'volcanoes', q: 'Name a volcano', where: '?item wdt:P31/wdt:P279* wd:Q8072; wikibase:sitelinks ?sl. FILTER(?sl >= 25)' },
   { key: 'programming-languages', q: 'Name a programming language', where: '?item wdt:P31/wdt:P279* wd:Q9143; wikibase:sitelinks ?sl. FILTER(?sl >= 20)' },
-];
+  { key: 'nobel-literature', q: 'Name a winner of the Nobel Prize in Literature', where: '?item wdt:P166 wd:Q37922.' },
+  { key: 'nobel-peace', q: 'Name a winner of the Nobel Peace Prize', where: '?item wdt:P166 wd:Q35637.' },
+  { key: 'nobel-chemistry', q: 'Name a winner of the Nobel Prize in Chemistry', where: '?item wdt:P166 wd:Q44585.' },
+  { key: 'best-picture', q: 'Name a film that won the Oscar for Best Picture', where: '?item wdt:P166 wd:Q102427.' },
+  { key: 'popes', q: 'Name a pope', where: '?item wdt:P39 wd:Q19546.' },
+  { key: 'ghibli-films', q: 'Name a Studio Ghibli film', where: '?item wdt:P272 wd:Q182950; wdt:P31/wdt:P279* wd:Q11424.' },];
 
 async function sparql(where) {
   const query = `SELECT ?item ?label ?title (GROUP_CONCAT(DISTINCT ?alt; separator="|") AS ?alts) WHERE {
