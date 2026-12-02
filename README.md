@@ -27,7 +27,7 @@ Then open http://localhost:8000.
 
 `.github/workflows/daily-questions.yml` runs once a day (and can be run by hand from the **Actions** tab). It runs `tools/generate-daily.mjs`, which:
 
-1. Pulls lists from Wikidata (countries, elements, dog breeds, presidents and more) and ranks every answer by how often its English Wikipedia page is read. Popular answers become Copper, obscure ones become Relic.
+1. Pulls long lists from Wikidata (elements, dog breeds, presidents, Nobel laureates, Best Picture winners and more) and ranks every answer by how often its English Wikipedia page is read. Popular answers become Copper, obscure ones become Relic. Topics most people know almost completely, like countries and capitals, stay in the hand-ranked bank, because page views there mostly reflect what's in the news.
 2. Optionally asks Gemini for two creative prompts with tiered answers, then checks them.
 3. Writes `data/daily/<date>.json`, adds the prompts to `data/pool.json` for practice mode, and records what was used in `data/history.json` so categories don't repeat for 45 days.
 
