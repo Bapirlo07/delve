@@ -33,7 +33,9 @@ jobs:
           deno-version: v2.x
 
       # With a database, days come from the scheduler (approved questions, cooldowns, locked
-      # scoring). Without one, the original generator builds the files from Wikidata and Gemini.
+      # scoring), and "rebuild" rewrites the day files from it. Gemini prompts then come from the
+      # question bank (Milestone 6) instead of this job. Without a database, the original generator
+      # builds the files from Wikidata and Gemini.
       - name: Build question files
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
@@ -42,7 +44,7 @@ jobs:
           REBUILD: ${{ inputs.rebuild && '--force' || '' }}
         run: |
           if [ -n "$SUPABASE_DB_URL" ]; then
-            deno task schedule-daily
+            deno task schedule-daily $REBUILD
           else
             node tools/generate-daily.mjs --days 2 $REBUILD
           fi

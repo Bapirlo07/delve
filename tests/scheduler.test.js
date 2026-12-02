@@ -5,7 +5,7 @@ import { submitAnswer } from '../engine/validate.js';
 import { indexFromTiers, lookup } from '../engine/match.js';
 import {
   selectQuestions, scheduleDay, scheduleAhead, lockDue, getDailyChallenge, challengeToDailyFile, practicePicks,
-  currentDay, addDays, SchedulerError,
+  currentDay, addDays, SchedulerError, syncDailyFiles,
 } from '../engine/scheduler.js';
 
 const CATS = ['geography', 'science', 'history', 'sport', 'entertainment', 'computing', 'nature', 'general-knowledge'];
@@ -174,4 +174,55 @@ Deno.test('practice picks questions the player has not seen first', async () => 
   const picks = await practicePicks(db, { playerId: player, count: 3 });
   assertEquals(picks.map(p => p.seenBefore), [false, false, false]);
   assert(picks.every(p => ids.slice(7).includes(p.questionId)));
+});
+
+Deno.test('a day that cannot be filled is reported, and the other days still happen', async () => {
+  const db = await createTestDb();
+  const ids = await bank(db, 16);
+  const today = await currentDay(db);
+  await scheduleDay(db, today);
+  // Most questions are withdrawn: the next days can no longer be filled.
+  for (const id of ids.slice(0, 11)) await db.query(`update questions set status = 'archived' where id = $1`, [id]);
+  const days = await scheduleAhead(db, { from: today });
+  assertEquals(days[0].created, false);
+  assert(days.slice(1).every(d => d.code === 'not_enough_questions'));
+  assertEquals(await lockDue(db), [today]);
+});
+
+Deno.test('a question already scheduled for an upcoming day is the last resort, not the first pick', () => {
+  const day = '2027-03-10';
+  const candidates = Array.from({ length: 8 }, (_, i) => cand(`q${i}`, CATS[i], (i % 3) + 1, { uses: ['2027-02-18'] }));
+  candidates[7].uses = ['2027-03-11'];
+  const { ids, relaxed } = selectQuestions({ day, candidates, usage: new Map(), cfg: CFG });
+  assert(relaxed.includes('cooldown'));
+  assert(!ids.includes('q7'), 'it is on tomorrow');
+});
+
+Deno.test('daily answers follow the configured reset hour', async () => {
+  const db = await createTestDb();
+  const [qid] = await bank(db, 1);
+  await db.query(`update scoring_config set value = value || '{"reset_utc_hour": 23}' where key = 'daily'`);
+  const today = await currentDay(db);
+  const { rows: [c] } = await db.query(`insert into daily_challenges (day) values ($1) returning id`, [today]);
+  await db.query(`insert into daily_challenge_questions (challenge_id, position, question_id, scoring) values ($1, 1, $2, '{}')`, [c.id, qid]);
+  const { lockDailyScoring } = await import('../engine/rarity.js');
+  await lockDailyScoring(db, Number(c.id));
+  const r = await submitAnswer(db, { questionId: qid, playerId: crypto.randomUUID(), context: 'daily', challengeId: Number(c.id), raw: 'river 0 0' });
+  assertEquals(r.outcome, 'correct');
+});
+
+Deno.test('daily files are rewritten until they match the locked challenge, and rebuild forces it', async () => {
+  const db = await createTestDb();
+  await bank(db, 16);
+  const today = await currentDay(db);
+  await scheduleDay(db, today);
+  await lockDue(db);
+  const files = new Map([[today, JSON.stringify({ date: today, prompts: [{ id: 'wd-volcanoes', q: 'Name a volcano', t: ['', '', '', ''], src: 'wikidata' }] })]]);
+  const io = { read: async d => files.get(d) ?? null, write: async (d, text) => { files.set(d, text); } };
+  assertEquals(await syncDailyFiles(db, io), [today]);
+  const file = JSON.parse(files.get(today));
+  assertEquals(file.prompts.length, 7);
+  assert(file.prompts.every(p => p.src === 'database'));
+  assertEquals(await syncDailyFiles(db, io), []);
+  assertEquals(await syncDailyFiles(db, io, { force: true }), [today]);
 });

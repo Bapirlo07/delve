@@ -80,14 +80,15 @@ export function selectQuestions({ day, candidates, usage, yesterday = [], cfg: r
   const tie = id => rng(`delve-day-${day}-${id}`)();
   const byId = new Map(candidates.map(c => [c.id, c]));
   const nearDay = (days, window) => (days || []).some(d => Math.abs(daysBetween(d, day)) < window);
-  const lastUse = c => (c.uses || []).filter(d => d < day).sort().at(-1) || null;
+  // How far (in days) a question is from its nearest use on any other day, before or after.
+  // Questions already scheduled for upcoming days are therefore treated as just used.
+  const distance = c => Math.min(Infinity, ...(c.uses || []).filter(d => d !== day).map(d => Math.abs(daysBetween(d, day))));
 
-  // Order: never used first, then least recently used; ties broken by the day's seed. Categories
-  // used yesterday go after the others at the same freshness.
+  // Order: never used first, then the furthest from any other day they're on; ties broken by the
+  // day's seed. Categories used yesterday go after the others at the same freshness.
   const yest = new Set(yesterday);
-  const order = candidates.map(c => ({ c, r: tie(c.id) })).sort((a, b) => {
-    const la = lastUse(a.c), lb = lastUse(b.c);
-    if (la !== lb) return la === null ? -1 : lb === null ? 1 : la < lb ? -1 : 1;
+  const order = candidates.map(c => ({ c, r: tie(c.id), d: distance(c) })).sort((a, b) => {
+    if (a.d !== b.d) return b.d - a.d;
     const ya = yest.has(a.c.category), yb = yest.has(b.c.category);
     if (ya !== yb) return ya ? 1 : -1;
     return a.r - b.r || (a.c.id < b.c.id ? -1 : 1);
@@ -207,11 +208,22 @@ export async function scheduleDay(db, day) {
 }
 
 // Creates today's challenge and the next 'daily'.days_ahead days that don't exist yet.
+// Days that can't be filled come back with an error instead of stopping the rest.
 export async function scheduleAhead(db, { from = null } = {}) {
   const cfg = await dailyConfig(db);
   const start = from || await currentDay(db);
   const out = [];
-  for (let i = 0; i <= cfg.days_ahead; i++) out.push(await scheduleDay(db, addDays(start, i)));
+  // Each day stands alone: a day that can't be filled is reported and the others still happen,
+  // so a shortage three days out never stops today's challenge.
+  for (let i = 0; i <= cfg.days_ahead; i++) {
+    const day = addDays(start, i);
+    try {
+      out.push(await scheduleDay(db, day));
+    } catch (e) {
+      if (!(e instanceof SchedulerError)) throw e;
+      out.push({ day, created: false, error: e.message, code: e.code });
+    }
+  }
   return out;
 }
 
@@ -274,4 +286,31 @@ export async function practicePicks(db, { playerId, count = 7 }) {
       group by q.id order by max(s.submitted_at) nulls first, random() limit $3`,
     [playerId, `{${PLAYABLE.join(',')}}`, count]);
   return rows.map(r => ({ questionId: r.id, text: r.text, seenBefore: r.last_seen !== null }));
+}
+
+// Writes the game's daily files for locked days so they always match the database's challenge.
+// A day's file is rewritten unless it already came from that same locked challenge; files left by
+// the old Wikidata generator are replaced. With force, every file is rewritten.
+// io: { read(day) -> text | null, write(day, text) } so callers decide where files live.
+export async function syncDailyFiles(db, io, { force = false, since = null } = {}) {
+  const from = since || addDays(await currentDay(db), -1);
+  const { rows } = await db.query(
+    `select to_char(day, 'YYYY-MM-DD') as day from daily_challenges where status <> 'scheduled' and day >= $1 order by day`, [from]);
+  const written = [];
+  for (const { day } of rows) {
+    const file = await challengeToDailyFile(db, day);
+    if (!force) {
+      const existing = await io.read(day);
+      let same = false;
+      try {
+        const old = existing ? JSON.parse(existing) : null;
+        same = !!old && old.prompts?.length === file.prompts.length
+          && old.prompts.every((p, i) => p.src === 'database' && p.id === file.prompts[i].id);
+      } catch { same = false; }
+      if (same) continue;
+    }
+    await io.write(day, JSON.stringify(file) + '\n');
+    written.push(day);
+  }
+  return written;
 }

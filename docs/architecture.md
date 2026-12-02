@@ -126,15 +126,15 @@ Admins resolve unrecognised answers (`engine/review.js`): accept as a spelling o
 
 `engine/scheduler.js` builds each day's challenge from approved questions. Settings are in `scoring_config` under `daily`.
 
-- **Day boundary:** UTC, shifted by `reset_utc_hour` (0).
+- **Day boundary:** UTC, shifted by `reset_utc_hour` (0). Answer checking uses the same boundary.
 - **Questions per day:** `questions` (7), never repeated within the day.
 - **Cooldown:** a question isn't used within `cooldown_days` (30) of another day it's on. Duplicates and overlapping answer sets share that cooldown and never share a day. Close variants wait `variant_cooldown_days` (14).
 - **Variety:** at most `max_per_category` (2) per category, and categories used yesterday are picked last. The day aims for `difficulty_mix` (2 easy, 3 medium, 2 hard).
-- **Freshness:** never-used questions come first, then the least recently used. Ties are broken by the date and each question's id, so a day can always be rebuilt the same way.
+- **Freshness:** never-used questions come first, then those furthest from any other day they're on, before or after. A question already scheduled for an upcoming day counts as just used. Ties are broken by the date and each question's id, so a day can always be rebuilt the same way.
 - **Fallback:** when the bank can't meet every rule, the rules relax in this order: difficulty mix, category limit, variant cooldown, cooldown. Each day records what was relaxed in `daily_challenges.selection`. Unapproved questions are never used. If even that can't fill a day, nothing is created and the job reports how many more approved questions are needed.
 - **Ahead of time:** `scheduleAhead` creates today and the next `days_ahead` (3) days. A day that already exists is never changed. `lockDue` locks scoring for every day up to tomorrow.
 - **Same for everyone:** one row per day. `getDailyChallenge` returns prompt texts only.
-- **Static game:** once `SUPABASE_DB_URL` is set, the daily Action runs `deno task schedule-daily` instead of the Wikidata generator, and writes `data/daily/<day>.json` from each locked day.
+- **Static game:** once `SUPABASE_DB_URL` is set, the daily Action runs `deno task schedule-daily` instead of the Wikidata generator. It rewrites `data/daily/<day>.json` from each locked day whenever the file doesn't already match that challenge, including files the old generator left, so the game and the server always agree. A day that can't be filled is reported, and the other days are still scheduled, locked and written. Ticking "rebuild" rewrites every file from the database. In this mode the daily AI prompts stop until Milestone 6 adds Gemini batches to the question bank.
 - **Practice:** `practicePicks` gives a player questions they haven't answered, unseen ones first.
 
 With the starting bank (28 approved questions, none marked hard), the difficulty mix can't be met, and the cooldown must relax from day 5. Approving the Wikidata questions waiting for review, and Milestone 6's Gemini batches, are what fix that.
