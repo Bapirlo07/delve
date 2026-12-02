@@ -1,5 +1,5 @@
 // Offline support: the app shell is cached; question files are fetched fresh when online.
-const CACHE = 'delve-v1';
+const CACHE = 'delve-v2';
 const SHELL = [
   './',
   './index.html',
@@ -9,6 +9,8 @@ const SHELL = [
   './js/audio.js',
   './js/scene.js',
   './js/game.js',
+  './engine/normalize.js',
+  './engine/match.js',
   './manifest.webmanifest',
   './icons/icon.svg',
   './icons/icon-192.png',

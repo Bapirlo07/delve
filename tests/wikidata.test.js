@@ -229,6 +229,22 @@ Deno.test('a category can exclude names by pattern, and trimmed names still pass
   assertEquals(items[1].aliases, ['Arsenal']);
 });
 
+Deno.test('people lists accept a surname only when exactly one person has it', () => {
+  const people = [
+    ['Q91', 'Abraham Lincoln'], ['Q8007', 'Franklin Delano Roosevelt'], ['Q33866', 'Theodore Roosevelt'],
+    ['Q11613', 'Martin Luther King Jr.'], ['Q76', 'Barack Obama'], ['Q9', 'Plato'],
+  ].map(([entityId, label]) => ({ entityId, label, title: label, alts: [] }));
+  const { items } = cleanRows(people, { surnames: true });
+  const aliases = Object.fromEntries(items.map(i => [i.label, i.aliases]));
+  assertEquals(aliases['Abraham Lincoln'], ['Lincoln']);
+  assertEquals(aliases['Barack Obama'], ['Obama']);
+  assertEquals(aliases['Franklin Delano Roosevelt'], []);
+  assertEquals(aliases['Theodore Roosevelt'], []);
+  assertEquals(aliases['Martin Luther King Jr.'], ['King']);
+  assertEquals(aliases['Plato'], []);
+  assertEquals(cleanRows(people, {}).items.find(i => i.label === 'Abraham Lincoln').aliases, []);
+});
+
 Deno.test('answers are ranked into tiers by page views, redirects folded in', () => {
   const items = Array.from({ length: 30 }, (_, i) => ({ entityId: `Q${i}`, label: `Breed ${i}`, title: `Breed ${i}`, aliases: [] }));
   items.push({ entityId: 'Q99', label: 'Groenendael', title: 'Groenendael', aliases: ['Groenendael dog'] });

@@ -70,7 +70,7 @@ Row-level security is on for every table. Anonymous users can read categories an
 
 1. **Done.** Database schema, migrations and the question management module, seeded from the existing bank. Tests run on real Postgres (PGlite).
 2. **Done.** Wikidata import into the database: entity IDs, aliases, source and licence (Wikidata is CC0), caching, retries and rate limits.
-3. Answer validation: normalisation, exact and alias matching, outcomes (correct, incorrect, duplicate, unrecognised), review queue. No automatic fuzzy acceptance.
+3. **Done.** Answer validation: normalisation, exact and alias matching, outcomes (correct, incorrect, duplicate, unrecognised), review queue. No automatic fuzzy acceptance.
 4. Rarity: distinct-player counts, rolling window, Bayesian smoothing toward the provisional tier, minimum samples, snapshots.
 5. Daily scheduler: 7 approved questions per UTC day, 30-day cooldown, category rotation, difficulty balance, answer-overlap checks, generated ahead and locked.
 6. Gemini batches through a server function: JSON schema, validation, duplicate checks, review queue.
@@ -81,3 +81,27 @@ Row-level security is on for every table. Anonymous users can read categories an
 ## Testing
 
 `deno task test` runs every test against a fresh in-memory Postgres (PGlite) with the real migrations applied. A small stub stands in for Supabase's `auth` schema.
+
+## Answer validation (Milestone 3)
+
+`engine/match.js` is shared by the server and the game in the browser, so both judge answers the same way.
+
+1. **Clean:** control characters are removed and spaces squeezed. Anything over 80 characters is refused.
+2. **Normalise** (`engine/normalize.js`): case, accents, punctuation, "&" and "and", "Saint" and "St", "Mount" and "Mt", a leading "the". "+" and "#" become "plus" and "sharp", so C, C++ and C# stay different.
+3. **Exact lookup** against every stored form of every answer: canonical names, alternative names, spellings, abbreviations and surnames.
+4. **Singular:** a typed plural may match a stored singular ("Beagles" for "Beagle"). Never the reverse, which would let typos through ("Venu" for "Venus"). Questions can switch this off (`questions.match_plurals`).
+5. **No match scores nothing.** Near misses are never accepted.
+
+Outcomes stored in `player_submissions`:
+
+| Outcome | When |
+|---|---|
+| `correct` | Matched an active answer. Points come from its tier (or the challenge's locked scoring). |
+| `incorrect` | No match, and nothing suggests it might be valid. |
+| `unrecognised` | No match, but it is close to a known answer, matches an answer still waiting for review, or several different players typed it. It goes to the review queue. |
+| `duplicate` | The player already answered this daily prompt or Raid round. Their first answer stands. |
+| `timeout` | No answer before the candle went out. |
+
+In Raid rounds the result also says how many other players gave the same answer (`sharedWith`), counted by answer rather than by spelling. This is the basis for the Lone Find bonus.
+
+Admins resolve unrecognised answers (`engine/review.js`): accept as a spelling of an existing answer, accept as a new answer with a tier, or reject. Accepting re-labels earlier submissions of that text as correct, so rarity statistics include them; points already awarded don't change. Rejected text is not raised again for that question.

@@ -244,7 +244,37 @@ export function cleanRows(rows, def = {}) {
     const unique = [...byForm.values()];
     kept.set(norm, { entityId: r.entityId, label, title: r.title, aliases: unique.slice(0, 8) });
   }
-  return { items: [...kept.values()], dropped };
+  const items = [...kept.values()];
+  if (def.surnames) addSurnames(items);
+  return { items, dropped };
+}
+
+const NAME_SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'v', 'vi']);
+
+// For lists of people: accept the surname alone ("Lincoln"), but only when exactly one person in
+// the list has it and it isn't also someone's full name. "Roosevelt" stays unaccepted because two
+// presidents share it.
+export function surnameOf(label) {
+  const words = label.replace(/,/g, ' ').split(/\s+/).filter(Boolean);
+  while (words.length > 1 && NAME_SUFFIXES.has(normalizeAnswer(words[words.length - 1]))) words.pop();
+  if (words.length < 2) return null;
+  const last = words[words.length - 1];
+  return /\p{L}{3,}/u.test(last) ? last : null;
+}
+
+function addSurnames(items) {
+  const count = new Map();
+  const fullNames = new Set(items.map(i => normalizeAnswer(i.label)));
+  for (const i of items) {
+    const s = surnameOf(i.label);
+    if (s) count.set(normalizeAnswer(s), (count.get(normalizeAnswer(s)) || 0) + 1);
+  }
+  for (const i of items) {
+    const s = surnameOf(i.label);
+    if (!s) continue;
+    const n = normalizeAnswer(s);
+    if (count.get(n) === 1 && !fullNames.has(n) && !i.aliases.some(a => normalizeAnswer(a) === n)) i.aliases.push(s);
+  }
 }
 
 // ---------------------------------------------------------------- ranking
