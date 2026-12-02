@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertRejects, assertStringIncludes } from '@std/assert';
 import { createTestDb } from './helpers/db.js';
 import { createQuestion, setStatus, approveQuestion, getQuestion } from '../engine/question-bank.js';
-import { createGemini, GeminiError } from '../engine/gemini.js';
+import { createGemini, GeminiError, redact } from '../engine/gemini.js';
 import { runBatch, processQueuedJobs, queueBatch, checkIdea, pickCategory, buildPrompt } from '../engine/ai-generation.js';
 
 const CATEGORIES = ['computing', 'entertainment', 'general-knowledge', 'geography', 'history', 'nature', 'science', 'sport'];
@@ -232,7 +232,7 @@ Deno.test('the client retries busy responses, drops the schema if refused, and r
   const g = createGemini({ apiKey: 'k', model: 'm', sleep: async () => {}, fetch: async (url, init) => {
     n++;
     if (n === 1) return json({}, 429);
-    if (n === 2) return json({ error: 'schema not supported' }, 400);
+    if (n === 2) return json({ error: { status: 'INVALID_ARGUMENT', message: 'Unknown name "responseJsonSchema" at generation_config' } }, 400);
     assertEquals(JSON.parse(init.body).generationConfig.responseJsonSchema, undefined);
     return reply({ ok: true });
   } });
@@ -301,4 +301,38 @@ Deno.test('a pinned model is never swapped, and bad output does not trigger a sw
   } });
   await assertRejects(() => auto.generateJson('x', {}), GeminiError, 'valid JSON');
   assertEquals(tried.length, 1);
+});
+
+Deno.test('after a fallback, the working model is used first for later calls', async () => {
+  const tried = [];
+  const g = createGemini({ apiKey: 'k', maxRetries: 0, sleep: async () => {}, fetch: async url => {
+    if (url.includes('/models?')) return json(MODELS);
+    tried.push(url.match(/models\/([^:]+):/)[1]);
+    return url.includes('gemini-3.5-flash') ? json({ error: { status: 'UNAVAILABLE' } }, 503) : reply({ ok: 1 });
+  } });
+  await g.generateJson('x', {});
+  await g.generateJson('y', {});
+  assertEquals(tried, ['gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.5-flash']);
+});
+
+Deno.test('project identifiers and keys are stripped from logged error text', async () => {
+  assertEquals(redact("Quota exceeded for consumer 'projects/123456789' (project number 987654321)"), "Quota exceeded for consumer 'projects/…' (project number …)");
+  assertEquals(redact('bad key AIzaSyA1234567890abcdefXYZ'), 'bad key …');
+  const logs = [];
+  const g = createGemini({ apiKey: 'k', model: 'm', maxRetries: 1, sleep: async () => {}, log: m => logs.push(m), fetch: async () =>
+    json({ error: { status: 'RESOURCE_EXHAUSTED', message: "Quota exceeded for consumer 'projects/123456789'" } }, 429) });
+  await assertRejects(() => g.generateJson('x', {}), GeminiError);
+  assert(!logs.join('\n').includes('123456789'));
+});
+
+Deno.test('a bad request that is not about the schema is reported as it is', async () => {
+  let calls = 0;
+  const logs = [];
+  const g = createGemini({ apiKey: 'k', model: 'm', log: m => logs.push(m), fetch: async () => {
+    calls++;
+    return json({ error: { status: 'INVALID_ARGUMENT', message: 'Request payload size exceeds the limit' } }, 400);
+  } });
+  const e = await assertRejects(() => g.generateJson('x', {}), GeminiError, 'payload size exceeds');
+  assertEquals([e.code, calls], ['bad_request', 1]);
+  assert(!logs.join().includes('schema output refused'));
 });

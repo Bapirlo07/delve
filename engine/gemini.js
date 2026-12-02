@@ -33,7 +33,16 @@ async function failureOf(res) {
       message = text.trim();
     }
   } catch { /* no body */ }
-  return { delay, message: message.replace(/\s+/g, ' ').slice(0, 300) };
+  return { delay, message: redact(message).replace(/\s+/g, ' ').slice(0, 300) };
+}
+
+// Action logs on a public repository are public: strip Google Cloud project identifiers and long
+// numeric ids from error text before it is logged.
+export function redact(text) {
+  return String(text)
+    .replace(/projects\/[A-Za-z0-9_-]+/g, 'projects/…')
+    .replace(/\b\d{6,}\b/g, '…')
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '…');
 }
 
 export function createGemini({
@@ -109,7 +118,10 @@ export function createGemini({
     for (const [i, m] of models.entries()) {
       log(`using model ${m}${chosen ? ' (pinned)' : ''}`);
       try {
-        return await generateWith(m, prompt, schema, temperature);
+        const result = await generateWith(m, prompt, schema, temperature);
+        // Remember a model that worked after a fallback, so later batches in this run start with it.
+        if (i > 0) candidates = [m, ...models.filter(x => x !== m)];
+        return result;
       } catch (e) {
         lastError = e;
         // Only an automatically chosen model is swapped, and only when the model itself is the
@@ -131,7 +143,9 @@ export function createGemini({
     try {
       data = await call(url, { method: 'POST', body: JSON.stringify(body) });
     } catch (e) {
-      if (e.code !== 'bad_request') throw e;
+      // Only a refusal of the schema itself is retried without it; any other bad request is
+      // reported as it is.
+      if (e.code !== 'bad_request' || !/schema|responseJsonSchema|response_json_schema/i.test(e.message)) throw e;
       log(`schema output refused (${e.message}); retrying without it`);
       delete body.generationConfig.responseJsonSchema;
       data = await call(url, { method: 'POST', body: JSON.stringify(body) });
