@@ -226,3 +226,32 @@ Deno.test('daily files are rewritten until they match the locked challenge, and 
   assertEquals(await syncDailyFiles(db, io), []);
   assertEquals(await syncDailyFiles(db, io, { force: true }), [today]);
 });
+
+Deno.test('a question played in a Raid recently is kept out of the daily challenge', async () => {
+  const db = await createTestDb();
+  const ids = await bank(db, 30);
+  const day = '2027-05-10';
+  const raided = ids.slice(0, 6);
+  for (const id of raided) {
+    await db.query(`insert into question_usage (question_id, used_on, context) values ($1, $2::date - 2, 'raid')`, [id, day]);
+  }
+  const r = await scheduleDay(db, day);
+  assertEquals(r.relaxed, []);
+  for (const id of raided) assert(!r.questions.includes(id), 'a question from a Raid two days ago was scheduled');
+  // Raid plays older than the Raid cooldown (7 days) don't count.
+  const later = await scheduleDay(db, '2027-05-20');
+  assert(later.created);
+});
+
+Deno.test('selectQuestions: a recent Raid play blocks a question unless the cooldown has to relax', () => {
+  const candidates = Array.from({ length: 7 }, (_, i) => cand(`q${i}`, CATS[i], (i % 3) + 1));
+  candidates[0].raidUses = ['2027-03-08'];
+  const cfg = { ...CFG, raid_cooldown_days: 7, difficulty_mix: [0, 0, 0] };
+  const { ids, relaxed } = selectQuestions({ day: '2027-03-10', candidates, usage: new Map(), cfg });
+  assertEquals(ids.length, 7);
+  assert(relaxed.includes('cooldown'), 'only seven questions exist, so the cooldown had to relax');
+  const more = [...candidates, cand('q7', 'nature', 1)];
+  const strict = selectQuestions({ day: '2027-03-10', candidates: more, usage: new Map(), cfg });
+  assert(!strict.ids.includes('q0'));
+  assert(!strict.relaxed.includes('cooldown'));
+});

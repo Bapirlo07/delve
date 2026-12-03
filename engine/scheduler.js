@@ -8,6 +8,8 @@
 //   - at most 'daily'.max_per_category questions share a category, and categories used the day
 //     before are picked last
 //   - the day aims for 'daily'.difficulty_mix easy / medium / hard questions
+//   - questions played in a Raid in the last 'daily'.raid_cooldown_days wait, since the Raid
+//     showed their answers
 //   - never-used and least recently used questions come first
 // If the bank can't satisfy that, rules are relaxed one at a time (difficulty mix, category limit,
 // variant cooldown, cooldown) and the day records which. Unapproved questions are never used: if
@@ -19,7 +21,7 @@
 import { lockDailyScoring } from './rarity.js';
 import { PLAYABLE } from './question-bank.js';
 
-const DEFAULTS = { questions: 7, cooldown_days: 30, reset_utc_hour: 0, days_ahead: 3, max_per_category: 2, difficulty_mix: [2, 3, 2], variant_cooldown_days: 14 };
+const DEFAULTS = { questions: 7, cooldown_days: 30, reset_utc_hour: 0, days_ahead: 3, max_per_category: 2, difficulty_mix: [2, 3, 2], variant_cooldown_days: 14, raid_cooldown_days: 7 };
 
 export class SchedulerError extends Error {
   constructor(code, message, details = {}) {
@@ -36,6 +38,7 @@ async function dailyConfig(q) {
   c.questions = Math.max(1, Math.trunc(Number(c.questions)) || 7);
   c.cooldown_days = Math.max(0, Math.trunc(Number(c.cooldown_days)) || 0);
   c.variant_cooldown_days = Math.max(0, Math.trunc(Number(c.variant_cooldown_days)) || 0);
+  c.raid_cooldown_days = Math.max(0, Math.trunc(Number(c.raid_cooldown_days)) || 0);
   c.max_per_category = Math.max(1, Math.trunc(Number(c.max_per_category)) || 2);
   c.days_ahead = Math.max(0, Math.trunc(Number(c.days_ahead)) || 0);
   c.reset_utc_hour = Math.min(23, Math.max(0, Math.trunc(Number(c.reset_utc_hour)) || 0));
@@ -67,7 +70,7 @@ export function rng(seed) {
 }
 
 // ---------------------------------------------------------------- selection (pure)
-// candidates: [{ id, category, difficulty, uses: [YYYY-MM-DD...], related: [{ id, kind }] }]
+// candidates: [{ id, category, difficulty, uses: [YYYY-MM-DD...], raidUses: [YYYY-MM-DD...], related: [{ id, kind }] }]
 // usage:      Map(questionId -> [days]) for every question (to check related questions' use)
 // yesterday:  category slugs used on the previous day
 // Returns { ids, relaxed: [rule...] } or throws SchedulerError('not_enough_questions').
@@ -99,6 +102,8 @@ export function selectQuestions({ day, candidates, usage, yesterday = [], cfg: r
     const relax = rule => relaxed.includes(rule);
     const eligible = order.filter(c => {
       if (!relax('cooldown') && nearDay(c.uses, cfg.cooldown_days)) return false;
+      // A Raid's reveal shows the answers, so a question played in one recently waits too.
+      if (!relax('cooldown') && nearDay(c.raidUses, cfg.raid_cooldown_days)) return false;
       for (const r of c.related || []) {
         const window = r.kind === 'variant' ? (relax('variant_cooldown') ? 0 : cfg.variant_cooldown_days) : (relax('cooldown') ? 0 : cfg.cooldown_days);
         if (window && nearDay(usage.get(r.id), window)) return false;
@@ -166,9 +171,15 @@ async function loadCandidates(q, day, cfg) {
       related.get(a).push({ id: b, kind: r.kind });
     }
   }
+  // Raid plays in the days before this one (a Raid never uses a day that's already scheduled).
+  const { rows: raids } = await q.query(
+    `select question_id, to_char(max(used_on), 'YYYY-MM-DD') as day from question_usage
+      where context = 'raid' and used_on between $1::date - $2::int and $1::date group by question_id`, [day, cfg.raid_cooldown_days]);
+  const raidLast = new Map(raids.map(r => [r.question_id, r.day]));
   const candidates = qs.map(x => ({
     id: x.id, category: x.category, difficulty: x.difficulty,
     uses: [...new Set([...(usage.get(x.id) || []), ...(last.get(x.id) ? [last.get(x.id)] : [])])],
+    raidUses: raidLast.has(x.id) ? [raidLast.get(x.id)] : [],
     related: related.get(x.id) || [],
   }));
   return { candidates, usage };
