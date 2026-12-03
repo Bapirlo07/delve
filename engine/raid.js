@@ -257,20 +257,22 @@ export async function pickRaidQuestions(q, { count, playerIds }) {
       related.get(a).add(b);
     }
   }
-  // Questions free of daily challenges first; among those already scheduled, the ones whose day
-  // is furthest off, so any challenge a Raid does spoil is as far away as possible.
-  const order = candidates.map(c => ({ ...c, r: Math.random() })).sort((a, b) =>
-    (b.upcoming || '9999').localeCompare(a.upcoming || '9999') || a.seen - b.seen || a.r - b.r);
+  const order = candidates.map(c => ({ ...c, r: Math.random() })).sort((a, b) => a.seen - b.seen || a.r - b.r);
+  // Questions free of daily challenges first. Only if those run out, questions already in a later
+  // daily challenge, a day at a time from the furthest, so any challenge a Raid does spoil is as
+  // far off as possible. Within each group the category limit gives way before moving on: a
+  // third question from one category is better than spoiling a nearer day.
+  const days = [...new Set(candidates.map(c => c.upcoming).filter(Boolean))].sort().reverse();
   const chosen = [];
-  // Rules give way in this order: the category limit, then the preference for questions not
-  // waiting in a later daily challenge.
-  for (const [allowUpcoming, perCategory] of [[false, 2], [false, Infinity], [true, 2], [true, Infinity]]) {
-    for (const c of order) {
-      if (chosen.length >= count) break;
-      if (c.upcoming && !allowUpcoming) continue;
-      if (chosen.some(x => x.id === c.id || related.get(c.id)?.has(x.id))) continue;
-      if (chosen.filter(x => x.category === c.category).length >= perCategory) continue;
-      chosen.push(c);
+  for (const group of [null, ...days]) {
+    for (const perCategory of [2, Infinity]) {
+      for (const c of order) {
+        if (chosen.length >= count) break;
+        if ((c.upcoming || null) !== group) continue;
+        if (chosen.some(x => x.id === c.id || related.get(c.id)?.has(x.id))) continue;
+        if (chosen.filter(x => x.category === c.category).length >= perCategory) continue;
+        chosen.push(c);
+      }
     }
   }
   return chosen.sort((a, b) => a.difficulty - b.difficulty || a.r - b.r).map(c => c.id);

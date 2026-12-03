@@ -275,6 +275,21 @@ Deno.test('when it must use questions of a scheduled daily challenge, a Raid tak
   assertEquals([on(0), on(1), on(2), on(3)], [0, 0, 0, 4]);
 });
 
+Deno.test('in the fallback, a third question from one category beats spoiling a nearer day', async () => {
+  const db = await setup(31);
+  const today = await currentDay(db);
+  const days = [];
+  for (let i = 0; i < 4; i++) days.push(await scheduleDay(db, addDays(today, i)));
+  // Make every spare question and every day +3 question science.
+  const { rows: [sci] } = await db.query(`select id from categories where slug = 'science'`);
+  const scheduled = days.flatMap(d => d.questions);
+  await db.query(`update questions set category_id = $1 where not (id = any($2::uuid[])) or id = any($3::uuid[])`,
+    [sci.id, `{${scheduled.join(',')}}`, `{${days[3].questions.join(',')}}`]);
+  const ids = await pickRaidQuestions(db, { count: 7, playerIds: [player()] });
+  const on = d => ids.filter(id => days[d].questions.includes(id)).length;
+  assertEquals([on(0), on(1), on(2), on(3)], [0, 0, 0, 4]);
+});
+
 Deno.test('related questions never share a Raid', async () => {
   const db = await setup(9);
   const { rows } = await db.query('select id from questions order by created_at limit 2');
