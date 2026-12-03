@@ -48,6 +48,8 @@ button { font: inherit; color: inherit; }
   position: relative;
   height: 100vh;
   height: 100dvh;
+  /* The visible height, set by js/viewport.js, so the on-screen keyboard never hides the game. */
+  height: var(--app-h, 100dvh);
   max-width: 1440px;
   margin: 0 auto;
   display: grid;
@@ -854,4 +856,39 @@ dialog .btn { margin-top: 12px; }
   .app.play #screenPlay.entering .answer,
   .app.play #screenPlay.entering .err,
   .app.play #screenPlay.entering .reveal { display: none; }
+}
+
+/* ---------- results: the next step is always in reach ---------- */
+/* The buttons stay pinned to the bottom of the results panel while the list scrolls. */
+#screenResults .menu-row {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-bottom: 0;
+  padding: 10px 0 4px;
+  background: var(--stone);
+  /* A soft fade above, and a solid strip below that covers the panel's bottom padding, so the
+     list never shows around the buttons as it scrolls. */
+  box-shadow: 0 -12px 12px -4px var(--stone), 0 48px 0 0 var(--stone);
+}
+@media (max-width: 767px), (max-height: 520px) {
+  #screenResults .menu-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 12px; }
+  #screenResults .menu-row .btn {
+    justify-content: center;
+    min-height: 48px;
+    padding: 6px 6px 8px;
+    font-size: 14px;
+    line-height: 1.15;
+    text-align: center;
+  }
+}
+
+/* ---------- tablets held upright: keep lines a comfortable length ---------- */
+@media (min-width: 768px) and (max-width: 1023px) and (orientation: portrait) {
+  .screen { max-width: 620px; margin-inline: auto; }
+}
+
+/* ---------- very wide screens: let the dungeon breathe ---------- */
+@media (min-width: 1600px) {
+  .app { max-width: 1600px; }
 }
