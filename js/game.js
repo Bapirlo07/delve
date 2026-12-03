@@ -16,8 +16,12 @@
     get(k, d) { try { const v = localStorage.getItem('delve.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem('delve.' + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
   };
-  const prefersRM = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const settings = Object.assign({ sound: true, reducedMotion: prefersRM }, store.get('settings', {}));
+  const motionQuery = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+  const savedSettings = store.get('settings', {});
+  const savedMotionOverride = store.get('motionOverride', null);
+  let motionPreferenceOverride = typeof savedMotionOverride === 'boolean';
+  const settings = Object.assign({ sound: true, reducedMotion: !!motionQuery?.matches }, savedSettings);
+  settings.reducedMotion = motionPreferenceOverride ? savedMotionOverride : !!motionQuery?.matches;
 
   // ---------- dates and randomness ----------
   function dayKey(d = new Date()) {
@@ -159,6 +163,8 @@
 
   function show(name) {
     ['home', 'play', 'results'].forEach(k => { ui[k].hidden = k !== name; });
+    $('#app').classList.toggle('home', name === 'home');
+    $('#app').classList.toggle('play', name === 'play');
     const el = ui[name];
     el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter');
     $('#panel').scrollTop = 0;
@@ -191,13 +197,19 @@
   }
   function flash() { retrigger(ui.flash, 'go'); }
 
-  async function slab(layerIdx) {
+  async function slab(layerIdx, brief = false) {
     const L = Scene.LAYERS[layerIdx];
     ui.slabName.textContent = L.name;
     ui.slab.dataset.layer = layerIdx;
-    if (settings.reducedMotion) { toast(`You enter ${L.name}`); return; }
+    if (settings.reducedMotion) {
+      retrigger(ui.slab, 'show');
+      await wait(600);
+      ui.slab.classList.remove('show', 'brief');
+      return;
+    }
+    ui.slab.classList.toggle('brief', brief);
     retrigger(ui.slab, 'show');
-    await wait(520);
+    await wait(brief ? 220 : 520);
     Sfx.gong();
     Scene.bump(0.45);
     const s = ui.slab.querySelector('.slab').getBoundingClientRect();
@@ -211,7 +223,8 @@
       document.body.appendChild(d);
       setTimeout(() => d.remove(), 900);
     }
-    await wait(1700);
+    await wait(brief ? 580 : 1700);
+    ui.slab.classList.remove('show', 'brief');
   }
 
   // ---------- logo ----------
@@ -244,15 +257,17 @@
     }
     const btns = [$('#btnDaily'), $('#btnPractice')];
     btns.forEach(b => b.setAttribute('aria-busy', 'true'));
-    const prompts = kind === 'daily' ? await dailyPrompts() : await practicePrompts();
-    btns.forEach(b => b.removeAttribute('aria-busy'));
-
-    run = { kind, prompts, i: 0, depth: 0, results: [], cancelled: false, timer: null, phase: 'intro' };
+    const promptsPromise = kind === 'daily' ? dailyPrompts() : practicePrompts();
+    let cancelStart;
+    const cancelled = new Promise(resolve => { cancelStart = () => resolve({ cancelled: true }); });
+    run = { kind, prompts: [], i: 0, depth: 0, results: [], cancelled: false, timer: null, phase: 'intro', cancelStart };
     const me = run;
     Scene.clearMarkers();
     hudOdo.set(0);
     show('play');
+    ui.play.classList.add('entering');
     ui.reveal.innerHTML = '';
+    ui.play.classList.remove('showing-reveal');
     ui.promptText.textContent = '';
     ui.tablet.classList.add('empty');
     ui.input.value = '';
@@ -262,11 +277,24 @@
     setCandle(1);
 
     Sfx.gate();
-    await Scene.enter(() => Sfx.step());
-    if (me.cancelled) return;
+    const entered = Scene.enter(() => Sfx.step());
+    const result = await Promise.race([
+      Promise.all([promptsPromise, entered]).then(([prompts]) => ({ prompts })),
+      cancelled,
+    ]);
+    btns.forEach(b => b.removeAttribute('aria-busy'));
+    if (result.cancelled || me.cancelled) {
+      ui.play.classList.remove('entering');
+      return;
+    }
+    me.prompts = result.prompts;
     setLayerHud(0);
-    await slab(0);
-    if (me.cancelled) return;
+    await slab(0, true);
+    if (me.cancelled) {
+      ui.play.classList.remove('entering');
+      return;
+    }
+    ui.play.classList.remove('entering');
     loadPrompt();
   }
 
@@ -280,11 +308,13 @@
   function loadPrompt() {
     const p = run.prompts[run.i];
     run.phase = 'answer';
+    ui.play.classList.remove('entering');
     ui.promptNum.textContent = `Prompt ${run.i + 1} of ${ROUND}`;
     ui.promptText.textContent = p.q;
     ui.tablet.classList.remove('empty');
     retrigger(ui.tablet, 'in');
     ui.reveal.innerHTML = '';
+    ui.play.classList.remove('showing-reveal');
     ui.err.textContent = '';
     ui.input.value = '';
     ui.input.disabled = false;
@@ -373,6 +403,7 @@
   }
 
   function renderReveal(p, hit, raw) {
+    ui.play.classList.add('showing-reveal');
     let head;
     if (hit) {
       const T = TIERS[hit.tier];
@@ -468,7 +499,9 @@
   }
 
   function goHome() {
-    if (run) { run.cancelled = true; clearInterval(run.timer); }
+    if (run) { run.cancelled = true; run.cancelStart(); clearInterval(run.timer); }
+    ui.play.classList.remove('entering', 'showing-reveal');
+    [$('#btnDaily'), $('#btnPractice')].forEach(b => b.removeAttribute('aria-busy'));
     run = null;
     Scene.home();
     hudOdo.set(0);
@@ -490,7 +523,12 @@
     $('#dlgSettings').showModal();
   });
   $('#optSound').addEventListener('change', e => { settings.sound = e.target.checked; applySettings(); });
-  $('#optMotion').addEventListener('change', e => { settings.reducedMotion = e.target.checked; applySettings(); });
+  $('#optMotion').addEventListener('change', e => {
+    motionPreferenceOverride = true;
+    settings.reducedMotion = e.target.checked;
+    store.set('motionOverride', settings.reducedMotion);
+    applySettings();
+  });
   $('#btnLeave').addEventListener('click', () => $('#dlgLeave').showModal());
   $('#dlgLeave').addEventListener('close', () => { if ($('#dlgLeave').returnValue === 'leave') goHome(); });
   $('#btnShare').addEventListener('click', async () => {
@@ -529,6 +567,14 @@
     Scene.setReducedMotion(settings.reducedMotion);
     document.documentElement.classList.toggle('rm', settings.reducedMotion);
     store.set('settings', settings);
+  }
+
+  if (motionQuery?.addEventListener) {
+    motionQuery.addEventListener('change', e => {
+      if (motionPreferenceOverride) return;
+      settings.reducedMotion = e.matches;
+      applySettings();
+    });
   }
 
   // ---------- boot ----------

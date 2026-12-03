@@ -141,6 +141,9 @@ const Scene = (() => {
     return { x: a.x + (b.x - a.x) * u + TW / 2, y: a.y + (b.y - a.y) * u, dir };
   }
   function homeX() { return xl - 10; }
+  function idleOffset() {
+    return !rm && !anim && !(intro && intro.phase === 1) ? Math.round(Math.sin(t * 2.2)) : 0;
+  }
   function playerPos() {
     if (mode === 'home') return { x: homeX(), y: 0, dir: 1 };
     if (intro && intro.phase < 2) {
@@ -150,14 +153,18 @@ const Scene = (() => {
     return posAt(pd);
   }
   function flamePos(p) {
-    return { x: facing > 0 ? Math.round(p.x) + 3 : Math.round(p.x) - 4, y: Math.round(p.y) - 10 };
+    return {
+      x: facing > 0 ? Math.round(p.x) + 3 : Math.round(p.x) - 4,
+      y: Math.round(p.y) - 10 + idleOffset(),
+    };
   }
 
   // ---------- sizing ----------
   function resize() {
     const r = cv.parentElement.getBoundingClientRect();
     if (!r.width || !r.height) return;
-    scale = Math.max(2, Math.ceil(r.width / 180));
+    const worldWidth = mode === 'home' && r.width >= 768 ? r.width * 0.62 : r.width;
+    scale = Math.max(2, Math.ceil(worldWidth / 180));
     W = Math.ceil(r.width / scale);
     H = Math.ceil(r.height / scale);
     cv.width = W; cv.height = H;
@@ -239,19 +246,19 @@ const Scene = (() => {
       intro.t += dt;
       if (intro.phase === 0) {
         gateTarget = 1;
-        if (intro.t > 0.75) { intro.phase = 1; intro.t = 0; }
+        if (intro.t > 0.65) { intro.phase = 1; intro.t = 0; }
       } else if (intro.phase === 1) {
         const step = Math.floor(intro.t * 8);
         if (step !== intro.step) { intro.step = step; walkFrame ^= 1; intro.onStep && intro.onStep(); }
         if (intro.t >= intro.walk) { intro.phase = 2; intro.t = 0; pd = 0; }
-      } else if (intro.t > 0.35) {
+      } else if (intro.t > 0.25) {
         gateTarget = 0;
         const done = intro.resolve; intro = null; done();
       }
     }
     gateOpen += (gateTarget - gateOpen) * Math.min(1, dt * 3.2);
 
-    if (anim) {
+    if (anim && !anim.settling) {
       anim.t += dt;
       const k = Math.min(1, anim.t / anim.dur);
       const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
@@ -263,7 +270,7 @@ const Scene = (() => {
         if (!rm && Math.random() < 0.3) { const p = posAt(pd); puff(p.x, p.y); }
       }
       anim.onProgress && anim.onProgress(pd);
-      if (k >= 1) { pd = anim.d1; const done = anim.resolve; anim = null; done(); }
+      if (k >= 1) { pd = anim.d1; anim.settling = true; }
     }
 
     const p = playerPos();
@@ -272,7 +279,13 @@ const Scene = (() => {
     let target = mode === 'home' ? -Math.round(H * 0.68) : Math.round(p.y - H * 0.46);
     const maxCam = floorY() + 30 - H;
     if (target > maxCam) target = maxCam;
-    camY += (target - camY) * (rm ? 1 : 1 - Math.exp(-dt * 5));
+    camY += (target - camY) * (1 - Math.exp(-dt * (rm ? 8 : 5)));
+    if (anim && anim.settling && Math.abs(target - camY) < 0.5) {
+      camY = target;
+      const done = anim.resolve;
+      anim = null;
+      done();
+    }
 
     if (shake > 0 && !rm) {
       shake = Math.max(0, shake - dt * 2.2);
@@ -348,11 +361,14 @@ const Scene = (() => {
     rect(0, 0, W, yEnd, '#1c1934');
     rect(0, -46 - cY, W, 22, '#211d3b');
     rect(0, -24 - cY, W, 24, '#28234a');
+    const farDrift = Math.round(Math.sin(t * 0.12) * 1);
+    const nearDrift = Math.round(Math.sin(t * 0.2) * 2);
     for (let x = 0; x < W; x++) {
-      const wx = x - cX;
-      const h1 = Math.round(16 + 6 * Math.sin(wx * 0.055 + 1) + 3 * Math.sin(wx * 0.17));
+      const farX = x - cX + farDrift;
+      const nearX = x - cX + nearDrift;
+      const h1 = Math.round(16 + 6 * Math.sin(farX * 0.055 + 1) + 3 * Math.sin(farX * 0.17));
       rect(x, -h1 - cY, 1, h1, '#211b35');
-      const h2 = Math.round(8 + 3 * Math.sin(wx * 0.09 + 4) + 2 * Math.sin(wx * 0.23));
+      const h2 = Math.round(8 + 3 * Math.sin(nearX * 0.09 + 4) + 2 * Math.sin(nearX * 0.23));
       rect(x, -h2 - cY, 1, h2, '#191427');
     }
   }
@@ -650,7 +666,7 @@ const Scene = (() => {
   function drawPlayer(p, cY, cX) {
     const img = facing > 0 ? (walkFrame ? SPR.pB : SPR.pA) : (walkFrame ? SPR.pBf : SPR.pAf);
     const moving = anim || (intro && intro.phase === 1);
-    const bob = moving && walkFrame ? -1 : 0;
+    const bob = moving && walkFrame ? -1 : idleOffset();
     ctx.drawImage(img, Math.round(p.x) - 4 + cX, Math.round(p.y) - 12 - cY + bob);
   }
 
@@ -709,7 +725,12 @@ const Scene = (() => {
         if (hash(i, 3) > 0.9 && tw > 0.65) { rect(x - 1, sy, 1, 1, '#8a86b0'); rect(x + 1, sy, 1, 1, '#8a86b0'); rect(x, sy - 1, 1, 1, '#8a86b0'); rect(x, sy + 1, 1, 1, '#8a86b0'); }
       }
       const mx = right - 16 + cX, my = -78 - cY;
-      if (my > -10) { ellipse(mx, my, 6, 6, '#f2ecd2'); rect(mx - 2, my - 2, 2, 2, '#d8cfb0'); rect(mx + 2, my + 1, 2, 1, '#d8cfb0'); rect(mx - 1, my + 3, 1, 1, '#d8cfb0'); }
+      if (my > -10) {
+        const glow = 0.035 + (Math.sin(t * 0.7) + 1) * 0.015;
+        ellipse(mx, my, 9, 9, `rgba(185,178,225,${glow})`);
+        ellipse(mx, my, 6, 6, '#f2ecd2');
+        rect(mx - 2, my - 2, 2, 2, '#d8cfb0'); rect(mx + 2, my + 1, 2, 1, '#d8cfb0'); rect(mx - 1, my + 3, 1, 1, '#d8cfb0');
+      }
     }
     for (const e of em) {
       if (e.type === 'flame') flame(e.x, e.y, e.big, e.green);
@@ -840,12 +861,21 @@ const Scene = (() => {
     drawCoins();
   }
 
+  function clearMotion() {
+    const pending = [intro, anim];
+    intro = anim = null;
+    pending.forEach(motion => motion?.resolve());
+  }
+
+  let raf = 0;
   function loop(now) {
+    raf = 0;
+    if (document.hidden) return;
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     update(dt);
     render();
-    requestAnimationFrame(loop);
+    raf = requestAnimationFrame(loop);
   }
 
   // ---------- public ----------
@@ -857,31 +887,41 @@ const Scene = (() => {
     new ResizeObserver(resize).observe(cv.parentElement);
     camY = -Math.round(H * 0.68);
     last = performance.now();
-    requestAnimationFrame(loop);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && !raf) {
+        last = performance.now();
+        raf = requestAnimationFrame(loop);
+      }
+    });
+    raf = requestAnimationFrame(loop);
   }
 
   function home() {
-    mode = 'home'; anim = null; intro = null; pd = 0; facing = 1; gateTarget = 0;
+    clearMotion();
+    mode = 'home'; pd = 0; facing = 1; gateTarget = 0;
   }
 
   function enter(onStep) {
     return new Promise(resolve => {
+      clearMotion();
       mode = 'play'; pd = 0; facing = 1;
       if (rm) { gateOpen = 0; resolve(); return; }
-      intro = { phase: 0, t: 0, walk: 0.9, step: -1, onStep, resolve };
+      intro = { phase: 0, t: 0, walk: 0.72, step: -1, onStep, resolve };
     });
   }
 
   function descend(d0, d1, opts = {}) {
     return new Promise(resolve => {
+      clearMotion();
       mode = 'play';
       const dur = rm ? 0.25 : Math.max(0.8, Math.min(2.8, 0.6 + (d1 - d0) * 0.016));
-      anim = { d0, d1, t: 0, dur, onStep: opts.onStep, onProgress: opts.onProgress, resolve };
+      anim = { d0, d1, t: 0, dur, onStep: opts.onStep, onProgress: opts.onProgress, resolve, settling: false };
     });
   }
 
   function showDepth(d, list) {
-    mode = 'play'; anim = null; intro = null; pd = d;
+    clearMotion();
+    mode = 'play'; pd = d;
     markers = (list || []).slice();
   }
 
