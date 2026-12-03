@@ -59,8 +59,10 @@ export async function raidConfig(q) {
   };
 }
 
+// Postgres returns uuids in lower case, so ids are compared in lower case too.
 function checkPlayer(playerId) {
   if (!UUID.test(String(playerId || ''))) throw new RaidError('invalid_player', 'A valid player id is required');
+  return String(playerId).toLowerCase();
 }
 
 function cleanName(name) {
@@ -99,32 +101,51 @@ async function activePlayers(tx, roomId) {
 
 // ---------------------------------------------------------------- rooms
 
-// Closes lobbies nobody started and Raids that stopped moving, which also frees their codes.
+// Closes lobbies none of their players has checked in on for lobby_minutes, and Raids that
+// stopped moving for idle_minutes, which also frees their codes. Rooms someone is busy with
+// right now are skipped and looked at next time.
 export async function expireRooms(db) {
   const cfg = await raidConfig(db);
   const { rows } = await db.query(
-    `update raid_rooms set status = 'abandoned', finished_at = now(), version = version + 1, updated_at = now()
-      where (status = 'lobby' and updated_at < now() - make_interval(mins => $1))
-         or (status = 'playing' and updated_at < now() - make_interval(mins => $2))
-      returning id`, [cfg.lobby_minutes, cfg.idle_minutes]);
+    `with stale as (
+       select r.id from raid_rooms r
+        where (r.status = 'lobby' and r.updated_at < now() - make_interval(mins => $1)
+               and not exists (select 1 from raid_participants p where p.room_id = r.id and p.left_at is null
+                                  and p.last_seen_at >= now() - make_interval(mins => $1)))
+           or (r.status = 'playing' and r.updated_at < now() - make_interval(mins => $2))
+        order by r.id for update skip locked)
+     update raid_rooms r set status = 'abandoned', finished_at = now(), version = version + 1, updated_at = now()
+       from stale where r.id = stale.id returning r.id`, [cfg.lobby_minutes, cfg.idle_minutes]);
   return rows.length;
 }
 
-// A player is in one Raid at a time: joining or creating one leaves any other.
-async function leaveOthers(tx, playerId, keepRoomId) {
+// The other open rooms a player is in (normally none, at most one).
+async function otherRooms(tx, playerId, keepRoomId) {
   const { rows } = await tx.query(
     `select p.room_id from raid_participants p join raid_rooms r on r.id = p.room_id
       where p.player_id = $1 and p.left_at is null and r.status in ('lobby', 'playing') and p.room_id is distinct from $2`,
     [playerId, keepRoomId]);
-  for (const r of rows) await leaveTx(tx, r.room_id, playerId);
+  return rows.map(r => r.room_id);
 }
 
-export async function createRoom(db, { hostId, displayName, hero }) {
-  checkPlayer(hostId);
+// Locks rooms in one fixed order (by id), so two players swapping rooms at the same moment
+// wait for each other instead of deadlocking.
+async function lockRooms(tx, ids) {
+  if (ids.length) await tx.query('select id from raid_rooms where id = any($1::uuid[]) order by id for update', [`{${ids.join(',')}}`]);
+}
+
+// A player is in one Raid at a time: joining or creating one leaves any other.
+async function leaveOthers(tx, playerId, keepRoomId) {
+  for (const id of await otherRooms(tx, playerId, keepRoomId)) await leaveTx(tx, id, playerId);
+}
+
+export async function createRoom(db, { hostId: rawHostId, displayName, hero }) {
+  const hostId = checkPlayer(rawHostId);
   const name = cleanName(displayName);
   const h = cleanHero(hero);
   await expireRooms(db);
   return db.transaction(async tx => {
+    await lockRooms(tx, await otherRooms(tx, hostId, null));
     await leaveOthers(tx, hostId, null);
     for (let attempt = 0; attempt < 20; attempt++) {
       const code = randomCode();
@@ -140,15 +161,18 @@ export async function createRoom(db, { hostId, displayName, hero }) {
   });
 }
 
-export async function joinRoom(db, { code, playerId, displayName, hero }) {
-  checkPlayer(playerId);
+export async function joinRoom(db, { code, playerId: rawPlayerId, displayName, hero }) {
+  const playerId = checkPlayer(rawPlayerId);
   const c = cleanCode(code);
   const name = cleanName(displayName);
   const h = cleanHero(hero);
   return db.transaction(async tx => {
-    // The room row is locked, so two players can't both take the last place.
-    const { rows: [room] } = await tx.query(
-      `select * from raid_rooms where code = $1 and status in ('lobby', 'playing') for update`, [c]);
+    const { rows: [found] } = await tx.query(`select id from raid_rooms where code = $1 and status in ('lobby', 'playing')`, [c]);
+    if (!found) throw new RaidError('room_not_found', 'No open Raid has that code');
+    // This room and any the player is leaving are locked together, in id order. Holding this
+    // room's lock also means two players can't both take the last place.
+    await lockRooms(tx, [found.id, ...await otherRooms(tx, playerId, found.id)]);
+    const { rows: [room] } = await tx.query(`select * from raid_rooms where id = $1 and status in ('lobby', 'playing')`, [found.id]);
     if (!room) throw new RaidError('room_not_found', 'No open Raid has that code');
     const cfg = await raidConfig(tx);
     const { rows: [me] } = await tx.query('select * from raid_participants where room_id = $1 and player_id = $2', [room.id, playerId]);
@@ -201,14 +225,14 @@ async function leaveTx(tx, roomId, playerId) {
 }
 
 export async function leaveRoom(db, { roomId, playerId }) {
-  checkPlayer(playerId);
-  return db.transaction(tx => leaveTx(tx, roomId, playerId));
+  const player = checkPlayer(playerId);
+  return db.transaction(tx => leaveTx(tx, roomId, player));
 }
 
 // ---------------------------------------------------------------- questions
 
-// Questions for a Raid: approved ones with answers, never today's daily prompts (a Raid mustn't
-// spoil the daily challenge), no two that are duplicates, variants or overlapping answer sets,
+// Questions for a Raid: approved ones with answers, never a prompt of today's or any upcoming
+// daily challenge already scheduled (the reveal shows answers, which would spoil it), no two that are duplicates, variants or overlapping answer sets,
 // at most two per category if the bank allows, and those the room's players have seen least
 // come first. Played easiest first, so the Raid gets harder as it goes deeper.
 export async function pickRaidQuestions(q, { count, playerIds }) {
@@ -219,7 +243,7 @@ export async function pickRaidQuestions(q, { count, playerIds }) {
               where s.question_id = q.id and s.player_id = any($2::uuid[]) and s.submitted_at > now() - interval '30 days')::int as seen
        from questions q join categories c on c.id = q.category_id
       where q.status = any($1::question_status[]) and q.answer_diversity > 0
-        and q.id not in (select dq.question_id from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id where d.day = $3::date)`,
+        and q.id not in (select dq.question_id from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id where d.day >= $3::date)`,
     [`{${PLAYABLE.join(',')}}`, `{${playerIds.join(',')}}`, today]);
   const { rows: rel } = await q.query('select question_id, related_id from question_relations');
   const related = new Map();
@@ -244,8 +268,8 @@ export async function pickRaidQuestions(q, { count, playerIds }) {
 
 // ---------------------------------------------------------------- play
 
-export async function startRaid(db, { roomId, playerId }) {
-  checkPlayer(playerId);
+export async function startRaid(db, { roomId, playerId: rawPlayerId }) {
+  const playerId = checkPlayer(rawPlayerId);
   return db.transaction(async tx => {
     const { rows: [room] } = await tx.query('select * from raid_rooms where id = $1 for update', [roomId]);
     if (!room) throw new RaidError('room_not_found', 'That Raid does not exist');
@@ -261,9 +285,10 @@ export async function startRaid(db, { roomId, playerId }) {
       countdown_seconds: cfg.countdown_seconds, reveal_seconds: cfg.reveal_seconds,
     };
     await tx.query(
-      `update raid_rooms set status = 'playing', started_at = now(), question_ids = $2::uuid[], settings = settings || $3::jsonb where id = $1`,
-      [roomId, `{${ids.join(',')}}`, JSON.stringify(rules)]);
-    for (const id of ids) {
+      `update raid_rooms set status = 'playing', started_at = now(), settings = settings || $2::jsonb where id = $1`,
+      [roomId, JSON.stringify(rules)]);
+    for (const [i, id] of ids.entries()) {
+      await tx.query('insert into raid_room_questions (room_id, position, question_id) values ($1, $2, $3)', [roomId, i + 1, id]);
       await tx.query(`insert into question_usage (question_id, used_on, context) values ($1, (now() at time zone 'utc')::date, 'raid')`, [id]);
     }
     await openRound(tx, roomId, 1, ids[0], rules);
@@ -275,11 +300,16 @@ export async function startRaid(db, { roomId, playerId }) {
 async function openRound(tx, roomId, position, questionId, rules) {
   const { rows: [r] } = await tx.query(
     `insert into raid_rounds (room_id, position, question_id, scoring, started_at, ends_at)
-     values ($1, $2, $3, '{}', now() + make_interval(secs => $4), now() + make_interval(secs => $4 + $5))
-     on conflict (room_id, position) do nothing returning id`,
-    [roomId, position, questionId, rules.countdown_seconds, rules.seconds]);
-  if (r) await lockRaidRoundScoringTx(tx, r.id);
-  return r ? Number(r.id) : null;
+     values ($1, $2, $3, '{}', now(), now()) on conflict (room_id, position) do nothing returning id`,
+    [roomId, position, questionId]);
+  if (!r) return null;
+  await lockRaidRoundScoringTx(tx, r.id);
+  // The clock starts once the scoring is ready (the real time, not the transaction's start), so
+  // a slow scoring lock can't eat into the countdown or the answer time.
+  await tx.query(
+    `update raid_rounds set started_at = c.t + make_interval(secs => $2), ends_at = c.t + make_interval(secs => $2 + $3)
+       from (select clock_timestamp() as t) c where id = $1`, [r.id, rules.countdown_seconds, rules.seconds]);
+  return Number(r.id);
 }
 
 // Closes a round: timeouts for players in the room who didn't answer, Lone Find bonuses, and the
@@ -311,8 +341,8 @@ async function revealTx(tx, room, round) {
 
 // Moves the Raid on if it is due, records that this player is still here, and returns what they
 // should see. Every player's game calls it every second or two; it is safe to call at any time.
-export async function advance(db, { roomId, playerId }) {
-  checkPlayer(playerId);
+export async function advance(db, { roomId, playerId: rawPlayerId }) {
+  const playerId = checkPlayer(rawPlayerId);
   return db.transaction(async tx => {
     const { rows: [room] } = await tx.query('select * from raid_rooms where id = $1 for update', [roomId]);
     if (!room) throw new RaidError('room_not_found', 'That Raid does not exist');
@@ -346,9 +376,10 @@ export async function advance(db, { roomId, playerId }) {
         }
         if (due) { await revealTx(tx, room, round); changed = true; }
       } else if (round && round.reveal_done) {
-        const ids = room.question_ids || [];
-        if (round.position < ids.length) {
-          await openRound(tx, roomId, round.position + 1, ids[round.position], rules);
+        const { rows: [next] } = await tx.query(
+          'select question_id from raid_room_questions where room_id = $1 and position = $2', [roomId, round.position + 1]);
+        if (next) {
+          await openRound(tx, roomId, round.position + 1, next.question_id, rules);
         } else {
           await tx.query(`update raid_rooms set status = 'finished', finished_at = now() where id = $1`, [roomId]);
         }
@@ -362,9 +393,12 @@ export async function advance(db, { roomId, playerId }) {
 
 // What one player sees. Prompts only, never answers; other players' answers only once the round
 // is revealed, and their wrong answers never (they could be anything).
-export async function raidState(q, { roomId, playerId }) {
+export async function raidState(q, { roomId, playerId: rawPlayerId }) {
+  const playerId = checkPlayer(rawPlayerId);
   const { rows: [room] } = await q.query(
-    `select r.*, to_json(now()) as server_now from raid_rooms r where r.id = $1`, [roomId]);
+    `select r.*, to_json(now()) as server_now,
+            (select count(*)::int from raid_room_questions x where x.room_id = r.id) as question_count
+       from raid_rooms r where r.id = $1`, [roomId]);
   if (!room) throw new RaidError('room_not_found', 'That Raid does not exist');
   const { rows: people } = await q.query(
     `select player_id, display_name, hero, connected, left_at, total_points, bonus_points
@@ -403,7 +437,7 @@ export async function raidState(q, { roomId, playerId }) {
         where s.raid_round_id = $1 and s.context = 'raid'`, [round.id]);
     const mine = subs.find(s => s.player_id === playerId);
     state.round = {
-      roundId: Number(round.id), position: round.position, of: (room.question_ids || []).length,
+      roundId: Number(round.id), position: round.position, of: room.question_count,
       questionId: round.question_id, text: round.text,
       startsAt: round.starts_at, endsAt: round.ends_at, revealedAt: round.revealed_at, phase: round.phase,
       answered: subs.filter(s => s.outcome !== 'timeout').map(s => s.player_id),

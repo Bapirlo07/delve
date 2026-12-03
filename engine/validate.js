@@ -129,13 +129,14 @@ async function checkPrompt(q, { questionId, playerId, context, challengeId, raid
     if (!c.is_today || c.status === 'closed') throw new ValidationError('challenge_closed', 'That daily challenge is not open');
   }
   if (context === 'raid') {
+    // The grace fixed when the Raid started; the current config only for rooms without one.
     const grace = Number((await config(q, 'raid')).grace_seconds ?? 2);
     // The round row is share-locked until this answer is stored, so closing the round (which
     // takes an update lock) waits for answers already being checked, and none can land after it.
     const { rows: [r] } = await q.query(
       `select r.question_id, rm.status as room_status,
               now() >= r.started_at as started,
-              now() <= r.ends_at + make_interval(secs => $3) and r.revealed_at is null as open,
+              now() <= r.ends_at + make_interval(secs => coalesce((rm.settings->>'grace_seconds')::numeric, $3)) and r.revealed_at is null as open,
               exists (select 1 from raid_participants p where p.room_id = r.room_id and p.player_id = $2 and p.left_at is null) as is_member
          from raid_rounds r join raid_rooms rm on rm.id = r.room_id where r.id = $1
           for share of r`, [raidRoundId, playerId, grace]);
