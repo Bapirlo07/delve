@@ -336,3 +336,17 @@ Deno.test('a bad request that is not about the schema is reported as it is', asy
   assertEquals([e.code, calls], ['bad_request', 1]);
   assert(!logs.join().includes('schema output refused'));
 });
+
+Deno.test('a removed model (404) falls back to the next one, but a pinned one does not', async () => {
+  const tried = [];
+  const g = createGemini({ apiKey: 'k', sleep: async () => {}, fetch: async url => {
+    if (url.includes('/models?')) return json(MODELS);
+    tried.push(url.match(/models\/([^:]+):/)[1]);
+    return url.includes('gemini-3.5-flash') ? json({ error: { status: 'NOT_FOUND', message: 'models/gemini-3.5-flash is not found' } }, 404) : reply({ ok: 1 });
+  } });
+  const r = await g.generateJson('x', {});
+  assertEquals([r.model, tried], ['gemini-2.5-flash', ['gemini-3.5-flash', 'gemini-2.5-flash']]);
+  const pinned = createGemini({ apiKey: 'k', model: 'gemini-3.5-flash', fetch: async () => json({ error: { status: 'NOT_FOUND' } }, 404) });
+  const e = await assertRejects(() => pinned.generateJson('x', {}), GeminiError);
+  assertEquals(e.code, 'not_found');
+});
