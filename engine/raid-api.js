@@ -58,7 +58,7 @@ export async function handleRaid(db, playerId, body) {
       case 'submit': {
         const roomId = roomIdOf(body);
         const roundId = Number(body.roundId);
-        if (!Number.isInteger(roundId) || roundId < 1) throw new RaidError('invalid_round', 'A valid round id is required');
+        if (!Number.isSafeInteger(roundId) || roundId < 1) throw new RaidError('invalid_round', 'A valid round id is required');
         // The question comes from the round, never from the request.
         const { rows: [round] } = await db.query('select question_id from raid_rounds where id = $1 and room_id = $2', [roundId, roomId]);
         if (!round) throw new RaidError('unknown_round', 'That round is not part of this Raid');

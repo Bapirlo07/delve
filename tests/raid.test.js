@@ -3,7 +3,7 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { createTestDb } from './helpers/db.js';
 import { createQuestion, setStatus, approveQuestion } from '../engine/question-bank.js';
-import { scheduleDay, currentDay } from '../engine/scheduler.js';
+import { scheduleDay, currentDay, addDays } from '../engine/scheduler.js';
 import {
   createRoom, joinRoom, leaveRoom, startRaid, advance, raidState, expireRooms, pickRaidQuestions, RaidError,
 } from '../engine/raid.js';
@@ -11,7 +11,8 @@ import { handleRaid } from '../engine/raid-api.js';
 
 const CATS = ['geography', 'science', 'history', 'sport', 'entertainment', 'computing', 'nature', 'general-knowledge'];
 const WORDS = ['river', 'mountain', 'island', 'desert', 'planet', 'element', 'emperor', 'battle', 'stadium', 'trophy', 'film', 'album',
-  'language', 'browser', 'mammal', 'bird', 'fruit', 'gemstone', 'instrument', 'dance'];
+  'language', 'browser', 'mammal', 'bird', 'fruit', 'gemstone', 'instrument', 'dance', 'cheese', 'bridge', 'volcano', 'treaty',
+  'canyon', 'galaxy', 'dynasty', 'sculpture', 'opera', 'compiler', 'insect'];
 const player = () => crypto.randomUUID();
 
 // n approved, unrelated questions. Every answer has a second spelling ("alt ...").
@@ -237,20 +238,56 @@ Deno.test('the next round opens after the reveal, and the Raid finishes after th
   assert(total <= 700);
 });
 
-Deno.test('a Raid\'s questions: approved, not today\'s daily prompts, unrelated, easiest first', async () => {
-  const db = await setup(16);
+Deno.test('a Raid\'s questions: approved, not in today\'s or tomorrow\'s daily challenge, unrelated, easiest first', async () => {
+  const db = await setup(24);
   const today = await currentDay(db);
   const day = await scheduleDay(db, today);
+  const tomorrow = await scheduleDay(db, addDays(today, 1));
+  const later = await scheduleDay(db, addDays(today, 2));
   const pending = await createQuestion(db, { text: 'Name a pending thing', category: 'science', answers: [{ canonical: 'thing' }] });
   const players = [player(), player()];
   const ids = await pickRaidQuestions(db, { count: 7, playerIds: players });
   assertEquals(ids.length, 7);
   for (const id of ids) assert(!day.questions.includes(id), 'today\'s daily question used in a Raid');
+  for (const id of ids) assert(!tomorrow.questions.includes(id), 'tomorrow\'s daily question used in a Raid');
+  // 24 questions, 21 of them on the next three days: the 3 free ones first, then 4 from the day
+  // after tomorrow, which is far enough off to fall back on.
+  const free = (await db.query(`select id from questions where status in ('approved', 'published')`)).rows.map(r => r.id)
+    .filter(id => ![...day.questions, ...tomorrow.questions, ...later.questions].includes(id));
+  for (const id of free) assert(ids.includes(id), 'a question free of daily challenges was skipped');
+  assertEquals(ids.filter(id => later.questions.includes(id)).length, 4);
   assert(!ids.includes(pending.id), 'an unapproved question used in a Raid');
   const { rows } = await db.query(`select id, status, difficulty from questions where id = any($1::uuid[])`, [`{${ids.join(',')}}`]);
   for (const q of rows) assert(['approved', 'published'].includes(q.status));
   const diff = ids.map(id => rows.find(q => q.id === id).difficulty);
   assertEquals(diff, [...diff].sort());
+});
+
+Deno.test('when it must use questions of a scheduled daily challenge, a Raid takes the furthest day first', async () => {
+  const db = await setup(31);
+  const today = await currentDay(db);
+  const days = [];
+  for (let i = 0; i < 4; i++) days.push(await scheduleDay(db, addDays(today, i)));
+  assert(days.every(d => !d.relaxed.includes('cooldown')), 'the four days should not share questions');
+  const ids = await pickRaidQuestions(db, { count: 7, playerIds: [player()] });
+  assertEquals(ids.length, 7);
+  const on = d => ids.filter(id => days[d].questions.includes(id)).length;
+  assertEquals([on(0), on(1), on(2), on(3)], [0, 0, 0, 4]);
+});
+
+Deno.test('in the fallback, a third question from one category beats spoiling a nearer day', async () => {
+  const db = await setup(31);
+  const today = await currentDay(db);
+  const days = [];
+  for (let i = 0; i < 4; i++) days.push(await scheduleDay(db, addDays(today, i)));
+  // Make every spare question and every day +3 question science.
+  const { rows: [sci] } = await db.query(`select id from categories where slug = 'science'`);
+  const scheduled = days.flatMap(d => d.questions);
+  await db.query(`update questions set category_id = $1 where not (id = any($2::uuid[])) or id = any($3::uuid[])`,
+    [sci.id, `{${scheduled.join(',')}}`, `{${days[3].questions.join(',')}}`]);
+  const ids = await pickRaidQuestions(db, { count: 7, playerIds: [player()] });
+  const on = d => ids.filter(id => days[d].questions.includes(id)).length;
+  assertEquals([on(0), on(1), on(2), on(3)], [0, 0, 0, 4]);
 });
 
 Deno.test('related questions never share a Raid', async () => {
@@ -389,8 +426,12 @@ Deno.test('old lobbies and stalled Raids are closed, freeing their codes', async
   const lobby = await room(db, 1);
   const r = await started(db, 1);
   const fresh = await room(db, 1);
-  await db.query(`update raid_rooms set updated_at = now() - interval '2 hours' where id = any($1::uuid[])`, [`{${lobby.roomId},${r.roomId}}`]);
+  const busy = await room(db, 1);
+  await db.query(`update raid_rooms set updated_at = now() - interval '2 hours' where id = any($1::uuid[])`, [`{${lobby.roomId},${r.roomId},${busy.roomId}}`]);
+  await db.query(`update raid_participants set last_seen_at = now() - interval '2 hours' where room_id = $1`, [lobby.roomId]);
   assertEquals(await expireRooms(db), 2);
+  // A lobby whose players are still checking in stays open, however long they wait.
+  assertEquals((await raidState(db, { roomId: busy.roomId, playerId: busy.host })).status, 'lobby');
   assertEquals((await raidState(db, { roomId: lobby.roomId, playerId: lobby.host })).status, 'abandoned');
   assertEquals((await raidState(db, { roomId: r.roomId, playerId: r.host })).status, 'abandoned');
   assertEquals((await raidState(db, { roomId: fresh.roomId, playerId: fresh.host })).status, 'lobby');
@@ -408,4 +449,48 @@ Deno.test('players can read their own room and its players, and nothing else', a
   assertEquals(theirs.rows[0].n, 0);
   const rounds = await asRole(db, 'authenticated', b, () => db.query('select count(*)::int as n from raid_rounds'));
   assertEquals(rounds.rows[0].n, 0);
+  // Not even the questions picked for their own Raid, before their rounds open.
+  await startRaid(db, { roomId, playerId: a });
+  const picked = await asRole(db, 'authenticated', b, () => db.query('select count(*)::int as n from raid_room_questions'));
+  assertEquals(picked.rows[0].n, 0);
+  const { rows: [room] } = await asRole(db, 'authenticated', b, () => db.query('select * from raid_rooms where id = $1', [roomId]));
+  assert(!JSON.stringify(room).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g).some(id => id !== roomId && id !== a),
+    'the room row names a question');
+});
+
+Deno.test('a Raid keeps the grace it started with when the config changes', async () => {
+  const db = await setup();
+  const r = await started(db, 1);
+  const s = await tick(db, r, r.host);
+  await db.query(`update scoring_config set value = value || '{"grace_seconds": 0}' where key = 'raid'`);
+  await wait(db, r.roomId, 29); // 1 s after the end: inside the Raid's 2 s grace
+  const [first] = await answersOf(db, s.round.questionId);
+  const late = await submit(db, r, r.host, s.round.roundId, first);
+  assertEquals([late.status, late.body.result?.outcome], [200, 'correct']);
+});
+
+Deno.test('player ids in capitals are the same player', async () => {
+  const db = await setup();
+  const host = player();
+  const { roomId, code } = await createRoom(db, { hostId: host.toUpperCase(), displayName: 'Host' });
+  await joinRoom(db, { code, playerId: player().toUpperCase(), displayName: 'Two' });
+  await startRaid(db, { roomId, playerId: host.toUpperCase() });
+  const st = await advance(db, { roomId, playerId: host.toUpperCase() });
+  assertEquals([st.status, st.hostId], ['playing', host]);
+});
+
+Deno.test('a round id too big for the database is a bad request, not a server error', async () => {
+  const db = await setup();
+  const r = await started(db, 1);
+  const res = await submit(db, r, r.host, 1e300, 'x');
+  assertEquals([res.status, res.body.error.code], [400, 'invalid_round']);
+});
+
+Deno.test('a round\'s clock starts once its scoring is locked', async () => {
+  const db = await setup();
+  const r = await started(db, 1);
+  const { rows: [x] } = await db.query(
+    `select extract(epoch from r.started_at - clock_timestamp())::float as ahead from raid_rounds r
+      join raid_rooms rm on rm.id = r.room_id where rm.id = $1`, [r.roomId]);
+  assert(x.ahead > 1 && x.ahead <= 3, `the countdown should still be running (${x.ahead} s left)`);
 });

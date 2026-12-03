@@ -1,7 +1,8 @@
 // Raid server function (Supabase Edge Function). Checks the player's sign-in, then hands the
 // request to engine/raid-api.js. Players can sign in anonymously; they just need a user id.
 //
-// Deploy:  supabase functions deploy raid
+// Deploy:  npx supabase@latest functions deploy raid --use-api
+//          (--use-api bundles on Supabase's side, which includes ../../../engine; Docker bundling doesn't)
 // Supabase provides SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_DB_URL to every function.
 
 import postgres from 'npm:postgres@4.2.0';

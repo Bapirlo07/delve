@@ -67,10 +67,10 @@ The **Wikidata import** Action (`.github/workflows/wikidata-import.yml`) runs th
 Raid mode needs players to be signed in, but not to register. In **Authentication → Sign In / Providers**, turn on **Allow anonymous sign-ins**. Then deploy the Raid function:
 
 ```bash
-npx supabase functions deploy raid
+npx supabase@latest functions deploy raid --use-api
 ```
 
-Supabase gives the function its URL, keys and database connection itself. To accept requests only from the game, set `ALLOWED_ORIGINS` to its address (for example `https://<your-username>.github.io`). The game's Raid screens will call this function once they are connected to your project.
+`--use-api` has Supabase bundle the function itself, which lets it include the shared code in `engine/` from outside `supabase/functions`. (Bundling with Docker, the older default, can't.) Supabase gives the function its URL, keys and database connection itself. To accept requests only from the game, set `ALLOWED_ORIGINS` to its address (for example `https://<your-username>.github.io`). The game's Raid screens will call this function once they are connected to your project.
 
 ## 6. Make yourself an admin
 
