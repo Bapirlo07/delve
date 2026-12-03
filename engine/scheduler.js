@@ -12,7 +12,7 @@
 //     showed their answers
 //   - never-used and least recently used questions come first
 // If the bank can't satisfy that, rules are relaxed one at a time (difficulty mix, category limit,
-// variant cooldown, cooldown) and the day records which. Unapproved questions are never used: if
+// variant cooldown, cooldown, Raid cooldown) and the day records which. Unapproved questions are never used: if
 // even the most relaxed pass can't fill the day, nothing is created and an error explains why.
 //
 // Days are created ahead (scheduleAhead), kept exactly as created, and their scoring is locked
@@ -74,7 +74,12 @@ export function rng(seed) {
 // usage:      Map(questionId -> [days]) for every question (to check related questions' use)
 // yesterday:  category slugs used on the previous day
 // Returns { ids, relaxed: [rule...] } or throws SchedulerError('not_enough_questions').
-export const RELAXATIONS = ['difficulty_mix', 'category_limit', 'variant_cooldown', 'cooldown'];
+// The Raid cooldown goes last: repeating a daily question is better than one whose answers a
+// Raid has just shown.
+export const RELAXATIONS = ['difficulty_mix', 'category_limit', 'variant_cooldown', 'cooldown', 'raid_cooldown'];
+
+// Advisory lock held while choosing questions for a daily challenge or a Raid.
+export const QUESTION_PICK_LOCK = 7_271_001;
 
 export function selectQuestions({ day, candidates, usage, yesterday = [], cfg: rawCfg }) {
   const cfg = { ...DEFAULTS, ...rawCfg };
@@ -103,7 +108,7 @@ export function selectQuestions({ day, candidates, usage, yesterday = [], cfg: r
     const eligible = order.filter(c => {
       if (!relax('cooldown') && nearDay(c.uses, cfg.cooldown_days)) return false;
       // A Raid's reveal shows the answers, so a question played in one recently waits too.
-      if (!relax('cooldown') && nearDay(c.raidUses, cfg.raid_cooldown_days)) return false;
+      if (!relax('raid_cooldown') && nearDay(c.raidUses, cfg.raid_cooldown_days)) return false;
       for (const r of c.related || []) {
         const window = r.kind === 'variant' ? (relax('variant_cooldown') ? 0 : cfg.variant_cooldown_days) : (relax('cooldown') ? 0 : cfg.cooldown_days);
         if (window && nearDay(usage.get(r.id), window)) return false;
@@ -190,6 +195,7 @@ export async function scheduleDay(db, day) {
   return db.transaction(async tx => {
     const existing = await tx.query('select id from daily_challenges where day = $1', [day]);
     if (existing.rows.length) return { day, challengeId: Number(existing.rows[0].id), created: false };
+    await tx.query('select pg_advisory_xact_lock($1)', [QUESTION_PICK_LOCK]);
     const cfg = await dailyConfig(tx);
     const { candidates, usage } = await loadCandidates(tx, day, cfg);
     const { rows: prev } = await tx.query(

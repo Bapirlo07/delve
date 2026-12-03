@@ -58,7 +58,8 @@ create policy "members read their raid players" on raid_participants for select 
 -- Players' games watch their room row through Supabase Realtime and fetch the new state when its
 -- version changes. (Only on Supabase: local test databases have no such publication.)
 do $$ begin
-  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+  -- A publication covering every table already includes this one, and can't take a single table.
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime' and not puballtables) then
     alter publication supabase_realtime add table raid_rooms;
   end if;
 end $$;

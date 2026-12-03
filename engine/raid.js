@@ -18,7 +18,7 @@
 import { PLAYABLE } from './question-bank.js';
 import { lockRaidRoundScoringTx } from './rarity.js';
 import { raidRoundAnswers } from './validate.js';
-import { currentDay } from './scheduler.js';
+import { currentDay, QUESTION_PICK_LOCK } from './scheduler.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HERO = /^[a-z][a-z-]{0,19}$/;
@@ -231,8 +231,9 @@ export async function leaveRoom(db, { roomId, playerId }) {
 
 // ---------------------------------------------------------------- questions
 
-// Questions for a Raid: approved ones with answers, never a prompt of today's or any upcoming
-// daily challenge already scheduled (the reveal shows answers, which would spoil it), no two that are duplicates, variants or overlapping answer sets,
+// Questions for a Raid: approved ones with answers, never a prompt of today's or tomorrow's
+// daily challenge (the reveal shows answers, which would spoil it), and prompts of later days
+// already scheduled only if nothing else is left, no two that are duplicates, variants or overlapping answer sets,
 // at most two per category if the bank allows, and those the room's players have seen least
 // come first. Played easiest first, so the Raid gets harder as it goes deeper.
 export async function pickRaidQuestions(q, { count, playerIds }) {
@@ -240,10 +241,13 @@ export async function pickRaidQuestions(q, { count, playerIds }) {
   const { rows: candidates } = await q.query(
     `select q.id, c.slug as category, q.difficulty,
             (select count(distinct s.player_id) from player_submissions s
-              where s.question_id = q.id and s.player_id = any($2::uuid[]) and s.submitted_at > now() - interval '30 days')::int as seen
+              where s.question_id = q.id and s.player_id = any($2::uuid[]) and s.submitted_at > now() - interval '30 days')::int as seen,
+            exists (select 1 from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id
+                     where dq.question_id = q.id and d.day > $3::date + 1) as upcoming
        from questions q join categories c on c.id = q.category_id
       where q.status = any($1::question_status[]) and q.answer_diversity > 0
-        and q.id not in (select dq.question_id from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id where d.day >= $3::date)`,
+        and q.id not in (select dq.question_id from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id
+                          where d.day between $3::date and $3::date + 1)`,
     [`{${PLAYABLE.join(',')}}`, `{${playerIds.join(',')}}`, today]);
   const { rows: rel } = await q.query('select question_id, related_id from question_relations');
   const related = new Map();
@@ -255,9 +259,12 @@ export async function pickRaidQuestions(q, { count, playerIds }) {
   }
   const order = candidates.map(c => ({ ...c, r: Math.random() })).sort((a, b) => a.seen - b.seen || a.r - b.r);
   const chosen = [];
-  for (const perCategory of [2, Infinity]) {
+  // Rules give way in this order: the category limit, then the preference for questions not
+  // waiting in a later daily challenge.
+  for (const [allowUpcoming, perCategory] of [[false, 2], [false, Infinity], [true, 2], [true, Infinity]]) {
     for (const c of order) {
       if (chosen.length >= count) break;
+      if (c.upcoming && !allowUpcoming) continue;
       if (chosen.some(x => x.id === c.id || related.get(c.id)?.has(x.id))) continue;
       if (chosen.filter(x => x.category === c.category).length >= perCategory) continue;
       chosen.push(c);
@@ -278,6 +285,9 @@ export async function startRaid(db, { roomId, playerId: rawPlayerId }) {
     const cfg = await raidConfig(tx);
     const players = await activePlayers(tx, roomId);
     if (players.length < cfg.min_players) throw new RaidError('not_enough_players', `A Raid needs at least ${cfg.min_players} players`);
+    // Taken by the daily scheduler too, so a Raid and a new daily challenge never choose at the
+    // same moment without seeing each other's picks.
+    await tx.query('select pg_advisory_xact_lock($1)', [QUESTION_PICK_LOCK]);
     const ids = await pickRaidQuestions(tx, { count: cfg.rounds, playerIds: players.map(p => p.player_id) });
     if (ids.length < cfg.rounds) throw new RaidError('not_enough_questions', `Only ${ids.length} questions are available; a Raid needs ${cfg.rounds}`);
     const rules = {

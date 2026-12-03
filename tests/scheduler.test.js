@@ -249,9 +249,20 @@ Deno.test('selectQuestions: a recent Raid play blocks a question unless the cool
   const cfg = { ...CFG, raid_cooldown_days: 7, difficulty_mix: [0, 0, 0] };
   const { ids, relaxed } = selectQuestions({ day: '2027-03-10', candidates, usage: new Map(), cfg });
   assertEquals(ids.length, 7);
-  assert(relaxed.includes('cooldown'), 'only seven questions exist, so the cooldown had to relax');
+  assert(relaxed.includes('raid_cooldown'), 'only seven questions exist, so the Raid cooldown had to relax');
   const more = [...candidates, cand('q7', 'nature', 1)];
   const strict = selectQuestions({ day: '2027-03-10', candidates: more, usage: new Map(), cfg });
   assert(!strict.ids.includes('q0'));
   assert(!strict.relaxed.includes('cooldown'));
+});
+
+Deno.test('selectQuestions: the 30-day cooldown gives way before the Raid cooldown', () => {
+  const candidates = Array.from({ length: 8 }, (_, i) => cand(`q${i}`, CATS[i], (i % 3) + 1));
+  candidates[0].raidUses = ['2027-03-08'];
+  candidates[7].uses = ['2027-03-05'];
+  const cfg = { ...CFG, raid_cooldown_days: 7, difficulty_mix: [0, 0, 0] };
+  const { ids, relaxed } = selectQuestions({ day: '2027-03-10', candidates, usage: new Map(), cfg });
+  assertEquals(ids.length, 7);
+  assert(ids.includes('q7') && !ids.includes('q0'), 'the Raid question should be the one left out');
+  assertEquals(relaxed.at(-1), 'cooldown');
 });

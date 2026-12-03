@@ -237,17 +237,24 @@ Deno.test('the next round opens after the reveal, and the Raid finishes after th
   assert(total <= 700);
 });
 
-Deno.test('a Raid\'s questions: approved, not in today\'s or upcoming daily challenges, unrelated, easiest first', async () => {
+Deno.test('a Raid\'s questions: approved, not in today\'s or tomorrow\'s daily challenge, unrelated, easiest first', async () => {
   const db = await setup(24);
   const today = await currentDay(db);
   const day = await scheduleDay(db, today);
   const tomorrow = await scheduleDay(db, addDays(today, 1));
+  const later = await scheduleDay(db, addDays(today, 2));
   const pending = await createQuestion(db, { text: 'Name a pending thing', category: 'science', answers: [{ canonical: 'thing' }] });
   const players = [player(), player()];
   const ids = await pickRaidQuestions(db, { count: 7, playerIds: players });
   assertEquals(ids.length, 7);
   for (const id of ids) assert(!day.questions.includes(id), 'today\'s daily question used in a Raid');
   for (const id of ids) assert(!tomorrow.questions.includes(id), 'tomorrow\'s daily question used in a Raid');
+  // 24 questions, 21 of them on the next three days: the 3 free ones first, then 4 from the day
+  // after tomorrow, which is far enough off to fall back on.
+  const free = (await db.query(`select id from questions where status in ('approved', 'published')`)).rows.map(r => r.id)
+    .filter(id => ![...day.questions, ...tomorrow.questions, ...later.questions].includes(id));
+  for (const id of free) assert(ids.includes(id), 'a question free of daily challenges was skipped');
+  assertEquals(ids.filter(id => later.questions.includes(id)).length, 4);
   assert(!ids.includes(pending.id), 'an unapproved question used in a Raid');
   const { rows } = await db.query(`select id, status, difficulty from questions where id = any($1::uuid[])`, [`{${ids.join(',')}}`]);
   for (const q of rows) assert(['approved', 'published'].includes(q.status));
