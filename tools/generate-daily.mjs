@@ -16,6 +16,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { CATEGORIES } from '../engine/wikidata-categories.js';
 import { createClient, buildCategory, toTierStrings } from '../engine/wikidata.js';
+import { createGemini, redact } from '../engine/gemini.js';
 
 const args = process.argv.slice(2);
 const flag = n => args.includes(n);
@@ -39,25 +40,6 @@ const UA = `DelveQuestionBot/1.0 (${repoUrl})`;
 // ---------- helpers ----------
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const log = (...a) => console.log(...a);
-
-async function getJSON(url, init = {}, tries = 5) {
-  for (let i = 0; ; i++) {
-    let wait = 4000 * (i + 1);
-    try {
-      const res = await fetch(url, { ...init, headers: { 'User-Agent': UA, Accept: 'application/json', ...(init.headers || {}) } });
-      if (res.status === 429 || res.status >= 500) {
-        const ra = Number(res.headers.get('retry-after'));
-        if (ra > 0) wait = Math.min(120, ra) * 1000;
-        throw Object.assign(new Error(`HTTP ${res.status}`), { retry: true });
-      }
-      if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`), { status: res.status });
-      return await res.json();
-    } catch (e) {
-      if (i >= tries - 1 || (e.status && !e.retry)) throw e;
-      await sleep(wait);
-    }
-  }
-}
 
 function utcDay(offset = 0) {
   const d = new Date(Date.now() + offset * 864e5);
@@ -93,19 +75,37 @@ async function buildWikidataPrompt(cat) {
 }
 
 // ---------- Gemini ----------
-const GEMINI = 'https://generativelanguage.googleapis.com/v1beta';
+// The shared client (engine/gemini.js): picks the newest stable Flash model, falls back to the
+// next ones when it is overloaded, honours rate-limit delays, and strips project identifiers
+// from error text before anything reaches the public Action log.
+// The AI prompts are optional and the Action has a 20-minute limit, so the client here is kept
+// short (one retry, a minute per call) and the whole AI step has a deadline per day. Once
+// Gemini misses it or stays unavailable, later days in this run skip AI and use Wikidata only.
+const AI_DEADLINE_MS = 4 * 60_000;
+let geminiClient = null;
+let aiDown = false;
+function gemini() {
+  if (!geminiClient) {
+    geminiClient = createGemini({
+      apiKey: process.env.GEMINI_API_KEY,
+      model: process.env.GEMINI_MODEL || null,
+      timeoutMs: 60_000,
+      maxRetries: 1,
+      log: m => log(`  ${m}`),
+    });
+  }
+  return geminiClient;
+}
 
-async function pickModel() {
-  if (process.env.GEMINI_MODEL) return process.env.GEMINI_MODEL.replace(/^models\//, '');
-  const data = await getJSON(`${GEMINI}/models?pageSize=200`, { headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY } });
-  const ok = (data.models || []).filter(m =>
-    (m.supportedGenerationMethods || []).includes('generateContent') &&
-    /gemini-[\d.]+-flash/.test(m.name) &&
-    !/(lite|image|tts|live|audio|embed|preview|exp|thinking)/.test(m.name));
-  const ver = m => Number((m.name.match(/gemini-([\d.]+)/) || [0, '0'])[1].split('.').slice(0, 2).join('.')) || 0;
-  ok.sort((a, b) => ver(b) - ver(a));
-  if (!ok.length) throw new Error('no suitable Gemini model found; set GEMINI_MODEL');
-  return ok[0].name.replace(/^models\//, '');
+// Settles with the task's result, or fails once `ms` has passed. A task that loses the race
+// keeps running in the background, so its later failure is caught here and ignored.
+function withDeadline(task, ms) {
+  task.catch(() => {});
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(`no answer within ${ms / 1000} s`), { code: 'deadline' })), ms);
+  });
+  return Promise.race([task, deadline]).finally(() => clearTimeout(timer));
 }
 
 const AI_SCHEMA = {
@@ -155,24 +155,7 @@ Return JSON only.`;
 }
 
 async function geminiPrompts(count, avoid, dateKey) {
-  const model = await pickModel();
-  log(`  Gemini model: ${model}`);
-  const body = {
-    contents: [{ role: 'user', parts: [{ text: aiInstructions(count + 1, avoid) }] }],
-    generationConfig: { responseMimeType: 'application/json', responseJsonSchema: AI_SCHEMA, temperature: 1 },
-  };
-  const url = `${GEMINI}/models/${model}:generateContent`;
-  const headers = { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY };
-  let data;
-  try {
-    data = await getJSON(url, { method: 'POST', headers, body: JSON.stringify(body) });
-  } catch (e) {
-    if (e.status !== 400) throw e;
-    delete body.generationConfig.responseJsonSchema;
-    data = await getJSON(url, { method: 'POST', headers, body: JSON.stringify(body) });
-  }
-  const text = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
-  const parsed = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+  const { json: parsed } = await gemini().generateJson(aiInstructions(count + 1, avoid), AI_SCHEMA, { temperature: 1 });
   const out = [];
   (parsed.prompts || []).forEach((p, i) => {
     const v = validateAI(p);
@@ -224,13 +207,16 @@ async function buildDay(dateKey, history, bank) {
 
   const prompts = [];
   let ai = [];
-  if (USE_AI) {
+  if (USE_AI && aiDown) {
+    log('  AI step skipped: Gemini was unavailable earlier in this run');
+  } else if (USE_AI) {
     try {
       const avoid = [...CATEGORIES.map(c => c.q), ...bank.map(b => b.q), ...history.ai.slice(-120).map(a => a.q)];
-      ai = await geminiPrompts(AI_PER_DAY, avoid, dateKey);
+      ai = await withDeadline(geminiPrompts(AI_PER_DAY, avoid, dateKey), AI_DEADLINE_MS);
       log(`  AI prompts: ${ai.length}`);
     } catch (e) {
-      log(`  AI step failed, continuing without it: ${e.message}`);
+      if (['deadline', 'unavailable', 'no_model'].includes(e.code)) aiDown = true;
+      log(`  AI step failed, continuing without it: ${redact(e.message)}`);
     }
   }
 
@@ -288,4 +274,5 @@ async function main() {
   log(`\nDone. ${wrote} file(s) written.`);
 }
 
-main().catch(e => { console.error(e); process.exit(1); });
+// Exit explicitly: an AI call that missed its deadline may still be waiting on the network.
+main().then(() => process.exit(0), e => { console.error(e); process.exit(1); });

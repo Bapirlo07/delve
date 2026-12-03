@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertRejects, assertStringIncludes } from '@std/assert';
 import { createTestDb } from './helpers/db.js';
 import { createQuestion, setStatus, approveQuestion, getQuestion } from '../engine/question-bank.js';
-import { createGemini, GeminiError } from '../engine/gemini.js';
+import { createGemini, GeminiError, redact } from '../engine/gemini.js';
 import { runBatch, processQueuedJobs, queueBatch, checkIdea, pickCategory, buildPrompt } from '../engine/ai-generation.js';
 
 const CATEGORIES = ['computing', 'entertainment', 'general-knowledge', 'geography', 'history', 'nature', 'science', 'sport'];
@@ -232,7 +232,7 @@ Deno.test('the client retries busy responses, drops the schema if refused, and r
   const g = createGemini({ apiKey: 'k', model: 'm', sleep: async () => {}, fetch: async (url, init) => {
     n++;
     if (n === 1) return json({}, 429);
-    if (n === 2) return json({ error: 'schema not supported' }, 400);
+    if (n === 2) return json({ error: { status: 'INVALID_ARGUMENT', message: 'Unknown name "responseJsonSchema" at generation_config' } }, 400);
     assertEquals(JSON.parse(init.body).generationConfig.responseJsonSchema, undefined);
     return reply({ ok: true });
   } });
@@ -259,4 +259,94 @@ Deno.test('rate limits wait as long as the API asks, or about a minute by defaul
   } });
   await g.generateJson('x', {});
   assertEquals(sleeps, [37000, 30000]);
+});
+
+const MODELS = { models: [
+  { name: 'models/gemini-3.5-flash', supportedGenerationMethods: ['generateContent'] },
+  { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+] };
+
+Deno.test("logs name the model and include Google's own error message", async () => {
+  const logs = [];
+  const g = createGemini({ apiKey: 'k', model: 'gemini-x', maxRetries: 1, sleep: async () => {}, log: m => logs.push(m), fetch: async () =>
+    json({ error: { code: 503, status: 'UNAVAILABLE', message: 'The model is overloaded. Please try again later.' } }, 503) });
+  const e = await assertRejects(() => g.generateJson('x', {}), GeminiError);
+  assertStringIncludes(e.message, 'UNAVAILABLE: The model is overloaded');
+  assertStringIncludes(logs.join('\n'), 'using model gemini-x (pinned)');
+  assertStringIncludes(logs.join('\n'), 'HTTP 503 (UNAVAILABLE: The model is overloaded');
+});
+
+Deno.test('an automatically chosen model that stays unavailable falls back to the next one', async () => {
+  const logs = [];
+  const tried = [];
+  const g = createGemini({ apiKey: 'k', maxRetries: 0, sleep: async () => {}, log: m => logs.push(m), fetch: async url => {
+    if (url.includes('/models?')) return json(MODELS);
+    tried.push(url.match(/models\/([^:]+):/)[1]);
+    return url.includes('gemini-3.5-flash') ? json({ error: { status: 'UNAVAILABLE', message: 'overloaded' } }, 503) : reply({ ok: 1 });
+  } });
+  const r = await g.generateJson('x', {});
+  assertEquals([r.model, tried], ['gemini-2.5-flash', ['gemini-3.5-flash', 'gemini-2.5-flash']]);
+  assertStringIncludes(logs.join('\n'), 'models available: gemini-3.5-flash, gemini-2.5-flash');
+  assertStringIncludes(logs.join('\n'), 'trying gemini-2.5-flash');
+});
+
+Deno.test('a pinned model is never swapped, and bad output does not trigger a swap', async () => {
+  const pinned = createGemini({ apiKey: 'k', model: 'gemini-3.5-flash', maxRetries: 0, sleep: async () => {}, fetch: async () => json({ error: { status: 'UNAVAILABLE' } }, 503) });
+  await assertRejects(() => pinned.generateJson('x', {}), GeminiError, 'unavailable');
+  const tried = [];
+  const auto = createGemini({ apiKey: 'k', sleep: async () => {}, fetch: async url => {
+    if (url.includes('/models?')) return json(MODELS);
+    tried.push(url);
+    return json({ candidates: [{ content: { parts: [{ text: 'not json' }] } }] });
+  } });
+  await assertRejects(() => auto.generateJson('x', {}), GeminiError, 'valid JSON');
+  assertEquals(tried.length, 1);
+});
+
+Deno.test('after a fallback, the working model is used first for later calls', async () => {
+  const tried = [];
+  const g = createGemini({ apiKey: 'k', maxRetries: 0, sleep: async () => {}, fetch: async url => {
+    if (url.includes('/models?')) return json(MODELS);
+    tried.push(url.match(/models\/([^:]+):/)[1]);
+    return url.includes('gemini-3.5-flash') ? json({ error: { status: 'UNAVAILABLE' } }, 503) : reply({ ok: 1 });
+  } });
+  await g.generateJson('x', {});
+  await g.generateJson('y', {});
+  assertEquals(tried, ['gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.5-flash']);
+});
+
+Deno.test('project identifiers and keys are stripped from logged error text', async () => {
+  assertEquals(redact("Quota exceeded for consumer 'projects/123456789' (project number 987654321)"), "Quota exceeded for consumer 'projects/…' (project number …)");
+  assertEquals(redact('bad key AIzaSyA1234567890abcdefXYZ'), 'bad key …');
+  const logs = [];
+  const g = createGemini({ apiKey: 'k', model: 'm', maxRetries: 1, sleep: async () => {}, log: m => logs.push(m), fetch: async () =>
+    json({ error: { status: 'RESOURCE_EXHAUSTED', message: "Quota exceeded for consumer 'projects/123456789'" } }, 429) });
+  await assertRejects(() => g.generateJson('x', {}), GeminiError);
+  assert(!logs.join('\n').includes('123456789'));
+});
+
+Deno.test('a bad request that is not about the schema is reported as it is', async () => {
+  let calls = 0;
+  const logs = [];
+  const g = createGemini({ apiKey: 'k', model: 'm', log: m => logs.push(m), fetch: async () => {
+    calls++;
+    return json({ error: { status: 'INVALID_ARGUMENT', message: 'Request payload size exceeds the limit' } }, 400);
+  } });
+  const e = await assertRejects(() => g.generateJson('x', {}), GeminiError, 'payload size exceeds');
+  assertEquals([e.code, calls], ['bad_request', 1]);
+  assert(!logs.join().includes('schema output refused'));
+});
+
+Deno.test('a removed model (404) falls back to the next one, but a pinned one does not', async () => {
+  const tried = [];
+  const g = createGemini({ apiKey: 'k', sleep: async () => {}, fetch: async url => {
+    if (url.includes('/models?')) return json(MODELS);
+    tried.push(url.match(/models\/([^:]+):/)[1]);
+    return url.includes('gemini-3.5-flash') ? json({ error: { status: 'NOT_FOUND', message: 'models/gemini-3.5-flash is not found' } }, 404) : reply({ ok: 1 });
+  } });
+  const r = await g.generateJson('x', {});
+  assertEquals([r.model, tried], ['gemini-2.5-flash', ['gemini-3.5-flash', 'gemini-2.5-flash']]);
+  const pinned = createGemini({ apiKey: 'k', model: 'gemini-3.5-flash', fetch: async () => json({ error: { status: 'NOT_FOUND' } }, 404) });
+  const e = await assertRejects(() => pinned.generateJson('x', {}), GeminiError);
+  assertEquals(e.code, 'not_found');
 });
