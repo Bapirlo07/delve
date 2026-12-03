@@ -130,12 +130,15 @@ async function checkPrompt(q, { questionId, playerId, context, challengeId, raid
   }
   if (context === 'raid') {
     const grace = Number((await config(q, 'raid')).grace_seconds ?? 2);
+    // The round row is share-locked until this answer is stored, so closing the round (which
+    // takes an update lock) waits for answers already being checked, and none can land after it.
     const { rows: [r] } = await q.query(
       `select r.question_id, rm.status as room_status,
               now() >= r.started_at as started,
-              now() <= r.ends_at + make_interval(secs => $3) as open,
+              now() <= r.ends_at + make_interval(secs => $3) and r.revealed_at is null as open,
               exists (select 1 from raid_participants p where p.room_id = r.room_id and p.player_id = $2 and p.left_at is null) as is_member
-         from raid_rounds r join raid_rooms rm on rm.id = r.room_id where r.id = $1`, [raidRoundId, playerId, grace]);
+         from raid_rounds r join raid_rooms rm on rm.id = r.room_id where r.id = $1
+          for share of r`, [raidRoundId, playerId, grace]);
     if (!r) throw new ValidationError('unknown_round', 'That raid round does not exist');
     if (r.question_id !== questionId) throw new ValidationError('wrong_question', 'That question is not this round\'s prompt');
     if (!r.is_member) throw new ValidationError('not_in_room', 'Only players in this raid can answer');

@@ -62,7 +62,17 @@ What an import does:
 
 The **Wikidata import** Action (`.github/workflows/wikidata-import.yml`) runs this every Monday and can be started by hand from the Actions tab. It does nothing until you add the `SUPABASE_DB_URL` secret.
 
-## 5. Make yourself an admin
+## 5. Turn on Raid mode
+
+Raid mode needs players to be signed in, but not to register. In **Authentication → Sign In / Providers**, turn on **Allow anonymous sign-ins**. Then deploy the Raid function:
+
+```bash
+npx supabase functions deploy raid
+```
+
+Supabase gives the function its URL, keys and database connection itself. To accept requests only from the game, set `ALLOWED_ORIGINS` to its address (for example `https://<your-username>.github.io`). The game's Raid screens will call this function once they are connected to your project.
+
+## 6. Make yourself an admin
 
 Sign in to the game once (or create a user in **Authentication → Users**). Then in the **SQL Editor**:
 
@@ -80,6 +90,7 @@ Only admins and editors can manage questions. Players can never change their own
 | `SUPABASE_ANON_KEY` | Game page | No (designed to be public) | Anonymous and signed-in players. Row-level security limits what it can read. |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase function secrets, GitHub Actions secrets | **Yes** | Server functions and background jobs. Bypasses row-level security, so it must never reach the browser. |
 | `SUPABASE_DB_URL` | GitHub Actions secrets, your shell | **Yes** | Direct database connection for the Wikidata import. Use the connection string from **Project Settings → Database** (session pooler). |
+| `ALLOWED_ORIGINS` | Supabase function secrets (optional) | No | Sites allowed to call the Raid function, comma-separated. Defaults to any. |
 | `GEMINI_API_KEY` | GitHub Actions secrets, Supabase function secrets | **Yes** | AI question batches |
 | `GEMINI_MODEL` | GitHub Actions variables (optional) | No | Pins a Gemini model. Without it, the newest stable Flash model is used. |
 

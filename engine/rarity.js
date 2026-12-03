@@ -192,14 +192,18 @@ export async function lockDailyScoring(db, challengeId) {
 
 // Freezes the scoring of a raid round from the whole player population, not the room's answers.
 export async function lockRaidRoundScoring(db, roundId) {
-  return db.transaction(async tx => {
-    const { rows: [r] } = await tx.query('select id, question_id, scoring from raid_rounds where id = $1 for update', [roundId]);
-    if (!r) throw new RarityError('not_found', `Raid round ${roundId} not found`);
-    if (r.scoring && r.scoring.tiers) return { locked: false, alreadyLocked: true };
-    const table = await scoringTable(tx, r.question_id);
-    await tx.query('update raid_rounds set scoring = $2 where id = $1', [roundId, JSON.stringify(table)]);
-    return { locked: true };
-  });
+  return db.transaction(tx => lockRaidRoundScoringTx(tx, roundId));
+}
+
+// The same, inside a transaction the caller already holds (the Raid engine opens a round and
+// locks its scoring in one step, so no answer can arrive before the table exists).
+export async function lockRaidRoundScoringTx(tx, roundId) {
+  const { rows: [r] } = await tx.query('select id, question_id, scoring from raid_rounds where id = $1 for update', [roundId]);
+  if (!r) throw new RarityError('not_found', `Raid round ${roundId} not found`);
+  if (r.scoring && r.scoring.tiers) return { locked: false, alreadyLocked: true };
+  const table = await scoringTable(tx, r.question_id);
+  await tx.query('update raid_rounds set scoring = $2 where id = $1', [roundId, JSON.stringify(table)]);
+  return { locked: true };
 }
 
 // Scoring for a submission: the locked table for daily prompts and raid rounds (required), and
