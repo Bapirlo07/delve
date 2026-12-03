@@ -11,7 +11,8 @@ import { handleRaid } from '../engine/raid-api.js';
 
 const CATS = ['geography', 'science', 'history', 'sport', 'entertainment', 'computing', 'nature', 'general-knowledge'];
 const WORDS = ['river', 'mountain', 'island', 'desert', 'planet', 'element', 'emperor', 'battle', 'stadium', 'trophy', 'film', 'album',
-  'language', 'browser', 'mammal', 'bird', 'fruit', 'gemstone', 'instrument', 'dance', 'cheese', 'bridge', 'volcano', 'treaty'];
+  'language', 'browser', 'mammal', 'bird', 'fruit', 'gemstone', 'instrument', 'dance', 'cheese', 'bridge', 'volcano', 'treaty',
+  'canyon', 'galaxy', 'dynasty', 'sculpture', 'opera', 'compiler', 'insect'];
 const player = () => crypto.randomUUID();
 
 // n approved, unrelated questions. Every answer has a second spelling ("alt ...").
@@ -260,6 +261,18 @@ Deno.test('a Raid\'s questions: approved, not in today\'s or tomorrow\'s daily c
   for (const q of rows) assert(['approved', 'published'].includes(q.status));
   const diff = ids.map(id => rows.find(q => q.id === id).difficulty);
   assertEquals(diff, [...diff].sort());
+});
+
+Deno.test('when it must use questions of a scheduled daily challenge, a Raid takes the furthest day first', async () => {
+  const db = await setup(31);
+  const today = await currentDay(db);
+  const days = [];
+  for (let i = 0; i < 4; i++) days.push(await scheduleDay(db, addDays(today, i)));
+  assert(days.every(d => !d.relaxed.includes('cooldown')), 'the four days should not share questions');
+  const ids = await pickRaidQuestions(db, { count: 7, playerIds: [player()] });
+  assertEquals(ids.length, 7);
+  const on = d => ids.filter(id => days[d].questions.includes(id)).length;
+  assertEquals([on(0), on(1), on(2), on(3)], [0, 0, 0, 4]);
 });
 
 Deno.test('related questions never share a Raid', async () => {

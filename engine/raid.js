@@ -242,8 +242,8 @@ export async function pickRaidQuestions(q, { count, playerIds }) {
     `select q.id, c.slug as category, q.difficulty,
             (select count(distinct s.player_id) from player_submissions s
               where s.question_id = q.id and s.player_id = any($2::uuid[]) and s.submitted_at > now() - interval '30 days')::int as seen,
-            exists (select 1 from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id
-                     where dq.question_id = q.id and d.day > $3::date + 1) as upcoming
+            (select to_char(min(d.day), 'YYYY-MM-DD') from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id
+              where dq.question_id = q.id and d.day > $3::date + 1) as upcoming
        from questions q join categories c on c.id = q.category_id
       where q.status = any($1::question_status[]) and q.answer_diversity > 0
         and q.id not in (select dq.question_id from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id
@@ -257,7 +257,10 @@ export async function pickRaidQuestions(q, { count, playerIds }) {
       related.get(a).add(b);
     }
   }
-  const order = candidates.map(c => ({ ...c, r: Math.random() })).sort((a, b) => a.seen - b.seen || a.r - b.r);
+  // Questions free of daily challenges first; among those already scheduled, the ones whose day
+  // is furthest off, so any challenge a Raid does spoil is as far away as possible.
+  const order = candidates.map(c => ({ ...c, r: Math.random() })).sort((a, b) =>
+    (b.upcoming || '9999').localeCompare(a.upcoming || '9999') || a.seen - b.seen || a.r - b.r);
   const chosen = [];
   // Rules give way in this order: the category limit, then the preference for questions not
   // waiting in a later daily challenge.
