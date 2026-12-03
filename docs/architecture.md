@@ -74,7 +74,7 @@ Row-level security is on for every table. Anonymous users can read categories an
 4. **Done.** Rarity: distinct-player counts, rolling window, Bayesian smoothing toward the provisional tier, minimum samples, snapshots.
 5. **Done.** Daily scheduler: 7 approved questions per UTC day, 30-day cooldown, category rotation, difficulty balance, answer-overlap checks, generated ahead and locked.
 6. **Done.** Gemini batches through a server function: JSON schema, validation, duplicate checks, review queue.
-7. Raid Mode: rooms, synchronised rounds, server timer, Lone Find bonus on canonical answers, reconnects.
+7. **Done.** Raid Mode: rooms, synchronised rounds, server timer, Lone Find bonus on canonical answers, reconnects. The game's Raid screens come once a Supabase project exists.
 8. Admin dashboard (`admin.html`): browse, edit, approve, review unrecognised answers, trigger jobs, import and export.
 9. Load tests, backups, rate limits and full documentation.
 
@@ -150,3 +150,18 @@ With the starting bank (28 approved questions, none marked hard), the difficulty
 5. **Review:** questions that pass are created as `pending`, with their source (`ai`, model, job) and a `generated_question` review item listing warnings and the cross-check.
 6. **Jobs:** each batch is an `ai_content_jobs` row: queued, running, then succeeded or failed, with the model, created and rejected questions, and errors. `queueBatch()` lets the admin dashboard queue one.
 7. **Running:** `deno task generate-questions` runs queued batches, then one new batch. The **AI question batches** Action does this weekly, or by hand with a category, a count, or a **dry run** that works without a database. `ai.enabled = false` turns it all off, and a missing key or a Gemini outage fails the job without affecting the game.
+
+## Raid Mode (Milestone 7)
+
+`engine/raid.js` runs Raids on the server; `supabase/functions/raid` is the function the game calls (through `engine/raid-api.js`, which the tests exercise directly). Players sign in to Supabase, anonymously if they like, and are known only by that user id.
+
+1. **Rooms:** the host creates a room and gets a four-letter code (no I or O). Up to `raid.max_players` (8) join with a name (unique in the room) and a hero. The room row is locked while joining, so two players can't take the last place. A player is in one Raid at a time.
+2. **Start:** only the host can start, with at least `raid.min_players` (2). All the Raid's questions are chosen then: approved only, never one of today's daily prompts, no two related (duplicate, variant or overlapping answers), at most two per category if the bank allows, the ones the room has seen least first, played easiest first. The rules (rounds, timer, bonus, grace, countdown, reveal time) are copied into the room, so changing the config never alters a Raid in progress.
+3. **Rounds:** each round gets a start time `countdown_seconds` (3) ahead and an end time 25 seconds after that, both from the server clock. Every player sees the same prompt and times, plus the server's clock to correct their own. Scoring is locked from the whole player population as the round opens, never from the room's answers.
+4. **Answers:** the same validation as daily play: one answer per player per round (a second one, even sent at the same moment, is a duplicate and scores nothing), only from players in the room, only while the round is open plus `grace_seconds` (2). The question comes from the round, never from the request.
+5. **Reveal:** a round closes once every player still in the room has answered, or when its time plus grace runs out. Players who didn't answer get a timeout. Answers are then grouped by canonical answer, so two spellings of one answer are one answer, and an answer only one player gave earns the **Lone Find** bonus (`lone_find_bonus`, 15), stored apart from the rarity points. With only one player left in a round there is no bonus. Results show every player's answer, points and bonus; other players' wrong answers are never shown.
+6. **Next round:** after `reveal_seconds` (8) the next round opens, until the last (at most 7 rounds, so never more than 700 steps). Bonus points are counted separately from depth.
+7. **No server loop:** each player's game sends `tick` every second or two. Whichever arrives first moves the Raid on; row locks make it safe for all of them to try. Closing a round waits for any answer still being stored, and no answer can be stored after it.
+8. **Disconnects:** a player whose game stops ticking for `stale_seconds` (15) shows as disconnected but stays in the Raid: rounds wait for their timer, and their missed rounds are timeouts. Rejoining with the code puts them back with their points. A player who leaves mid-Raid stays in the results; the host role passes on; a room everyone leaves is closed. Lobbies unused for `lobby_minutes` and Raids idle for `idle_minutes` are closed, freeing their codes.
+9. **Access:** players can read their own room and its players (for Realtime change notifications on the room's `version`), and nothing else. Prompts, answers and scoring only come through the function.
+
