@@ -78,16 +78,34 @@ async function buildWikidataPrompt(cat) {
 // The shared client (engine/gemini.js): picks the newest stable Flash model, falls back to the
 // next ones when it is overloaded, honours rate-limit delays, and strips project identifiers
 // from error text before anything reaches the public Action log.
+// The AI prompts are optional and the Action has a 20-minute limit, so the client here is kept
+// short (one retry, a minute per call) and the whole AI step has a deadline per day. Once
+// Gemini misses it or stays unavailable, later days in this run skip AI and use Wikidata only.
+const AI_DEADLINE_MS = 4 * 60_000;
 let geminiClient = null;
+let aiDown = false;
 function gemini() {
   if (!geminiClient) {
     geminiClient = createGemini({
       apiKey: process.env.GEMINI_API_KEY,
       model: process.env.GEMINI_MODEL || null,
+      timeoutMs: 60_000,
+      maxRetries: 1,
       log: m => log(`  ${m}`),
     });
   }
   return geminiClient;
+}
+
+// Settles with the task's result, or fails once `ms` has passed. A task that loses the race
+// keeps running in the background, so its later failure is caught here and ignored.
+function withDeadline(task, ms) {
+  task.catch(() => {});
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(`no answer within ${ms / 1000} s`), { code: 'deadline' })), ms);
+  });
+  return Promise.race([task, deadline]).finally(() => clearTimeout(timer));
 }
 
 const AI_SCHEMA = {
@@ -189,12 +207,15 @@ async function buildDay(dateKey, history, bank) {
 
   const prompts = [];
   let ai = [];
-  if (USE_AI) {
+  if (USE_AI && aiDown) {
+    log('  AI step skipped: Gemini was unavailable earlier in this run');
+  } else if (USE_AI) {
     try {
       const avoid = [...CATEGORIES.map(c => c.q), ...bank.map(b => b.q), ...history.ai.slice(-120).map(a => a.q)];
-      ai = await geminiPrompts(AI_PER_DAY, avoid, dateKey);
+      ai = await withDeadline(geminiPrompts(AI_PER_DAY, avoid, dateKey), AI_DEADLINE_MS);
       log(`  AI prompts: ${ai.length}`);
     } catch (e) {
+      if (['deadline', 'unavailable', 'no_model'].includes(e.code)) aiDown = true;
       log(`  AI step failed, continuing without it: ${redact(e.message)}`);
     }
   }
@@ -253,4 +274,5 @@ async function main() {
   log(`\nDone. ${wrote} file(s) written.`);
 }
 
-main().catch(e => { console.error(e); process.exit(1); });
+// Exit explicitly: an AI call that missed its deadline may still be waiting on the network.
+main().then(() => process.exit(0), e => { console.error(e); process.exit(1); });
