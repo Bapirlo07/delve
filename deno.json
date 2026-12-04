@@ -7,6 +7,7 @@
     "schedule-daily": "deno run --allow-net --allow-read --allow-write --allow-env tools/schedule-daily.mjs",
     "generate-questions": "deno run --allow-net --allow-read --allow-write --allow-env tools/generate-questions.mjs",
     "admin-dev": "deno run --allow-net=127.0.0.1 --allow-read --allow-env tools/admin-dev.mjs",
+    "game-dev": "deno run --allow-net=127.0.0.1 --allow-read --allow-env tools/game-dev.mjs",
     "backup": "deno run --allow-net --allow-read --allow-write --allow-env tools/backup.mjs",
     "bench": "deno run --allow-read --allow-env tools/bench.mjs"
   },

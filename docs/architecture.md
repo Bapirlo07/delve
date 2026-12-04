@@ -4,7 +4,7 @@
 
 | Part | Where | Notes |
 |---|---|---|
-| Game client | `index.html`, `js/`, `css/` | Static site on GitHub Pages. Game flow, answer matching and scoring all run in the browser. |
+| Game client | `index.html`, `js/`, `css/` | Static site on GitHub Pages. The daily delve is played through the `daily` server function (anonymous sign-in in `js/online.js`) when today's challenge is locked, and in the browser otherwise; practice always runs in the browser. |
 | Question bank | `js/questions.js` | 28 hand-ranked prompts. Used offline and as fallback. |
 | Daily files | `data/daily/*.json`, `data/pool.json` | Built once a day by `.github/workflows/daily-questions.yml` from Wikidata (rarity from Wikipedia page views) and optionally Gemini. |
 | Backend | `supabase/`, `engine/` | Supabase Postgres (migrations), Edge Functions for Raid and the admin dashboard, shared engine modules. See below. |
@@ -134,7 +134,7 @@ Admins resolve unrecognised answers (`engine/review.js`): accept as a spelling o
 - **Fallback:** when the bank can't meet every rule, the rules relax in this order: difficulty mix, category limit, variant cooldown, cooldown, Raid cooldown. Each day records what was relaxed in `daily_challenges.selection`. Unapproved questions are never used. If even that can't fill a day, nothing is created and the job reports how many more approved questions are needed.
 - **Ahead of time:** `scheduleAhead` creates today and the next `days_ahead` (3) days. A day that already exists is never changed. `lockDue` locks scoring for every day up to tomorrow.
 - **Same for everyone:** one row per day. `getDailyChallenge` returns prompt texts only.
-- **Static game:** once `SUPABASE_DB_URL` is set, the daily Action runs `deno task schedule-daily` instead of the Wikidata generator. It rewrites `data/daily/<day>.json` from each locked day whenever the file doesn't already match that challenge, including files the old generator left, so the game and the server always agree. A day that can't be filled is reported, and the other days are still scheduled, locked and written. Ticking "rebuild" rewrites every file from the database. In this mode the daily AI prompts stop until Milestone 6 adds Gemini batches to the question bank.
+- **Static game:** once `SUPABASE_DB_URL` is set, the daily Action runs `deno task schedule-daily` instead of the Wikidata generator. It writes `data/daily/<day>.json` for each locked day. These files are public, so a day's answers only go in once the day is over: today's and upcoming files list the prompts alone, and each is rewritten with its answers the day after. Online, the game plays the day through the `daily` function; offline on those days it plays the built-in bank. Files the old generator left are replaced. A day that can't be filled is reported, and the other days are still scheduled, locked and written. Ticking "rebuild" rewrites every file from the database. In this mode the daily AI prompts stop until Milestone 6 adds Gemini batches to the question bank.
 - **Practice:** `practicePicks` gives a player questions they haven't answered, unseen ones first.
 
 With the starting bank (28 approved questions, none marked hard), the difficulty mix can't be met, and the cooldown must relax from day 5. Approving the Wikidata questions waiting for review, and Milestone 6's Gemini batches, are what fix that.

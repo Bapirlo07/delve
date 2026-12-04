@@ -1,6 +1,6 @@
 # Delve API
 
-Two Supabase Edge Functions serve the game and the admin dashboard. Both take a `POST` with a JSON body naming an `action`, and answer JSON. The engine modules they call are listed at the end, for tools and tests.
+Three Supabase Edge Functions serve the game and the admin dashboard: `daily`, `raid` and `admin`. All three take a `POST` with a JSON body naming an `action`, and answer JSON. The engine modules they call are listed at the end, for tools and tests.
 
 ## Calling a function
 
@@ -29,6 +29,19 @@ Content-Type: application/json
 | 413 | Body too large | `too_large` |
 | 429 | Too many requests | `rate_limited` |
 | 500 | Server error (logged; no details returned) | `server` |
+
+## Daily function (`daily`)
+
+Code: `supabase/functions/daily` → `engine/daily-api.js`. The game signs each device in anonymously (`js/online.js`) and plays the daily through this function whenever today's challenge is scheduled and locked; otherwise it plays its offline daily.
+
+| Action | Fields | Returns |
+|---|---|---|
+| `today` | – | `available` (false when there is no locked challenge for today), `day`, `number` (the day's number, as in "Delve #338"), `challengeId`, `prompts` (`position`, `questionId`, `text`; never answers), `answered` (this player's answers so far today, to resume a run) |
+| `submit` | `challengeId`, `questionId`, `answer` (empty when the time ran out) | `result` (`outcome`, `tier`, `points`, `display`, `repeated`), `finds` (up to three of the day's rarest answers, not the player's own) |
+
+- A second answer to the same prompt changes nothing: the first one comes back, marked `repeated`.
+- Only today's challenge can be answered, and only its own prompts.
+- Limit: `limits.daily_per_window` (120) requests per minute per player.
 
 ## Raid function (`raid`)
 
@@ -117,5 +130,6 @@ Plain ES modules in `engine/`, used by the functions, the tools in `tools/` and 
 | `gemini.js`, `ai-generation.js` | Gemini client and AI batches |
 | `raid.js`, `raid-api.js` | Raid rooms and rounds, and the Raid function's request handling |
 | `admin.js`, `admin-api.js` | Dashboard reads and review decisions, and the admin function's request handling |
+| `daily-api.js` | The daily function's request handling |
 | `rate-limit.js` | Per-user request limits |
 | `backup.js` | Back up and restore the question bank |

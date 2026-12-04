@@ -1,0 +1,128 @@
+// Online play: an invisible, anonymous account for this device, and calls to the server functions.
+// No email or password: the first time it's needed, the game asks Supabase for an anonymous
+// account and keeps its session on this device. The server only ever sees that account's id.
+// Everything fails quietly: with no connection, no project settings or a server problem, the
+// game plays offline as before.
+(() => {
+  'use strict';
+  const CFG = window.DELVE_CONFIG || {};
+  const BASE = String(CFG.supabaseUrl || '').replace(/\/$/, '');
+  const KEY = CFG.supabaseAnonKey || '';
+  const SESSION = 'delve.session';
+  const enabled = !!(BASE && KEY);
+
+  class OnlineError extends Error {
+    constructor(code, message, status = 0) {
+      super(message);
+      this.code = code;
+      this.status = status;
+    }
+  }
+
+  // The session as stored, which another open tab may have refreshed since this one read it.
+  function stored() {
+    try { return JSON.parse(localStorage.getItem(SESSION)); } catch { return null; }
+  }
+  const valid = s => !!s && s.expires_at - 60 > Date.now() / 1000;
+  let session = stored();
+  function save(s) {
+    session = s;
+    try { if (s) localStorage.setItem(SESSION, JSON.stringify(s)); else localStorage.removeItem(SESSION); } catch { /* private mode */ }
+  }
+
+  async function request(url, init, ms) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    try {
+      return await fetch(url, { ...init, signal: ctrl.signal });
+    } catch {
+      throw new OnlineError('network', 'No connection to the server');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function auth(path, body) {
+    const res = await request(`${BASE}/auth/v1/${path}`, {
+      method: 'POST',
+      headers: { apikey: KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }, 8000);
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.access_token) throw new OnlineError('auth', j.msg || j.error_description || 'Sign-in failed', res.status);
+    return {
+      access_token: j.access_token,
+      refresh_token: j.refresh_token,
+      expires_at: j.expires_at || Math.floor(Date.now() / 1000) + (j.expires_in || 3600),
+    };
+  }
+
+  // A valid access token, refreshing or creating the anonymous account as needed. A new account
+  // is made only when there is none or the server rejects the old one, never because of a
+  // dropped connection, so a player keeps the same account (and the same day's answers).
+  let pending = null;
+  function token({ fresh = false } = {}) {
+    if (!fresh && session && session.expires_at - 60 > Date.now() / 1000) return Promise.resolve(session.access_token);
+    if (pending) return pending;
+    pending = (async () => {
+      try {
+        // Another tab may already have refreshed the session: use its copy.
+        const other = stored();
+        if (!fresh && valid(other)) { session = other; return session.access_token; }
+        if (other) session = other;
+        if (session && session.refresh_token) {
+          try {
+            save(await auth('token?grant_type=refresh_token', { refresh_token: session.refresh_token }));
+            return session.access_token;
+          } catch (e) {
+            if (e.code === 'network' || e.status >= 500) throw e;
+            // Refresh tokens work once: if another tab used this one a moment ago, its new
+            // session is in storage. Only when there's none is this account really gone.
+            const newer = stored();
+            if (newer && newer.refresh_token !== session.refresh_token) {
+              session = newer;
+              if (valid(newer)) return newer.access_token;
+              save(await auth('token?grant_type=refresh_token', { refresh_token: newer.refresh_token }));
+              return session.access_token;
+            }
+            save(null); // the server no longer accepts this session: start a new account
+          }
+        }
+        save(await auth('signup', {}));
+        return session.access_token;
+      } finally {
+        pending = null;
+      }
+    })();
+    return pending;
+  }
+
+  async function call(fn, body, ms) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let res;
+      try {
+        res = await request(`${BASE}/functions/v1/${fn}`, {
+          method: 'POST',
+          headers: { apikey: KEY, Authorization: `Bearer ${await token({ fresh: attempt > 0 })}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }, ms);
+      } catch (e) {
+        if (attempt === 0 && e.code === 'network') continue; // one more try after a dropped request
+        throw e;
+      }
+      const j = await res.json().catch(() => ({}));
+      if (res.status === 401 && attempt === 0) continue; // expired sign-in: refresh and try again
+      if (!res.ok) throw new OnlineError(j?.error?.code || 'server', j?.error?.message || `Request failed (${res.status})`, res.status);
+      return j;
+    }
+    throw new OnlineError('server', 'The server did not answer');
+  }
+
+  window.DelveOnline = {
+    enabled,
+    // Worth trying: configured and the device thinks it's online.
+    available: () => enabled && navigator.onLine !== false,
+    today: () => call('daily', { action: 'today' }, 6000),
+    submit: ({ challengeId, questionId, answer }) => call('daily', { action: 'submit', challengeId, questionId, answer }, 8000),
+  };
+})();

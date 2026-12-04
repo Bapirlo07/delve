@@ -72,6 +72,17 @@ npx supabase@latest functions deploy raid --use-api
 
 `--use-api` has Supabase bundle the function itself, which lets it include the shared code in `engine/` from outside `supabase/functions`. (Bundling with Docker, the older default, can't.) Supabase gives the function its URL, keys and database connection itself. To accept requests only from the game, set `ALLOWED_ORIGINS` to its address (for example `https://<your-username>.github.io`). The game's Raid screens will call this function once they are connected to your project.
 
+## 5b. Play the daily through the server
+
+1. In **Authentication → Sign In / Providers**, turn on **Allow anonymous sign-ins** and save. (Raid mode needs this too.)
+2. Deploy the daily function:
+
+   ```bash
+   npx supabase@latest functions deploy daily --use-api --no-verify-jwt
+   ```
+
+The game signs each device in anonymously the first time it's needed; players never see a sign-in. It plays the daily through the server once the daily Action has scheduled and locked today's challenge, and falls back to the offline daily otherwise. `deno task game-dev` runs the game locally against the real daily code, with no Supabase project.
+
 ## 6. Make yourself an admin
 
 Sign in to the game once (or create a user in **Authentication → Users**). Then in the **SQL Editor**:

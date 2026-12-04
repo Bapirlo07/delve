@@ -227,6 +227,37 @@ Deno.test('daily files are rewritten until they match the locked challenge, and 
   assertEquals(await syncDailyFiles(db, io, { force: true }), [today]);
 });
 
+Deno.test('the public daily file only carries answers once its day is over', async () => {
+  const db = await createTestDb();
+  await bank(db, 24);
+  const today = await currentDay(db);
+  const yesterday = addDays(today, -1);
+  for (const d of [yesterday, today, addDays(today, 1)]) await scheduleDay(db, d);
+  await lockDue(db, { through: addDays(today, 1) });
+  const files = new Map();
+  const io = { read: async d => files.get(d) ?? null, write: async (d, text) => { files.set(d, text); } };
+  assertEquals(await syncDailyFiles(db, io), [yesterday, today, addDays(today, 1)]);
+  const past = JSON.parse(files.get(yesterday));
+  assertEquals(past.answers, true);
+  assert(past.prompts.every(p => Array.isArray(p.t) && p.t.length === 4));
+  for (const d of [today, addDays(today, 1)]) {
+    const f = JSON.parse(files.get(d));
+    assertEquals(f.answers, false);
+    assert(f.prompts.every(p => !('t' in p)), `${d}'s file lists answers`);
+    const text = files.get(d);
+    const { rows } = await db.query(
+      `select a.canonical from accepted_answers a join daily_challenge_questions dq on dq.question_id = a.question_id
+         join daily_challenges c on c.id = dq.challenge_id where c.day = $1`, [d]);
+    for (const r of rows) assert(!text.includes(`"${r.canonical}`), `"${r.canonical}" is in ${d}'s public file`);
+  }
+  // Nothing changes until a day passes; then that day's file gains its answers.
+  assertEquals(await syncDailyFiles(db, io), []);
+  assertEquals(await syncDailyFiles(db, io, { today: addDays(today, 1), since: today }), [today]);
+  const after = JSON.parse(files.get(today));
+  assertEquals(after.answers, true);
+  assert(after.prompts.every(p => Array.isArray(p.t) && p.t.length === 4));
+});
+
 Deno.test('a question played in a Raid recently is kept out of the daily challenge', async () => {
   const db = await createTestDb();
   const ids = await bank(db, 30);
