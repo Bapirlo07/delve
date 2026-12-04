@@ -53,13 +53,13 @@ Flags: `--days N` (how many days ahead), `--no-ai`, `--dry` (print, don't write)
 
 ## Question engine
 
-A Supabase (Postgres) backend holds the question bank and does the rest:
-- validates answers on the server and scores rarity from real players;
-- schedules the daily challenge;
-- runs Raid mode for 2 to 8 players;
-- runs the admin dashboard (`admin.html`).
+A Supabase (Postgres) backend is ready to hold the question bank. It can:
+- validate answers on the server and score rarity from real players;
+- schedule the daily challenge;
+- run Raid mode for 2 to 8 players;
+- run the admin dashboard (`admin.html`).
 
-Questions come from the built-in bank, Wikidata and Gemini, and nothing goes live without an admin's approval.
+Questions come from the built-in bank, Wikidata and Gemini, and nothing goes live without an admin's approval. Until a Supabase project is set up and the game is connected to it, the game checks daily answers in the browser and Raid mode isn't playable yet.
 
 - [docs/setup.md](docs/setup.md): setting it up, and every environment variable
 - [docs/architecture.md](docs/architecture.md): how it fits together, milestone by milestone

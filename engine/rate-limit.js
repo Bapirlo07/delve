@@ -18,6 +18,14 @@ async function limits(db) {
   return { ...DEFAULTS, ...(rows[0]?.value || {}) };
 }
 
+// Removes counters whose window ended long ago (run by the nightly rarity job), so the table
+// holds only recent callers. Returns how many were removed.
+export async function pruneRateLimits(db, { olderThanSeconds = 3600 } = {}) {
+  const { rows } = await db.query(
+    `delete from rate_limits where window_start < now() - make_interval(secs => $1) returning 1`, [olderThanSeconds]);
+  return rows.length;
+}
+
 // scope: 'raid' or 'admin'. Throws RateLimitError when the player is over the limit.
 export async function checkRateLimit(db, scope, playerId) {
   const cfg = await limits(db);

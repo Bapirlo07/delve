@@ -54,3 +54,26 @@ Deno.test('players can\'t read or bump the rate-limit counters themselves', asyn
   await assertRejects(() => asRole(db, 'authenticated', p, () => db.query(`select hit_rate_limit('raid:x', 60)`)));
   await assertRejects(() => asRole(db, 'anon', null, () => db.query(`select hit_rate_limit('raid:x', 60)`)));
 });
+
+Deno.test('old counters are cleared by the nightly job; recent ones stay', async () => {
+  const { pruneRateLimits } = await import('../engine/rate-limit.js');
+  const db = await setup(100);
+  await handleRaid(db, crypto.randomUUID(), { action: 'tick', roomId: crypto.randomUUID() });
+  await handleRaid(db, crypto.randomUUID(), { action: 'tick', roomId: crypto.randomUUID() });
+  await db.query(`update rate_limits set window_start = now() - interval '2 hours' where key = (select key from rate_limits limit 1)`);
+  assertEquals(await pruneRateLimits(db), 1);
+  assertEquals((await db.query('select count(*)::int as n from rate_limits')).rows[0].n, 1);
+});
+
+Deno.test('the server functions\' statement time limit applies inside every query and transaction, and nowhere else', async () => {
+  const { withStatementTimeout } = await import('../engine/db.js');
+  const raw = await setup(100);
+  const db = withStatementTimeout(raw, '15s');
+  assertEquals((await db.query('show statement_timeout')).rows[0].statement_timeout, '15s');
+  assertEquals(await db.transaction(async tx => (await tx.query('show statement_timeout')).rows[0].statement_timeout), '15s');
+  assertEquals((await raw.query('show statement_timeout')).rows[0].statement_timeout, '0', 'the limit leaks outside the transaction');
+  // The engine works through it unchanged.
+  const r = await handleRaid(db, crypto.randomUUID(), { action: 'create', name: 'Ann' });
+  assertEquals([r.status, r.body.state.status], [200, 'lobby']);
+  await assertRejects(async () => withStatementTimeout(raw, "1s'; drop table questions; --"), Error, 'Bad statement timeout');
+});

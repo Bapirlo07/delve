@@ -7,6 +7,7 @@
 // them again after a restore.
 // Left out: profiles, submissions, statistics, Raids, review items, AI jobs and the admin log.
 // Those hold player data; back them up with pg_dump into private storage (docs/operations.md).
+// Who created and approved each question, and editors' notes, are blanked for the same reason.
 //
 // restoreBackup() loads a backup into a database with the schema but no content (a fresh
 // project after `supabase db push`). Rows that already exist are left alone, so running it twice
@@ -35,6 +36,7 @@ const IDENTITY = ['categories', 'question_sources', 'accepted_answers', 'answer_
 export async function createBackup(db) {
   const tables = {};
   for (const [name, sql] of TABLES) tables[name] = (await db.query(sql)).rows;
+  tables.questions = tables.questions.map(q => ({ ...q, created_by: null, approved_by: null, notes: null }));
   // Future challenges are left out, so their usage rows are too; settings are kept whole.
   return {
     version: BACKUP_VERSION,
@@ -49,6 +51,15 @@ export async function restoreBackup(db, backup) {
     throw new Error(`Not a Delve backup (version ${BACKUP_VERSION} expected)`);
   }
   return db.transaction(async tx => {
+    // Questions point at categories by id, so the categories here must have the same ids.
+    const { rows: here } = await tx.query('select id, slug from categories');
+    const byId = new Map(here.map(c => [Number(c.id), c.slug]));
+    const bySlug = new Map(here.map(c => [c.slug, Number(c.id)]));
+    const clash = (backup.tables.categories || []).filter(c =>
+      (byId.has(Number(c.id)) && byId.get(Number(c.id)) !== c.slug) || (bySlug.has(c.slug) && bySlug.get(c.slug) !== Number(c.id)));
+    if (clash.length) {
+      throw new Error(`The categories here are numbered differently from the backup's (${clash.map(c => c.slug).join(', ')}); restore into a fresh project instead`);
+    }
     const restored = {};
     for (const [name] of TABLES) {
       const rows = backup.tables[name] || [];

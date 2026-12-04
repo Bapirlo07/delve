@@ -5,11 +5,13 @@
 //   SUPABASE_DB_URL="<connection string>" deno task refresh-rarity
 //
 // Locked daily challenges and raid rounds are never changed by this; new snapshots only affect
-// challenges locked afterwards and practice play.
+// challenges locked afterwards and practice play. It also clears rate-limit counters older than
+// an hour.
 
 import postgres from 'npm:postgres@4.2.0';
 import { refreshRarity } from '../engine/rarity.js';
 import { fromPostgresJs } from '../engine/db.js';
+import { pruneRateLimits } from '../engine/rate-limit.js';
 
 const url = Deno.env.get('SUPABASE_DB_URL');
 if (!url) {
@@ -21,6 +23,8 @@ try {
   const done = await refreshRarity(db, { log: m => console.log(m) });
   const observed = done.filter(d => d.method === 'observed').length;
   console.log(`Refreshed ${done.length} questions (${observed} with enough players for observed rarity).`);
+  // Housekeeping: old rate-limit counters.
+  console.log(`Removed ${await pruneRateLimits(db)} old rate-limit counters.`);
 } finally {
   await db.close();
 }

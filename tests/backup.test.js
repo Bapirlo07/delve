@@ -67,3 +67,23 @@ Deno.test('a backup holds no player data', async () => {
   }
   assert(!JSON.stringify(backup).includes(player), 'a player id leaked into the backup');
 });
+
+Deno.test('a backup leaves out who made and approved questions, and editors\' notes', async () => {
+  const src = await seeded();
+  const admin = crypto.randomUUID();
+  await src.query(`update questions set created_by = $1, approved_by = $1, notes = 'internal note' where id = (select id from questions limit 1)`, [admin]);
+  const backup = await createBackup(src);
+  const text = JSON.stringify(backup);
+  assert(!text.includes(admin), 'an admin id is in the backup');
+  assert(!text.includes('internal note'), 'an editor note is in the backup');
+});
+
+Deno.test('restoring refuses a project whose categories are numbered differently', async () => {
+  const src = await seeded();
+  const backup = await createBackup(src);
+  const dst = await createTestDb();
+  const { rows: [a] } = await dst.query(`select id, slug from categories order by id limit 1`);
+  await dst.query(`update categories set slug = 'renamed-first' where id = $1`, [a.id]);
+  await assertRejects(() => restoreBackup(dst, backup), Error, 'numbered differently');
+  assertEquals(await count(dst, 'questions'), 0, 'nothing is restored');
+});
