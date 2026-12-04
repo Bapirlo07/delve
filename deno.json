@@ -5,7 +5,8 @@
     "import-wikidata": "deno run --allow-net --allow-read --allow-write --allow-env tools/import-wikidata.mjs",
     "refresh-rarity": "deno run --allow-net --allow-read --allow-env tools/refresh-rarity.mjs",
     "schedule-daily": "deno run --allow-net --allow-read --allow-write --allow-env tools/schedule-daily.mjs",
-    "generate-questions": "deno run --allow-net --allow-read --allow-write --allow-env tools/generate-questions.mjs"
+    "generate-questions": "deno run --allow-net --allow-read --allow-write --allow-env tools/generate-questions.mjs",
+    "admin-dev": "deno run --allow-net=127.0.0.1 --allow-read --allow-env tools/admin-dev.mjs"
   },
   "imports": {
     "@electric-sql/pglite": "npm:@electric-sql/pglite@0.6.1",

@@ -1,0 +1,528 @@
+// Delve admin dashboard. Signs in with Supabase (email link), then talks only to the admin server
+// function, which checks the account's role on every request. Everything shown is built with
+// text nodes, never HTML strings, because much of it (answers, players' typing, AI output) is
+// untrusted.
+
+const CFG = window.DELVE_CONFIG || {};
+const $ = s => document.querySelector(s);
+const main = $('#main');
+
+// ---------------------------------------------------------------- tiny DOM helper
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === 'value') el.value = v;
+    else if (k === 'checked' || k === 'disabled' || k === 'hidden' || k === 'selected') el[k] = !!v;
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const STATUS_LABEL = { pending: 'Pending', reviewing: 'Reviewing', approved: 'Approved', published: 'Published', rejected: 'Rejected', archived: 'Archived' };
+const TIERS = ['Copper', 'Silver', 'Gold', 'Relic'];
+const DIFF = { 1: 'Easy', 2: 'Medium', 3: 'Hard' };
+const statusChip = s => h('span', { class: `chip s-${s}` }, STATUS_LABEL[s] || s);
+const tierChip = (t, active = true) => h('span', { class: `chip ${active ? 't' + t : 'off'}` }, t == null ? 'No tier' : TIERS[t]);
+const when = iso => iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
+const table = (head, rows, empty = 'Nothing here yet.') => rows.length
+  ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, head.map(c => h('th', { class: c.num ? 'num' : null, scope: 'col' }, c.label ?? c)))), h('tbody', {}, rows)))
+  : h('p', { class: 'empty' }, empty);
+
+let toastTimer;
+function toast(msg, error = false) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = 'toast show' + (error ? ' error' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = 'toast' + (error ? ' error' : ''); }, error ? 6000 : 3000);
+}
+
+// ---------------------------------------------------------------- auth + API
+let supabase = null;
+let session = null;
+let me = null;
+let categories = [];
+
+async function api(action, fields = {}) {
+  const headers = { 'Content-Type': 'application/json', apikey: CFG.supabaseAnonKey || '' };
+  if (session?.access_token) headers.Authorization = `Bearer ${session.access_token}`;
+  let res;
+  try {
+    res = await fetch(`${CFG.supabaseUrl.replace(/\/$/, '')}/functions/v1/admin`, { method: 'POST', headers, body: JSON.stringify({ action, ...fields }) });
+  } catch {
+    throw new Error('Could not reach the server. Check your connection.');
+  }
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(body?.error?.message || `Request failed (${res.status})`);
+    err.code = body?.error?.code;
+    err.status = res.status;
+    throw err;
+  }
+  return body.result;
+}
+
+// Runs an action from a button: disables it meanwhile, shows the result or the error.
+async function act(btn, fn, done) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fn();
+    if (done) toast(typeof done === 'function' ? done(r) : done);
+    return r;
+  } catch (e) {
+    toast(e.message, true);
+    return undefined;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function show(id) {
+  for (const s of ['#signin', '#setup', '#denied', '#shell']) $(s).hidden = s !== id;
+  $('#who').hidden = !me;
+}
+
+async function start() {
+  if (!CFG.supabaseUrl || !CFG.supabaseAnonKey) return show('#setup');
+  if (!CFG.dev) {
+    const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm');
+    supabase = createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, detectSessionInUrl: true } });
+    ({ data: { session } } = await supabase.auth.getSession());
+    supabase.auth.onAuthStateChange((_e, s) => { session = s; });
+    if (!session) return show('#signin');
+  }
+  try {
+    me = await api('me');
+  } catch (e) {
+    if (e.code === 'forbidden') return show('#denied');
+    if (e.code === 'signed_out') return show('#signin');
+    show('#setup');
+    $('#setup p').textContent = e.message;
+    return;
+  }
+  $('#whoName').textContent = me.name || session?.user?.email || 'Signed in';
+  $('#whoRole').textContent = me.role === 'admin' ? 'Admin' : 'Editor';
+  document.body.classList.toggle('is-admin', me.role === 'admin');
+  categories = await api('categories').catch(() => []);
+  show('#shell');
+  route();
+  refreshReviewCount();
+}
+
+$('#signinForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const email = $('#email').value.trim();
+  const note = $('#signinNote');
+  const btn = e.submitter;
+  btn.disabled = true;
+  const { error } = await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href.split('#')[0], shouldCreateUser: false } });
+  btn.disabled = false;
+  note.textContent = error ? `Couldn't send the link: ${error.message}` : 'Check your email for the sign-in link.';
+});
+$('#btnSignOut').addEventListener('click', async () => {
+  if (supabase) await supabase.auth.signOut();
+  location.hash = '';
+  location.reload();
+});
+
+// ---------------------------------------------------------------- routing
+// #overview, #questions, #question/<id>, #new, #review/<kind>, #insights, #ai, #data, #activity
+const VIEWS = { overview: viewOverview, questions: viewQuestions, question: viewQuestion, new: viewNew, review: viewReview, insights: viewInsights, ai: viewAi, data: viewData, activity: viewActivity };
+document.querySelectorAll('.nav button').forEach(b => b.addEventListener('click', () => { location.hash = b.dataset.view; }));
+window.addEventListener('hashchange', () => me && route());
+
+async function route() {
+  const [name, arg] = (location.hash.slice(1) || 'overview').split('/');
+  const view = VIEWS[name] ? name : 'overview';
+  const navName = { question: 'questions', new: 'questions' }[view] || view;
+  document.querySelectorAll('.nav button').forEach(b => { if (b.dataset.view === navName) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  main.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
+  try {
+    const content = await VIEWS[view](arg ? decodeURIComponent(arg) : undefined);
+    main.replaceChildren(...[].concat(content).flat(Infinity).filter(x => x != null && x !== false));
+  } catch (e) {
+    main.replaceChildren(h('h1', {}, 'Something went wrong'), h('p', { class: 'bad' }, e.message), h('button', { class: 'btn', type: 'button', onclick: route }, 'Try again'));
+  }
+  main.focus({ preventScroll: true });
+}
+
+async function refreshReviewCount() {
+  const o = await api('overview').catch(() => null);
+  const n = o ? Object.values(o.review).reduce((a, b) => a + b, 0) : 0;
+  $('#reviewCount').textContent = n ? String(n) : '';
+}
+
+const categorySelect = (id, value, { any = false } = {}) => h('select', { id },
+  any ? h('option', { value: '' }, 'Any category') : null,
+  categories.map(c => h('option', { value: c.slug, selected: c.slug === value }, c.name)));
+
+// ---------------------------------------------------------------- overview
+async function viewOverview() {
+  const o = await api('overview');
+  const q = o.questions;
+  const playable = (q.approved || 0) + (q.published || 0);
+  const reviewTotal = Object.values(o.review).reduce((a, b) => a + b, 0);
+  return [
+    h('h1', {}, 'Overview'),
+    h('div', { class: 'cards' },
+      h('div', { class: 'card' }, h('b', {}, playable), h('span', {}, 'Playable questions')),
+      h('div', { class: 'card' }, h('b', {}, (q.pending || 0) + (q.reviewing || 0)), h('span', {}, 'Waiting for approval')),
+      h('div', { class: 'card' }, h('b', {}, reviewTotal), h('span', {}, 'Open review items')),
+      h('div', { class: 'card' }, h('b', {}, (q.rejected || 0) + (q.archived || 0)), h('span', {}, 'Rejected or archived'))),
+    h('div', { class: 'grid2' },
+      h('section', {},
+        h('h2', {}, 'To review'),
+        table(['Kind', { label: 'Open', num: true }], [
+          ['generated_question', 'AI-generated questions'], ['unrecognised_answer', 'Unrecognised player answers'], ['imported_answers', 'Wikidata import changes'],
+        ].map(([k, label]) => h('tr', { class: 'clickable', onclick: () => { location.hash = `review/${k}`; } }, h('td', {}, h('button', { class: 'row-link', type: 'button' }, label)), h('td', { class: 'num' }, o.review[k] || 0))))),
+      h('section', {},
+        h('h2', {}, 'Daily challenges'),
+        table(['Day', 'Status', 'Rules relaxed'], o.days.map(d => h('tr', {}, h('td', {}, d.day), h('td', {}, d.status), h('td', {}, (d.relaxed || []).join(', ') || '–'))), 'No daily challenges scheduled yet.'))),
+    h('h2', {}, 'Questions by category'),
+    table(['Category', { label: 'Playable', num: true }, { label: 'All', num: true }], o.categories.map(c => h('tr', {}, h('td', {}, c.name), h('td', { class: 'num' }, c.playable), h('td', { class: 'num' }, c.total)))),
+    h('h2', {}, 'Latest AI batches'),
+    jobsTable(o.jobs),
+  ];
+}
+
+// ---------------------------------------------------------------- questions
+const qState = { search: '', category: '', difficulty: '', status: '', offset: 0 };
+
+async function viewQuestions() {
+  const limit = 50;
+  const res = await api('listQuestions', { ...qState, difficulty: qState.difficulty || undefined, limit, offset: qState.offset });
+  const reload = () => { qState.offset = 0; route(); };
+  const form = h('form', { class: 'row panel', onsubmit: e => { e.preventDefault(); qState.search = $('#qSearch').value; qState.category = $('#qCat').value; qState.difficulty = $('#qDiff').value; qState.status = $('#qStatus').value; reload(); } },
+    h('div', { class: 'field grow' }, h('label', { for: 'qSearch' }, 'Search question text'), h('input', { id: 'qSearch', type: 'search', value: qState.search, placeholder: 'e.g. planet' })),
+    h('div', { class: 'field' }, h('label', { for: 'qCat' }, 'Category'), categorySelect('qCat', qState.category, { any: true })),
+    h('div', { class: 'field' }, h('label', { for: 'qDiff' }, 'Difficulty'), h('select', { id: 'qDiff' }, h('option', { value: '' }, 'Any'), [1, 2, 3].map(d => h('option', { value: d, selected: String(d) === String(qState.difficulty) }, DIFF[d])))),
+    h('div', { class: 'field' }, h('label', { for: 'qStatus' }, 'Status'), h('select', { id: 'qStatus' }, h('option', { value: '' }, 'Any'), Object.entries(STATUS_LABEL).map(([k, v]) => h('option', { value: k, selected: k === qState.status }, v)))),
+    h('button', { class: 'btn btn-main', type: 'submit' }, 'Filter'));
+  const rows = res.questions.map(q => h('tr', { class: 'clickable', onclick: () => { location.hash = `question/${q.id}`; } },
+    h('td', {}, h('button', { class: 'row-link', type: 'button' }, q.text)),
+    h('td', {}, q.category), h('td', {}, DIFF[q.difficulty]), h('td', {}, statusChip(q.status)),
+    h('td', { class: 'num' }, q.answer_diversity), h('td', { class: 'num' }, q.times_used)));
+  const page = Math.floor(qState.offset / limit) + 1;
+  const pages = Math.max(1, Math.ceil(res.total / limit));
+  return [
+    h('div', { class: 'item-head' }, h('h1', {}, 'Questions'), h('button', { class: 'btn btn-main', type: 'button', onclick: () => { location.hash = 'new'; } }, 'Add a question')),
+    form,
+    table(['Question', 'Category', 'Difficulty', 'Status', { label: 'Answers', num: true }, { label: 'Days used', num: true }], rows, 'No questions match.'),
+    h('div', { class: 'pager' },
+      h('button', { class: 'btn btn-small', type: 'button', disabled: qState.offset === 0, onclick: () => { qState.offset = Math.max(0, qState.offset - limit); route(); } }, 'Previous'),
+      h('span', {}, `Page ${page} of ${pages} · ${res.total} questions`),
+      h('button', { class: 'btn btn-small', type: 'button', disabled: page >= pages, onclick: () => { qState.offset += limit; route(); } }, 'Next')),
+  ];
+}
+
+// The moves the database allows, as buttons.
+const MOVES = {
+  pending: [['reviewing', 'Start review'], ['rejected', 'Reject'], ['archived', 'Archive']],
+  reviewing: [['approved', 'Approve'], ['pending', 'Back to pending'], ['rejected', 'Reject'], ['archived', 'Archive']],
+  approved: [['published', 'Publish'], ['reviewing', 'Send back for review'], ['archived', 'Archive']],
+  published: [['reviewing', 'Send back for review'], ['archived', 'Archive']],
+  rejected: [['pending', 'Reopen'], ['archived', 'Archive']],
+  archived: [['reviewing', 'Restore for review']],
+};
+
+// "2: Sapphire | Saphire" → tier 2, answer Sapphire, alias Saphire. The tier is optional.
+function parseAnswers(textValue) {
+  return textValue.split('\n').map(l => l.trim()).filter(Boolean).map(line => {
+    const m = line.match(/^([0-3])\s*:\s*(.+)$/);
+    const [canonical, ...aliases] = (m ? m[2] : line).split('|').map(s => s.trim()).filter(Boolean);
+    return { canonical, provisionalTier: m ? Number(m[1]) : undefined, aliases: aliases.map(t => ({ text: t, kind: 'alias' })) };
+  }).filter(a => a.canonical);
+}
+const answersHelp = 'One answer per line. Add other spellings after a |, and a tier first if you know it: 0 Copper, 1 Silver, 2 Gold, 3 Relic. For example: 2: Sapphire | Saphire';
+
+async function viewQuestion(id) {
+  const [q, stats, history] = await Promise.all([api('getQuestion', { id }), api('questionStats', { id }), api('questionHistory', { id })]);
+  const reload = () => route();
+
+  const statusBtns = (MOVES[q.status] || []).map(([to, label]) => h('button', {
+    class: `btn ${to === 'approved' || to === 'published' ? 'btn-good' : to === 'rejected' || to === 'archived' ? 'btn-quiet' : ''}`, type: 'button',
+    onclick: e => act(e.currentTarget, () => api('setStatus', { id, status: to }), `${STATUS_LABEL[to]}`).then(r => r && reload()),
+  }, label));
+  if (me.role === 'admin') statusBtns.push(h('button', { class: 'btn btn-danger', type: 'button', onclick: e => {
+    if (!confirm('Delete this question for good? Questions that have been played can only be archived.')) return;
+    act(e.currentTarget, () => api('deleteQuestion', { id }), 'Deleted').then(r => { if (r) location.hash = 'questions'; });
+  } }, 'Delete'));
+
+  const edit = h('form', { class: 'panel stack', onsubmit: e => {
+    e.preventDefault();
+    act(e.submitter, () => api('updateQuestion', { id, text: $('#eText').value, category: $('#eCat').value, difficulty: Number($('#eDiff').value), notes: $('#eNotes').value }),
+      r => r.status === 'reviewing' && q.status !== 'reviewing' ? 'Saved. The question went back for review.' : 'Saved').then(r => r && reload());
+  } },
+    h('h2', {}, 'Edit'),
+    h('div', { class: 'field' }, h('label', { for: 'eText' }, 'Question'), h('input', { id: 'eText', value: q.text, maxlength: 120, required: true })),
+    h('div', { class: 'row' },
+      h('div', { class: 'field' }, h('label', { for: 'eCat' }, 'Category'), categorySelect('eCat', q.category)),
+      h('div', { class: 'field' }, h('label', { for: 'eDiff' }, 'Difficulty'), h('select', { id: 'eDiff' }, [1, 2, 3].map(d => h('option', { value: d, selected: d === q.difficulty }, DIFF[d]))))),
+    h('div', { class: 'field' }, h('label', { for: 'eNotes' }, 'Notes for editors'), h('textarea', { id: 'eNotes', style: 'min-height:70px' }, q.notes || '')),
+    h('p', { class: 'note' }, 'Changing the wording or category of a live question sends it back for review.'),
+    h('div', {}, h('button', { class: 'btn btn-main', type: 'submit' }, 'Save changes')));
+
+  const pop = new Map(stats.answers.map(a => [a.id, a]));
+  const answerRows = q.answers.map(a => {
+    const p = pop.get(Number(a.id));
+    const aliasInput = h('input', { 'aria-label': `New spelling for ${a.canonical}`, placeholder: 'Add a spelling', style: 'min-height:32px;width:150px' });
+    return h('tr', {},
+      h('td', {}, h('b', {}, a.canonical), h('div', { class: 'aliases' }, a.aliases.map(al => h('span', { class: 'chip', title: al.kind }, al.text)))),
+      h('td', {}, tierChip(a.provisional_tier, a.active)),
+      h('td', { class: 'num' }, p ? `${p.players}` : '0'),
+      h('td', {}, h('div', { class: 'bar', title: p ? `${p.share}%` : '0%' }, h('i', { style: `width:${p ? p.share : 0}%` }))),
+      h('td', {}, h('div', { class: 'actions' },
+        h('form', { class: 'actions', onsubmit: e => { e.preventDefault(); act(e.submitter, () => api('addAlias', { answerId: a.id, text: aliasInput.value, kind: 'spelling' }), 'Spelling added').then(r => r && reload()); } },
+          aliasInput, h('button', { class: 'btn btn-small', type: 'submit' }, 'Add')),
+        h('button', { class: 'btn btn-small btn-quiet', type: 'button', onclick: e => act(e.currentTarget, () => api('setAnswerActive', { answerId: a.id, active: !a.active }), a.active ? 'Answer switched off' : 'Answer switched on').then(r => r && reload()) }, a.active ? 'Switch off' : 'Switch on'))));
+  });
+  const addBox = h('textarea', { id: 'newAnswers', 'aria-describedby': 'newAnswersHelp' });
+  const addForm = h('form', { class: 'panel stack', onsubmit: e => {
+    e.preventDefault();
+    const answers = parseAnswers(addBox.value);
+    if (!answers.length) return toast('Type at least one answer', true);
+    act(e.submitter, () => api('addAnswers', { id, answers }), r => `Added ${r.added}, merged ${r.merged}${r.conflicts.length ? `, ${r.conflicts.length} clashed with other answers` : ''}`).then(r => r && reload());
+  } }, h('h2', {}, 'Add answers'), h('label', { for: 'newAnswers' }, 'Answers'), addBox, h('p', { class: 'note', id: 'newAnswersHelp' }, answersHelp), h('div', {}, h('button', { class: 'btn btn-main', type: 'submit' }, 'Add answers')));
+
+  const o = stats.outcomes;
+  return [
+    h('p', {}, h('a', { href: '#questions' }, '← All questions')),
+    h('div', { class: 'item-head' }, h('h1', {}, q.text), statusChip(q.status)),
+    h('p', { class: 'muted' }, `${q.category} · ${DIFF[q.difficulty]} · ${q.answer_diversity} active answers · created ${when(q.created_at)}`),
+    h('div', { class: 'actions' }, statusBtns),
+    h('h2', {}, `Usage (last ${stats.windowDays} days)`),
+    h('div', { class: 'cards' },
+      h('div', { class: 'card' }, h('b', {}, stats.timesUsed), h('span', {}, 'Daily challenges')),
+      h('div', { class: 'card' }, h('b', {}, stats.usage.find(u => u.context === 'raid')?.n || 0), h('span', {}, 'Raids')),
+      h('div', { class: 'card' }, h('b', {}, stats.submissions), h('span', {}, 'Answers typed')),
+      h('div', { class: 'card' }, h('b', {}, stats.correctRate == null ? '–' : `${stats.correctRate}%`), h('span', {}, 'Correct')),
+      h('div', { class: 'card' }, h('b', {}, `${stats.answersUsed}/${q.answer_diversity}`), h('span', {}, 'Answers anyone found'))),
+    h('p', { class: 'muted' }, `Outcomes: ${['correct', 'incorrect', 'unrecognised', 'duplicate', 'timeout'].map(k => `${o[k] || 0} ${k}`).join(' · ')}${stats.lastUsedOn ? ` · last daily ${stats.lastUsedOn}` : ''}`),
+    h('h2', {}, `Answers (${q.answers.length})`),
+    table(['Answer', 'Tier', { label: 'Players', num: true }, 'Popularity', ''], answerRows),
+    addForm,
+    stats.unrecognised.length ? [h('h2', {}, 'Common answers that didn\'t match'),
+      table(['Typed', { label: 'Players', num: true }], stats.unrecognised.map(u => h('tr', {}, h('td', {}, u.sample), h('td', { class: 'num' }, u.players)))),
+      h('p', { class: 'note' }, 'Accept or reject these from the Review tab.')] : null,
+    edit,
+    h('h2', {}, 'Sources'),
+    table(['Kind', 'Where from', 'Licence', 'Fetched'], q.sources.map(s => h('tr', {}, h('td', {}, s.kind), h('td', {}, s.reference || '–', s.attribution ? h('div', { class: 'muted' }, s.attribution) : null), h('td', {}, s.license || '–'), h('td', {}, when(s.fetched_at)))), 'No source recorded.'),
+    q.related.length ? [h('h2', {}, 'Similar questions'), table(['Question', 'How'], q.related.map(r => h('tr', { class: 'clickable', onclick: () => { location.hash = `question/${r.id}`; } }, h('td', {}, h('button', { class: 'row-link', type: 'button' }, r.text)), h('td', {}, r.kind))))] : null,
+    h('h2', {}, 'History'),
+    actionsTable(history),
+  ];
+}
+
+async function viewNew() {
+  const box = h('textarea', { id: 'nAnswers', required: true, 'aria-describedby': 'nHelp', style: 'min-height:200px' });
+  return [
+    h('p', {}, h('a', { href: '#questions' }, '← All questions')),
+    h('h1', {}, 'Add a question'),
+    h('form', { class: 'panel stack', onsubmit: e => {
+      e.preventDefault();
+      const answers = parseAnswers(box.value);
+      if (!answers.length) return toast('Add at least one answer', true);
+      act(e.submitter, () => api('createQuestion', { text: $('#nText').value, category: $('#nCat').value, difficulty: Number($('#nDiff').value), answers, sourceReference: $('#nSource').value, notes: $('#nNotes').value }),
+        r => `Created with ${r.added} answers${r.related.length ? `. Similar to ${r.related.length} existing question(s)` : ''}. It starts as pending.`)
+        .then(r => { if (r) location.hash = `question/${r.id}`; });
+    } },
+      h('div', { class: 'field' }, h('label', { for: 'nText' }, 'Question (8 to 120 characters, usually starting with "Name")'), h('input', { id: 'nText', required: true, maxlength: 120, placeholder: 'Name a gemstone' })),
+      h('div', { class: 'row' },
+        h('div', { class: 'field' }, h('label', { for: 'nCat' }, 'Category'), categorySelect('nCat', categories[0]?.slug)),
+        h('div', { class: 'field' }, h('label', { for: 'nDiff' }, 'Difficulty'), h('select', { id: 'nDiff' }, [1, 2, 3].map(d => h('option', { value: d, selected: d === 2 }, DIFF[d]))))),
+      h('div', { class: 'field' }, h('label', { for: 'nAnswers' }, 'Answers'), box, h('p', { class: 'note', id: 'nHelp' }, answersHelp)),
+      h('div', { class: 'field' }, h('label', { for: 'nSource' }, 'Where the answers come from (optional)'), h('input', { id: 'nSource', placeholder: 'A link or a book' })),
+      h('div', { class: 'field' }, h('label', { for: 'nNotes' }, 'Notes for editors (optional)'), h('input', { id: 'nNotes' })),
+      h('div', {}, h('button', { class: 'btn btn-main', type: 'submit' }, 'Create question'))),
+  ];
+}
+
+// ---------------------------------------------------------------- review
+const REVIEW_KINDS = [['generated_question', 'AI-generated'], ['unrecognised_answer', 'Player answers'], ['imported_answers', 'Wikidata changes']];
+
+async function viewReview(kind = 'generated_question') {
+  if (!REVIEW_KINDS.some(([k]) => k === kind)) kind = 'generated_question';
+  const items = await api('listReview', { kind, limit: 100 });
+  const done = () => { refreshReviewCount(); route(); };
+  const tabs = h('div', { class: 'actions', role: 'tablist', style: 'margin-bottom:14px' },
+    REVIEW_KINDS.map(([k, label]) => h('button', { class: `btn btn-small ${k === kind ? 'btn-main' : ''}`, type: 'button', role: 'tab', 'aria-selected': String(k === kind), onclick: () => { location.hash = `review/${k}`; } }, label)));
+  let list;
+  if (kind === 'generated_question') list = items.map(it => generatedItem(it, done));
+  else if (kind === 'unrecognised_answer') list = await Promise.all(items.map(it => unrecognisedItem(it, done)));
+  else list = items.map(it => importedItem(it, done));
+  return [h('h1', {}, 'Review'), tabs, list.length ? list : h('p', { class: 'empty' }, 'Nothing waiting. Nice.')];
+}
+
+function generatedItem(it, done) {
+  const p = it.payload || {};
+  const v = p.verification;
+  return h('article', { class: 'item' },
+    h('div', { class: 'item-head' }, h('b', {}, it.question || '(deleted question)'), h('span', { class: 'muted' }, `${p.model || 'AI'} · ${when(it.created_at)}`)),
+    (p.warnings || []).length ? h('ul', { class: 'reasons warn' }, p.warnings.map(w => h('li', {}, w))) : h('p', { class: 'muted', style: 'margin:0' }, 'No warnings from the checks.'),
+    v ? h('p', { class: v.share < 0.5 ? 'warn' : 'muted', style: 'margin:0' }, `Wikidata confirmed ${Math.round((v.share || 0) * 100)}% of the answers.`) : null,
+    (p.related || []).length ? h('p', { class: 'warn', style: 'margin:0' }, `Similar to: ${p.related.map(r => r.text).join('; ')}`) : null,
+    h('div', { class: 'actions' },
+      h('a', { class: 'btn btn-small btn-quiet', href: `#question/${it.question_id}` }, 'Check answers first'),
+      h('button', { class: 'btn btn-small btn-good', type: 'button', onclick: e => act(e.currentTarget, () => api('resolveGenerated', { itemId: it.id, decision: 'approve' }), 'Approved').then(r => r && done()) }, 'Approve'),
+      h('button', { class: 'btn btn-small btn-danger', type: 'button', onclick: e => act(e.currentTarget, () => api('resolveGenerated', { itemId: it.id, decision: 'reject' }), 'Rejected').then(r => r && done()) }, 'Reject')));
+}
+
+async function unrecognisedItem(it, done) {
+  const p = it.payload || {};
+  const closest = p.closest || [];
+  const tier = h('select', { 'aria-label': 'Tier for the new answer' }, TIERS.map((t, i) => h('option', { value: i, selected: i === 3 }, t)));
+  return h('article', { class: 'item' },
+    h('div', { class: 'item-head' }, h('b', {}, `“${it.sample_text}”`), h('span', { class: 'muted' }, `${it.occurrences} time${it.occurrences === 1 ? '' : 's'}`)),
+    h('p', { class: 'muted', style: 'margin:0' }, 'For ', h('a', { href: `#question/${it.question_id}` }, it.question || 'a deleted question'),
+      p.reason ? ` · ${{ close_to_known_answer: 'close to a known answer', answer_pending_review: 'matches an answer waiting for review', given_by_several_players: 'given by several players' }[p.reason] || p.reason}` : ''),
+    h('div', { class: 'actions' },
+      closest.map(c => h('button', { class: 'btn btn-small', type: 'button', onclick: e => act(e.currentTarget, () => api('acceptAsAlias', { itemId: it.id, answerId: c.answerId }), r => `Added as a spelling of ${c.answer}. ${r.regraded} past answer(s) now count.`).then(r => r && done()) }, `Spelling of “${c.answer}”`)),
+      h('span', { class: 'actions' }, tier, h('button', { class: 'btn btn-small btn-good', type: 'button', onclick: e => act(e.currentTarget, () => api('acceptAsNewAnswer', { itemId: it.id, tier: Number(tier.value) }), 'Added as a new answer').then(r => r && done()) }, 'New answer')),
+      h('button', { class: 'btn btn-small btn-danger', type: 'button', onclick: e => act(e.currentTarget, () => api('rejectAnswer', { itemId: it.id }), 'Rejected. It won\'t be raised again.').then(r => r && done()) }, 'Not correct')));
+}
+
+function importedItem(it, done) {
+  const p = it.payload || {};
+  const box = (name, value, label) => h('label', {}, h('input', { type: 'checkbox', name, value, checked: true }), label);
+  const form = h('form', { class: 'stack', onsubmit: e => {
+    e.preventDefault();
+    const picked = n => [...form.querySelectorAll(`input[name="${n}"]:checked`)].map(i => Number(i.value));
+    act(e.submitter, () => api('resolveImported', { itemId: it.id, activate: picked('a'), aliases: picked('s'), tiers: picked('t') }),
+      r => `Switched on ${r.activated}, added ${r.aliases} spellings, changed ${r.tiers} tiers`).then(r => r && done());
+  } },
+    (p.new_answers || []).length ? [h('h3', {}, 'New answers (switched off until you tick them)'), h('div', { class: 'checks' }, p.new_answers.map(a => box('a', a.id, a.canonical || `Answer ${a.id}`)))] : null,
+    (p.proposed_aliases || []).length ? [h('h3', {}, 'New spellings'), h('div', { class: 'checks' }, p.proposed_aliases.map((a, i) => box('s', i, `${a.alias} (for answer ${a.canonical || a.answer_id})`)))] : null,
+    (p.proposed_tiers || []).length ? [h('h3', {}, 'Tier changes'), h('div', { class: 'checks' }, p.proposed_tiers.map(t => box('t', t.answer_id, `${t.canonical}: ${TIERS[t.from] ?? 'none'} → ${TIERS[t.to]}`)))] : null,
+    (p.no_longer_returned || []).length ? [h('h3', {}, 'No longer listed by Wikidata (not changed)'), h('p', { class: 'muted', style: 'margin:0' }, p.no_longer_returned.map(m => m.canonical).join(', '))] : null,
+    h('div', {}, h('button', { class: 'btn btn-main btn-small', type: 'submit' }, 'Apply ticked changes')));
+  return h('article', { class: 'item' }, h('div', { class: 'item-head' }, h('a', { href: `#question/${it.question_id}` }, h('b', {}, it.question || 'Question')), h('span', { class: 'muted' }, when(it.created_at))), form);
+}
+
+// ---------------------------------------------------------------- insights
+async function viewInsights() {
+  const [rep, low] = await Promise.all([api('repetitive'), api('lowQuality')]);
+  const link = (id, textValue) => h('a', { href: `#question/${id}` }, textValue);
+  return [
+    h('h1', {}, 'Insights'),
+    h('h2', {}, 'Needs work'),
+    h('p', { class: 'muted' }, 'Questions with signs of trouble, worst first.'),
+    table(['Question', 'Status', 'Why'], low.map(q => h('tr', {}, h('td', {}, link(q.id, q.text), h('div', { class: 'muted' }, q.category)), h('td', {}, statusChip(q.status)),
+      h('td', {}, h('ul', { class: 'reasons' }, q.reasons.map(r => h('li', {}, r.text)))))), 'No problems found.'),
+    h('h2', {}, `Played most (last ${rep.windowDays} days)`),
+    table(['Question', 'Category', { label: 'Uses', num: true }, 'Last'], rep.mostUsed.map(q => h('tr', {}, h('td', {}, link(q.id, q.text)), h('td', {}, q.category), h('td', { class: 'num' }, q.uses), h('td', {}, q.last))), 'Nothing played yet.'),
+    h('h2', {}, 'Live questions that repeat each other'),
+    table(['Question', 'Question', 'How'], rep.relatedLive.map(r => h('tr', {}, h('td', {}, link(r.a_id, r.a_text)), h('td', {}, link(r.b_id, r.b_text)),
+      h('td', {}, { duplicate: 'Duplicate', overlap: 'Same answers', variant: 'Similar wording' }[r.kind] || r.kind))), 'No live pairs. Good.'),
+  ];
+}
+
+// ---------------------------------------------------------------- AI batches
+function jobsTable(jobs) {
+  return table(['#', 'Status', 'Category', { label: 'Created', num: true }, 'Model', 'When', 'Error'], jobs.map(j => h('tr', {},
+    h('td', {}, j.id), h('td', {}, j.status), h('td', {}, j.category || 'auto'), h('td', { class: 'num' }, j.created),
+    h('td', {}, j.model || '–'), h('td', {}, when(j.finished_at || j.created_at)), h('td', { class: j.error ? 'bad' : '' }, j.error || ''))), 'No batches yet.');
+}
+
+async function viewAi() {
+  const jobs = await api('listJobs');
+  const isAdmin = me.role === 'admin';
+  return [
+    h('h1', {}, 'AI batches'),
+    h('p', { class: 'muted' }, 'Gemini suggests new questions in a batch. Every suggestion is checked, then waits in Review for an editor; nothing goes live by itself. Queued batches run within the hour.'),
+    isAdmin ? h('form', { class: 'panel row', onsubmit: e => {
+      e.preventDefault();
+      act(e.submitter, () => api('queueBatch', { category: $('#aiCat').value || null, count: Number($('#aiCount').value) }), r => `Batch #${r.jobId} queued`).then(r => r && route());
+    } },
+      h('div', { class: 'field' }, h('label', { for: 'aiCat' }, 'Category'), categorySelect('aiCat', '', { any: true })),
+      h('div', { class: 'field' }, h('label', { for: 'aiCount' }, 'Questions'), h('input', { id: 'aiCount', type: 'number', min: 1, max: 20, value: 5, style: 'width:90px' })),
+      h('button', { class: 'btn btn-main', type: 'submit' }, 'Queue a batch')) : h('p', { class: 'note' }, 'Only full admins can start batches.'),
+    h('h2', {}, 'Recent batches'),
+    jobsTable(jobs),
+  ];
+}
+
+// ---------------------------------------------------------------- import / export
+async function viewData() {
+  const isAdmin = me.role === 'admin';
+  const file = h('input', { id: 'dsFile', type: 'file', accept: '.json,application/json', required: true });
+  const out = h('div', {});
+  const exportStatus = h('select', { id: 'exStatus' }, h('option', { value: '' }, 'Playable (approved and published)'), Object.entries(STATUS_LABEL).map(([k, v]) => h('option', { value: k }, v)));
+  return [
+    h('h1', {}, 'Import & export'),
+    h('section', { class: 'panel stack' },
+      h('h2', {}, 'Export'),
+      h('p', { class: 'muted', style: 'margin:0' }, 'Downloads questions with their answers, tiers and spellings as JSON. The same file can be imported again.'),
+      h('div', { class: 'row' }, h('div', { class: 'field' }, h('label', { for: 'exStatus' }, 'Which questions'), exportStatus),
+        h('button', { class: 'btn btn-main', type: 'button', onclick: e => act(e.currentTarget, async () => {
+          const data = await api('exportQuestions', { status: exportStatus.value || undefined });
+          const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+          const a = h('a', { href: URL.createObjectURL(blob), download: `delve-questions-${new Date().toISOString().slice(0, 10)}.json` });
+          document.body.append(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+          return data;
+        }, d => `Exported ${d.length} questions`) }, 'Download JSON'))),
+    isAdmin ? h('form', { class: 'panel stack', onsubmit: async e => {
+      e.preventDefault();
+      const f = file.files[0];
+      if (!f) return;
+      if (f.size > 4_500_000) return toast('That file is too big. Split it into smaller files.', true);
+      let questions;
+      try { questions = JSON.parse(await f.text()); } catch { return toast('That file isn\'t valid JSON', true); }
+      if (!Array.isArray(questions)) questions = questions?.questions;
+      const r = await act(e.submitter, () => api('importDataset', { questions, reference: $('#dsRef').value, license: $('#dsLic').value, attribution: $('#dsAttr').value }),
+        r => `Imported ${r.created.length}, ${r.failed.length} skipped`);
+      if (!r) return;
+      out.replaceChildren(
+        h('h3', {}, `Imported ${r.created.length}. They are waiting in Questions with status Reviewing.`),
+        r.created.some(c => c.related.length) ? h('p', { class: 'warn' }, 'Some look like questions you already have; check before approving.') : null,
+        table(['#', 'Question', { label: 'Answers', num: true }, 'Similar to'], r.created.map(c => h('tr', {}, h('td', {}, c.index + 1), h('td', {}, h('a', { href: `#question/${c.id}` }, c.text)), h('td', { class: 'num' }, c.answers), h('td', {}, c.related.map(x => x.text).join('; ')))), 'None imported.'),
+        r.failed.length ? [h('h3', {}, 'Skipped'), table(['#', 'Question', 'Why'], r.failed.map(x => h('tr', {}, h('td', {}, x.index + 1), h('td', {}, x.text || '–'), h('td', { class: 'bad' }, x.error))))] : null);
+    } },
+      h('h2', {}, 'Import a verified dataset'),
+      h('p', { class: 'muted', style: 'margin:0' }, 'A JSON list of questions in the export format: text, category, difficulty, and answers (each a name, or { canonical, tier, aliases }). Up to 500 at a time. Every imported question waits for review.'),
+      h('div', { class: 'field' }, h('label', { for: 'dsFile' }, 'Dataset file'), file),
+      h('div', { class: 'field' }, h('label', { for: 'dsRef' }, 'Where it comes from (required)'), h('input', { id: 'dsRef', required: true, placeholder: 'A link or publication' })),
+      h('div', { class: 'row' },
+        h('div', { class: 'field grow' }, h('label', { for: 'dsLic' }, 'Licence'), h('input', { id: 'dsLic', placeholder: 'e.g. CC0, CC BY 4.0' })),
+        h('div', { class: 'field grow' }, h('label', { for: 'dsAttr' }, 'Attribution'), h('input', { id: 'dsAttr' }))),
+      h('div', {}, h('button', { class: 'btn btn-main', type: 'submit' }, 'Import'))) : h('p', { class: 'note' }, 'Only full admins can import datasets.'),
+    out,
+  ];
+}
+
+// ---------------------------------------------------------------- activity
+const ACTION_LABEL = {
+  create_question: 'Created question', update_question: 'Edited question', set_status: 'Changed status', delete_question: 'Deleted question',
+  add_answers: 'Added answers', add_alias: 'Added spelling', remove_answer: 'Switched answer off', restore_answer: 'Switched answer on',
+  accept_as_alias: 'Accepted as spelling', accept_as_answer: 'Accepted as answer', reject_answer: 'Rejected answer',
+  approve_generated: 'Approved AI question', reject_generated: 'Rejected AI question', resolve_import: 'Applied import changes',
+  import_dataset: 'Imported dataset', queue_ai_batch: 'Queued AI batch',
+};
+function describe(a) {
+  const d = a.details || {};
+  if (a.action === 'set_status') return `${d.from} → ${d.to}`;
+  if (a.action === 'update_question') return Object.keys(d.changed || {}).join(', ');
+  if (a.action === 'import_dataset') return `${d.created} created, ${d.failed} skipped · ${d.reference}`;
+  if (a.action === 'add_alias' || a.action === 'accept_as_alias') return d.alias || '';
+  if (a.action === 'accept_as_answer') return d.canonical || '';
+  return '';
+}
+function actionsTable(rows) {
+  return table(['When', 'Who', 'What', 'Details'], rows.map(a => h('tr', {},
+    h('td', {}, when(a.created_at)), h('td', {}, a.actor || (a.actor_id ? a.actor_id.slice(0, 8) : 'system')),
+    h('td', {}, ACTION_LABEL[a.action] || a.action,
+      a.target_type === 'question' && a.target_id && !location.hash.startsWith('#question/') ? [' · ', h('a', { href: `#question/${a.target_id}` }, 'open')] : null),
+    h('td', { class: 'muted' }, describe(a)))), 'No activity yet.');
+}
+
+async function viewActivity() {
+  return [h('h1', {}, 'Activity'), h('p', { class: 'muted' }, 'Every change made from the dashboard, newest first.'), actionsTable(await api('listActions', { limit: 200 }))];
+}
+
+start();

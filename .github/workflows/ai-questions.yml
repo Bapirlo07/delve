@@ -1,11 +1,13 @@
 name: AI question batches
 
 # Asks Gemini for new questions and saves them as pending, for an admin to review. Nothing
-# generated is published automatically. Runs any batches queued from the admin dashboard, then
-# one new batch for the category with the fewest playable questions.
+# generated is published automatically. Weekly: runs any batches queued from the admin dashboard,
+# then one new batch for the category with the fewest playable questions. Hourly: only the
+# queued batches, so a batch queued from the dashboard runs within the hour (no queue, no calls).
 on:
   schedule:
     - cron: '0 4 * * 3'
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       category:
@@ -47,6 +49,7 @@ jobs:
           CATEGORY: ${{ inputs.category }}
           COUNT: ${{ inputs.count }}
           DRY_RUN: ${{ inputs.dry_run }}
+          QUEUED_ONLY: ${{ github.event.schedule == '17 * * * *' }}
         run: |
           CATEGORY="$(echo "$CATEGORY" | xargs)"
           COUNT="$(echo "$COUNT" | xargs)"
@@ -60,6 +63,7 @@ jobs:
           fi
           ARGS=()
           if [ "$DRY_RUN" = "true" ]; then ARGS+=(--local); fi
+          if [ "$QUEUED_ONLY" = "true" ]; then ARGS+=(--queued-only); fi
           if [ -n "$CATEGORY" ]; then ARGS+=(--category "$CATEGORY"); fi
           if [ -n "$COUNT" ]; then ARGS+=(--count "$COUNT"); fi
           deno task generate-questions "${ARGS[@]}"
