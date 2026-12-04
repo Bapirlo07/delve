@@ -309,19 +309,31 @@ export async function practicePicks(db, { playerId, count = 7 }) {
 // A day's file is rewritten unless it already came from that same locked challenge; files left by
 // the old Wikidata generator are replaced. With force, every file is rewritten.
 // io: { read(day) -> text | null, write(day, text) } so callers decide where files live.
-export async function syncDailyFiles(db, io, { force = false, since = null } = {}) {
-  const from = since || addDays(await currentDay(db), -1);
+//
+// The files are public, and the game plays the current day through the server, which never sends
+// answers before a prompt is answered. So a day's file only carries its answers once the day is
+// over; today's and upcoming files list the prompts alone. (Offline, the game then plays its
+// built-in bank on those days, since it can't check answers it doesn't have.) Yesterday's file is
+// rewritten with its answers once the day has passed.
+// `today` (YYYY-MM-DD) is for tests; normally it's the current challenge day.
+export async function syncDailyFiles(db, io, { force = false, since = null, today: asOf = null } = {}) {
+  const today = asOf || await currentDay(db);
+  const from = since || addDays(today, -1);
   const { rows } = await db.query(
     `select to_char(day, 'YYYY-MM-DD') as day from daily_challenges where status <> 'scheduled' and day >= $1 order by day`, [from]);
   const written = [];
   for (const { day } of rows) {
-    const file = await challengeToDailyFile(db, day);
+    const full = await challengeToDailyFile(db, day);
+    const answers = day < today;
+    const file = answers
+      ? { ...full, answers: true }
+      : { ...full, answers: false, prompts: full.prompts.map(({ id, q, src }) => ({ id, q, src })) };
     if (!force) {
       const existing = await io.read(day);
       let same = false;
       try {
         const old = existing ? JSON.parse(existing) : null;
-        same = !!old && old.prompts?.length === file.prompts.length
+        same = !!old && old.answers === answers && old.prompts?.length === file.prompts.length
           && old.prompts.every((p, i) => p.src === 'database' && p.id === file.prompts[i].id);
       } catch { same = false; }
       if (same) continue;

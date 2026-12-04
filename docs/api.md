@@ -1,6 +1,6 @@
 # Delve API
 
-Three Supabase Edge Functions serve the game and the admin dashboard: `daily`, `raid` and `admin`. Both take a `POST` with a JSON body naming an `action`, and answer JSON. The engine modules they call are listed at the end, for tools and tests.
+Three Supabase Edge Functions serve the game and the admin dashboard: `daily`, `raid` and `admin`. All three take a `POST` with a JSON body naming an `action`, and answer JSON. The engine modules they call are listed at the end, for tools and tests.
 
 ## Calling a function
 

@@ -27,6 +27,11 @@
   function dayKey(d = new Date()) {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
+  // The day before a YYYY-MM-DD key, as a key (date arithmetic only, no time zone involved).
+  function prevDayKey(key) {
+    const t = Date.parse(`${key}T00:00:00Z`) - 864e5;
+    return new Date(t).toISOString().slice(0, 10);
+  }
   function dayNum(d = new Date()) {
     return Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(2026, 0, 1)) / 864e5);
   }
@@ -256,10 +261,13 @@
   function refreshHome() {
     const s = stats();
     $('#statBest').textContent = s.best;
-    const yest = dayKey(new Date(Date.now() - 864e5));
-    $('#statStreak').textContent = (s.lastDaily === dayKey() || s.lastDaily === yest) ? s.streak : 0;
+    // Days are the server's when played online, the device's otherwise; they differ by at most
+    // one around midnight, so a streak counts until the day after the last one played.
+    const today = dayKey();
+    const live = s.lastDaily && (s.lastDaily >= prevDayKey(today));
+    $('#statStreak').textContent = live ? s.streak : 0;
     $('#statPlayed').textContent = s.played;
-    const rec = store.get('daily.' + dayKey(), null);
+    const rec = store.get('daily.' + today, null) || (s.lastDaily && s.lastDaily > today ? store.get('daily.' + s.lastDaily, null) : null);
     $('#dailySub').textContent = rec ? `Done · ${rec.depth} steps · See your result` : `7 prompts · ${SECONDS} seconds each`;
   }
 
@@ -268,7 +276,9 @@
 
   async function startRun(kind) {
     Sfx.unlock();
-    if (kind === 'daily') {
+    // Offline, today is the device's date. Online, it is the server's day, which may differ
+    // around midnight, so that check waits until the server has said which day it is.
+    if (kind === 'daily' && !(window.DelveOnline && window.DelveOnline.available())) {
       const rec = store.get('daily.' + dayKey(), null);
       if (rec) { showRecord(rec, 'daily'); return; }
     }
@@ -305,6 +315,12 @@
       return;
     }
     me.prompts = result.prompts;
+    if (kind === 'daily') {
+      // The day this run belongs to: the server's when online, the device's otherwise.
+      const key = me.prompts.daily ? me.prompts.daily.day : dayKey();
+      const rec = store.get('daily.' + key, null);
+      if (rec) { ui.play.classList.remove('entering'); run = null; showRecord(rec, 'daily'); return; }
+    }
     if (me.prompts.daily) {
       me.day = me.prompts.daily;
       // Answers already given today on the server (an interrupted run, or another device) stand.
@@ -393,17 +409,13 @@
     let finds = null;
     let lost = false;
     if (p.server) {
-      // The server checks and scores the answer; the game only shows what it says.
-      ui.err.textContent = 'Checking…';
-      try {
-        const r = await window.DelveOnline.submit({ challengeId: p.server.challengeId, questionId: p.server.questionId, answer: raw || '' });
-        if (r.result.outcome === 'correct' && Number.isInteger(r.result.tier)) hit = { display: r.result.display, tier: r.result.tier, pts: r.result.points };
-        finds = Array.isArray(r.finds) ? r.finds.map(f => ({ d: String(f.answer), tier: Math.min(3, Math.max(0, f.tier | 0)) })) : [];
-      } catch {
-        lost = true;
-      }
-      ui.err.textContent = '';
+      // The server checks and scores the answer; the game only shows what it says. If it can't
+      // be reached, the player can try again: resending is safe, because the server keeps the
+      // first answer it received for a prompt and returns that.
+      let r = await serverJudge(p, raw);
+      while (!r && !me.cancelled && await askRetry()) r = await serverJudge(p, raw);
       if (me.cancelled) return;
+      if (r) ({ hit, finds } = r); else lost = true;
     } else {
       hit = raw ? judge(p, raw) : null;
     }
@@ -457,12 +469,47 @@
     cont.scrollIntoView({ block: 'nearest', behavior: settings.reducedMotion ? 'auto' : 'smooth' });
   }
 
+  async function serverJudge(p, raw) {
+    ui.err.textContent = 'Checking…';
+    try {
+      const r = await window.DelveOnline.submit({ challengeId: p.server.challengeId, questionId: p.server.questionId, answer: raw || '' });
+      const ok = r.result.outcome === 'correct' && Number.isInteger(r.result.tier);
+      return {
+        hit: ok ? { display: r.result.display, tier: r.result.tier, pts: r.result.points } : null,
+        finds: Array.isArray(r.finds) ? r.finds.map(f => ({ d: String(f.answer), tier: Math.min(3, Math.max(0, f.tier | 0)) })) : [],
+      };
+    } catch {
+      return null;
+    } finally {
+      ui.err.textContent = '';
+    }
+  }
+
+  // Asks whether to try sending the answer again. Resolves true for Try again, false for Skip.
+  function askRetry() {
+    ui.play.classList.add('showing-reveal');
+    ui.reveal.innerHTML = `<div class="verdict"><span class="badge t-miss">${Pix.icon('miss')}No connection</span></div>
+      <p class="you muted">Your answer couldn't reach the dungeon.</p>`;
+    return new Promise(resolve => {
+      const again = document.createElement('button');
+      again.className = 'btn btn-main btn-continue';
+      again.textContent = 'Try again';
+      const skip = document.createElement('button');
+      skip.className = 'btn btn-quiet btn-continue';
+      skip.textContent = 'Skip this answer';
+      again.addEventListener('click', () => { Sfx.click(); resolve(true); });
+      skip.addEventListener('click', () => { Sfx.click(); resolve(false); });
+      ui.reveal.append(again, skip);
+      again.focus({ preventScroll: true });
+    });
+  }
+
   function renderReveal(p, hit, raw, serverFinds = null, lost = false) {
     ui.play.classList.add('showing-reveal');
     let head;
     if (lost) {
       head = `<div class="verdict"><span class="badge t-miss">${Pix.icon('miss')}No connection</span></div>
-        <p class="you muted">This answer couldn't be checked, so it scores nothing.</p>`;
+        <p class="you muted">This answer wasn't checked, so it scores nothing.</p>`;
       ui.reveal.innerHTML = head;
       return;
     }
@@ -476,19 +523,19 @@
     }
     const finds = serverFinds || rarest(p, hit ? hit.display : '');
     const cards = finds.map((f, i) => `<div class="card" style="--i:${i}">${Pix.icon(TIERS[f.tier].id)}<span>${esc(f.d)}</span></div>`).join('');
-    ui.reveal.innerHTML = `${head}<p class="rare-h">Rarest finds</p><div class="cards">${cards}</div>`;
+    ui.reveal.innerHTML = finds.length ? `${head}<p class="rare-h">Rarest finds</p><div class="cards">${cards}</div>` : head;
   }
 
   function finishRun() {
-    const rec = { date: dayKey(), n: run.day ? run.day.n : dayNum() + 1, kind: run.kind, depth: run.depth, results: run.results, online: !!run.day };
+    const key = run.day ? run.day.day : dayKey();
+    const rec = { date: key, n: run.day ? run.day.n : dayNum() + 1, kind: run.kind, depth: run.depth, results: run.results, online: !!run.day };
     const s = stats();
     s.played += 1;
     s.best = Math.max(s.best, run.depth);
     if (run.kind === 'daily') {
-      const yest = dayKey(new Date(Date.now() - 864e5));
-      if (s.lastDaily !== dayKey()) s.streak = s.lastDaily === yest ? s.streak + 1 : 1;
-      s.lastDaily = dayKey();
-      store.set('daily.' + dayKey(), rec);
+      if (s.lastDaily !== key) s.streak = s.lastDaily === prevDayKey(key) ? s.streak + 1 : 1;
+      if (!s.lastDaily || key > s.lastDaily) s.lastDaily = key;
+      store.set('daily.' + key, rec);
     }
     store.set('stats', s);
     Sfx.finish();

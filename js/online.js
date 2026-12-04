@@ -19,8 +19,12 @@
     }
   }
 
-  let session = null;
-  try { session = JSON.parse(localStorage.getItem(SESSION)); } catch { session = null; }
+  // The session as stored, which another open tab may have refreshed since this one read it.
+  function stored() {
+    try { return JSON.parse(localStorage.getItem(SESSION)); } catch { return null; }
+  }
+  const valid = s => !!s && s.expires_at - 60 > Date.now() / 1000;
+  let session = stored();
   function save(s) {
     session = s;
     try { if (s) localStorage.setItem(SESSION, JSON.stringify(s)); else localStorage.removeItem(SESSION); } catch { /* private mode */ }
@@ -62,12 +66,25 @@
     if (pending) return pending;
     pending = (async () => {
       try {
+        // Another tab may already have refreshed the session: use its copy.
+        const other = stored();
+        if (!fresh && valid(other)) { session = other; return session.access_token; }
+        if (other) session = other;
         if (session && session.refresh_token) {
           try {
             save(await auth('token?grant_type=refresh_token', { refresh_token: session.refresh_token }));
             return session.access_token;
           } catch (e) {
             if (e.code === 'network' || e.status >= 500) throw e;
+            // Refresh tokens work once: if another tab used this one a moment ago, its new
+            // session is in storage. Only when there's none is this account really gone.
+            const newer = stored();
+            if (newer && newer.refresh_token !== session.refresh_token) {
+              session = newer;
+              if (valid(newer)) return newer.access_token;
+              save(await auth('token?grant_type=refresh_token', { refresh_token: newer.refresh_token }));
+              return session.access_token;
+            }
             save(null); // the server no longer accepts this session: start a new account
           }
         }
