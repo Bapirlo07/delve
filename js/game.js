@@ -533,8 +533,12 @@
     s.played += 1;
     s.best = Math.max(s.best, run.depth);
     if (run.kind === 'daily') {
-      if (s.lastDaily !== key) s.streak = s.lastDaily === prevDayKey(key) ? s.streak + 1 : 1;
-      if (!s.lastDaily || key > s.lastDaily) s.lastDaily = key;
+      // Only a day after the last one counted moves the streak. A day already counted, or an
+      // earlier one (the server's day can trail the device's around midnight), leaves it alone.
+      if (!s.lastDaily || key > s.lastDaily) {
+        s.streak = s.lastDaily === prevDayKey(key) ? s.streak + 1 : 1;
+        s.lastDaily = key;
+      }
       store.set('daily.' + key, rec);
     }
     store.set('stats', s);

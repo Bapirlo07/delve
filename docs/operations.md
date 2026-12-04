@@ -23,7 +23,7 @@ What keeps it fast:
 - **One indexed lookup per answer.** Every written form of every answer is a row in `answer_aliases`, unique on `(question_id, alias_norm)`. `tests/performance.test.js` checks that this lookup and the other per-answer lookups use indexes: daily and Raid duplicates, other players' unknown answers, rarity counts, Raid rooms, players and questions, and rate-limit counters.
 - **Nothing external during play.** Validation, scoring and Raids read only local tables. Wikidata, Wikipedia and Gemini are called by background jobs (GitHub Actions), never while a timer runs.
 - **Scoring is computed ahead.** Daily challenges are scheduled and locked the day before, and Raid rounds lock their scoring as they open, so answering never waits on a rarity calculation.
-- **Daily files are cached.** The game reads `data/daily/<day>.json` from the site and the service worker, and plays offline with the built-in bank.
+- **Offline play is cached.** The game and its built-in bank are kept by the service worker. Past days' files (`data/daily/<day>.json`) include their answers; today's and upcoming files list prompts only, so offline on those days the game plays the built-in bank.
 
 ## Reliability
 
