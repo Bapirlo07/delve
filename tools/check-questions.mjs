@@ -52,7 +52,7 @@ if (r.status === 'skipped') {
   console.log(r.reason);
   Deno.exit(0);
 }
-console.log(`Answers:   ${r.answers.checked} checked, ${r.answers.autoAccepted} accepted as spellings, ${r.answers.autoRejected} rejected as nonsense`);
+console.log(`Answers:   ${r.answers.checked} checked, ${r.answers.autoAccepted} accepted as spellings, ${r.answers.autoRejected} rejected as nonsense, ${r.answers.retried} waiting for the AI again`);
 console.log(`Questions: ${r.questions.checked} checked, ${r.questions.autoRejected} rejected as duplicates`);
 console.log(`Health:    ${r.health.flagged} live questions need work, ${r.health.reported} newly reported, ${r.health.cleared} fine again`);
 for (const e of r.errors) console.log(`  error: ${e}`);

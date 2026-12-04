@@ -6,7 +6,8 @@
 //   questions  questions waiting for approval (AI-made, imported or typed in): wrong or missing
 //              answers, odd tiers, unclear wording, duplicates
 //   health     live questions players struggle with: few correct answers, many unmatched
-//              answers, everyone giving the same answer, or a correct answer the bank keeps missing
+//              answers, everyone giving the same answer, or an answer several different players
+//              typed that the bank doesn't accept
 //
 // It only acts by itself in clear-cut cases, each switchable in scoring_config 'checker':
 //   auto_spelling    accept a typed answer as a spelling of a known answer, when the spelling is
@@ -32,6 +33,7 @@ const CONFIDENCE = ['high', 'medium', 'low'];
 const ANSWER_VERDICTS = ['spelling', 'new_answer', 'wrong', 'nonsense', 'unsure'];
 const QUESTION_VERDICTS = ['approve', 'fix', 'reject', 'unsure'];
 const HEALTH_CODES = ['hard_to_answer', 'many_unmatched', 'one_answer'];
+const MAX_TRIES = 3; // runs an answer is asked about again when the AI gives no verdict
 
 async function checkerConfig(q) {
   const { rows } = await q.query(`select value from scoring_config where key = 'checker'`);
@@ -55,7 +57,7 @@ const strList = (v, max = 20) => (Array.isArray(v) ? v : []).map(x => str(x, 80)
 async function previousChecks(db, type, ids) {
   if (!ids.length) return new Map();
   const { rows } = await db.query(
-    `select target_id, fingerprint, verdict, acted from bot_checks where target_type = $1 and target_id = any($2::text[])`,
+    `select target_id, fingerprint, verdict, acted, details from bot_checks where target_type = $1 and target_id = any($2::text[])`,
     [type, `{${ids.map(i => `"${i}"`).join(',')}}`]);
   return new Map(rows.map(r => [r.target_id, r]));
 }
@@ -81,7 +83,6 @@ export function looksLikeNonsense(norm) {
   if (!/[\p{L}\p{N}]/u.test(s)) return true;          // no letters or digits at all
   if (/^(\p{L})\1{3,}$/u.test(s)) return true;         // aaaa (letters only: 1111 can be a year)
   if (/^[a-z]+$/.test(s)) {
-    if (s.length >= 5 && !/[aeiouy]/.test(s)) return true; // sdfghj
     if (s.length >= 4 && KEYBOARD_ROWS.some(r => r.includes(s))) return true; // asdf, qwerty
     if (s.length >= 6 && /^(..?)\1{2,}.?$/.test(s)) return true; // hahaha, lololol
   }
@@ -193,31 +194,47 @@ async function checkAnswers(db, cfg, deps, out) {
        from question_review_queue r join questions q on q.id = r.question_id join categories c on c.id = q.category_id
       where r.kind = 'unrecognised_answer' and r.status = 'open'
       order by r.occurrences desc, r.id limit 500`);
-  const byQuestion = new Map();
+  const prev = await previousChecks(db, 'answer', items.map(i => String(i.id)));
+  const answersOf = new Map();
+  async function questionAnswers(questionId) {
+    if (!answersOf.has(questionId)) {
+      const { rows: answers } = await db.query(
+        `select a.id, a.canonical, a.active, array_agg(al.alias) as forms
+           from accepted_answers a join answer_aliases al on al.answer_id = a.id
+          where a.question_id = $1 group by a.id order by a.id`, [questionId]);
+      answersOf.set(questionId, {
+        answers,
+        index: createIndex(answers.map(a => ({ id: Number(a.id), display: a.canonical, active: a.active, forms: a.forms }))),
+        version: hash(answers.map(a => `${a.id}:${a.active}:${a.forms.length}`).join(',')),
+      });
+    }
+    return answersOf.get(questionId);
+  }
+
+  // New or changed items first; items the AI gave no verdict for are retried after them, up to
+  // MAX_TRIES runs, so they can't take the whole budget run after run.
+  const fresh = [], retry = [];
   for (const it of items) {
+    const { version } = await questionAnswers(it.question_id);
+    it.fingerprint = `${it.normalized}|${version}`;
+    const p = prev.get(String(it.id));
+    if (!p || p.fingerprint !== it.fingerprint) { it.tries = 0; fresh.push(it); }
+    else if (p.details?.retry && (Number(p.details.tries) || 0) < MAX_TRIES) { it.tries = Number(p.details.tries) || 0; retry.push(it); }
+  }
+  const chosen = [...fresh, ...retry].slice(0, cfg.max_items);
+  const byQuestion = new Map();
+  for (const it of chosen) {
     if (!byQuestion.has(it.question_id)) byQuestion.set(it.question_id, []);
     byQuestion.get(it.question_id).push(it);
   }
-  const prev = await previousChecks(db, 'answer', items.map(i => String(i.id)));
-  let budget = cfg.max_items;
 
-  for (const [questionId, group] of byQuestion) {
-    if (budget <= 0) break;
-    const { rows: answers } = await db.query(
-      `select a.id, a.canonical, a.active, array_agg(al.alias) as forms
-         from accepted_answers a join answer_aliases al on al.answer_id = a.id
-        where a.question_id = $1 group by a.id order by a.id`, [questionId]);
-    const index = createIndex(answers.map(a => ({ id: Number(a.id), display: a.canonical, active: a.active, forms: a.forms })));
-    const version = hash(answers.map(a => `${a.id}:${a.active}:${a.forms.length}`).join(','));
-    const todo = group.filter(it => prev.get(String(it.id))?.fingerprint !== `${it.normalized}|${version}`).slice(0, budget);
-    if (!todo.length) continue;
-    budget -= todo.length;
-
-    let ai = new Map(), model = null;
+  for (const [questionId, todo] of byQuestion) {
+    const { answers, index } = await questionAnswers(questionId);
+    let ai = new Map(), model = null, aiError = null;
     if (deps.gemini) {
       try {
         const live = answers.filter(a => a.active).map(a => ({ id: Number(a.id), canonical: a.canonical }));
-        const r = await deps.gemini.generateJson(answerPrompt({ text: group[0].text, category: group[0].category }, live, todo), ANSWER_SCHEMA, { temperature: 0 });
+        const r = await deps.gemini.generateJson(answerPrompt({ text: todo[0].text, category: todo[0].category }, live, todo), ANSWER_SCHEMA, { temperature: 0 });
         model = r.model;
         const ids = new Set(todo.map(t => Number(t.id)));
         const answerIds = new Set(live.map(a => a.id));
@@ -229,25 +246,36 @@ async function checkAnswers(db, cfg, deps, out) {
           ai.set(id, { verdict: x.verdict, answerId, confidence: CONFIDENCE.includes(x.confidence) ? x.confidence : 'low', reason: str(x.reason) });
         }
       } catch (e) {
-        out.errors.push(`answers for "${group[0].text}": ${e.message}`);
-        ai = null; // retried next run
+        aiError = e.message || String(e);
+        out.errors.push(`answers for "${todo[0].text}": ${aiError}`);
+        ai = new Map();
       }
     }
 
     for (const it of todo) {
       const id = Number(it.id);
-      const fingerprint = `${it.normalized}|${version}`;
-      const fromAi = ai?.get(id) || null;
-      if (deps.gemini && !fromAi) continue; // the AI was asked but gave nothing usable: try again next run
+      const fromAi = ai.get(id) || null;
+      // The AI was asked but gave nothing usable: the rules still give a verdict, and it's tried again.
+      const missed = !!deps.gemini && !fromAi;
+      const tries = missed ? it.tries + 1 : 0;
       const near = spellingOf(index, it.normalized);
       const details = { near: near ? { answerId: near.id, answer: near.display, distance: near.distance } : null, ai: fromAi };
+      if (missed) Object.assign(details, { retry: tries < MAX_TRIES, tries, aiError });
+      const noAi = missed
+        ? (tries < MAX_TRIES ? 'The AI gave no verdict yet; it will be asked again.' : `The AI gave no verdict after ${MAX_TRIES} tries.`)
+        : 'No AI check ran.';
       let verdict = 'unsure', confidence = 'low', summary = '', acted = null;
 
       if (looksLikeNonsense(it.normalized) && fromAi?.verdict !== 'spelling' && fromAi?.verdict !== 'new_answer') {
         verdict = 'nonsense'; confidence = 'high'; summary = 'Not a real attempt at an answer.';
+        if (missed) { details.retry = false; }
         if (cfg.auto_nonsense) {
-          await rejectItem(db, id, { actor: null, note: 'Question checker: not a real attempt' });
-          acted = 'rejected'; out.answers.autoRejected++;
+          try {
+            await rejectItem(db, id, { actor: null, note: 'Question checker: not a real attempt' });
+            acted = 'rejected'; out.answers.autoRejected++;
+          } catch (e) {
+            details.actError = e.message; // an editor got there first
+          }
         }
       } else if (fromAi) {
         verdict = fromAi.verdict; confidence = fromAi.confidence; summary = fromAi.reason;
@@ -268,28 +296,42 @@ async function checkAnswers(db, cfg, deps, out) {
         }
       } else if (near) {
         verdict = 'spelling'; confidence = 'medium'; details.suggestedAnswerId = near.id; details.suggestedAnswer = near.display;
-        summary = `${near.distance === 1 ? 'One letter' : 'Two letters'} off “${near.display}”. No AI check ran, so it wasn't accepted automatically.`;
+        summary = `${near.distance === 1 ? 'One letter' : 'Two letters'} off “${near.display}”. ${noAi} So it wasn't accepted automatically.`;
       } else {
-        summary = 'No AI check ran and it isn\'t close to a known answer.';
+        summary = `${noAi} It isn't close to a known answer.`;
       }
-      await saveCheck(db, { type: 'answer', id, fingerprint, verdict, confidence, summary, details, acted, model });
-      out.answers.checked++;
+      await saveCheck(db, { type: 'answer', id, fingerprint: it.fingerprint, verdict, confidence, summary, details, acted, model });
+      if (missed) out.answers.retried++;
+      else out.answers.checked++;
     }
   }
 }
 
 // ---------------------------------------------------------------- questions waiting for approval
-async function loadQuestion(db, id) {
-  const { rows: [q] } = await db.query(
-    `select q.id, q.text, q.status, c.slug as category from questions q join categories c on c.id = q.category_id where q.id = $1`, [id]);
-  if (!q) return null;
+// Every waiting question with its answers and related questions, in three queries.
+async function loadWaiting(db) {
+  const { rows: qs } = await db.query(
+    `select q.id, q.text, q.status, c.slug as category from questions q join categories c on c.id = q.category_id
+      where q.status in ('pending', 'reviewing') order by q.created_at, q.id limit 500`);
+  if (!qs.length) return [];
+  const ids = `{${qs.map(q => q.id).join(',')}}`;
   const { rows: answers } = await db.query(
-    `select id, canonical, provisional_tier, active from accepted_answers where question_id = $1 order by provisional_tier nulls last, id`, [id]);
+    `select question_id, id, canonical, provisional_tier, active from accepted_answers
+      where question_id = any($1::uuid[]) order by provisional_tier nulls last, id`, [ids]);
   const { rows: related } = await db.query(
-    `select q2.id, q2.text, q2.status, q2.answer_diversity, r.kind from question_relations r
-       join questions q2 on q2.id = case when r.question_id = $1 then r.related_id else r.question_id end
-      where (r.question_id = $1 or r.related_id = $1)`, [id]);
-  return { ...q, answers, related };
+    `select r.kind, qa.id as a_id, qa.text as a_text, qa.status as a_status, qa.answer_diversity as a_div,
+            qb.id as b_id, qb.text as b_text, qb.status as b_status, qb.answer_diversity as b_div
+       from question_relations r join questions qa on qa.id = r.question_id join questions qb on qb.id = r.related_id
+      where r.question_id = any($1::uuid[]) or r.related_id = any($1::uuid[])
+      order by r.question_id, r.related_id`, [ids]);
+  const byId = new Map(qs.map(q => [q.id, { ...q, answers: [], related: [] }]));
+  for (const a of answers) byId.get(a.question_id)?.answers.push(a);
+  for (const r of related) {
+    // Each side of a relation lists the other.
+    byId.get(r.a_id)?.related.push({ id: r.b_id, text: r.b_text, status: r.b_status, answer_diversity: r.b_div, kind: r.kind });
+    byId.get(r.b_id)?.related.push({ id: r.a_id, text: r.a_text, status: r.a_status, answer_diversity: r.a_div, kind: r.kind });
+  }
+  return [...byId.values()];
 }
 
 function questionRules(q, minAnswers) {
@@ -313,17 +355,14 @@ function questionRules(q, minAnswers) {
 }
 
 async function checkQuestions(db, cfg, deps, out) {
-  const { rows } = await db.query(
-    `select id from questions where status in ('pending', 'reviewing') order by created_at, id limit 500`);
-  const prev = await previousChecks(db, 'question', rows.map(r => r.id));
+  const waiting = await loadWaiting(db);
+  const prev = await previousChecks(db, 'question', waiting.map(q => q.id));
   const { rows: [qc] } = await db.query(`select value from scoring_config where key = 'questions'`);
   const minAnswers = Number(qc?.value?.min_answers_to_approve ?? 8);
 
   const todo = [];
-  for (const r of rows) {
+  for (const q of waiting) {
     if (todo.length >= cfg.max_items) break;
-    const q = await loadQuestion(db, r.id);
-    if (!q) continue;
     const fingerprint = hash(JSON.stringify([q.text, q.category, q.answers.map(a => [a.canonical, a.provisional_tier, a.active]), q.related.map(x => [x.id, x.status, x.kind])]));
     if (prev.get(q.id)?.fingerprint === fingerprint) continue;
     todo.push({ q, fingerprint });
@@ -412,16 +451,17 @@ async function checkHealth(db, cfg, out) {
     const reasons = q.reasons.filter(r => HEALTH_CODES.includes(r.code));
     if (reasons.length) flagged.set(q.id, { text: q.text, reasons });
   }
+  // Distinct players, not submissions: one player retrying in practice counts once.
   const { rows: missed } = await db.query(
-    `select r.question_id, r.sample_text, r.occurrences, q.text from question_review_queue r join questions q on q.id = r.question_id
-      where r.kind = 'unrecognised_answer' and r.status = 'open' and r.occurrences >= $1
-        and q.status = any($2::question_status[])
-      order by r.occurrences desc`, [Math.max(2, Number(cfg.missed_answer_players) || 5), `{${PLAYABLE.join(',')}}`]);
+    `select r.question_id, r.normalized, r.sample_text, q.text, count(distinct s.player_id)::int as players
+       from question_review_queue r join questions q on q.id = r.question_id
+       join player_submissions s on s.question_id = r.question_id and s.normalized = r.normalized and s.outcome in ('incorrect', 'unrecognised')
+      where r.kind = 'unrecognised_answer' and r.status = 'open' and q.status = any($2::question_status[])
+      group by r.id, q.text having count(distinct s.player_id) >= $1
+      order by players desc, r.id`, [Math.max(2, Number(cfg.missed_answer_players) || 5), `{${PLAYABLE.join(',')}}`]);
   for (const m of missed) {
     const f = flagged.get(m.question_id) || { text: m.text, reasons: [] };
-    if (!f.reasons.some(r => r.code === 'missed_answer')) {
-      f.reasons.push({ code: 'missed_answer', text: `“${m.sample_text}” was typed ${m.occurrences} times and isn't accepted. Check whether it's correct.` });
-    }
+    f.reasons.push({ code: 'missed_answer', answer: m.normalized, text: `“${m.sample_text}” was typed by ${m.players} players and isn't accepted. Check whether it's correct.` });
     flagged.set(m.question_id, f);
   }
 
@@ -429,7 +469,9 @@ async function checkHealth(db, cfg, out) {
   const prev = new Map(before.map(r => [r.target_id, r]));
 
   for (const [id, f] of flagged) {
-    const fingerprint = f.reasons.map(r => r.code).sort().join(',');
+    // Which problems, and which missed answers: a new missed answer is a new report even after the
+    // editor dismissed one about another answer.
+    const fingerprint = f.reasons.map(r => r.answer ? `${r.code}:${r.answer}` : r.code).sort().join(',');
     const { rows: [open] } = await db.query(
       `select id from question_review_queue where kind = 'reported_question' and question_id = $1 and status = 'open' and payload->>'source' = 'bot' limit 1`, [id]);
     const payload = JSON.stringify({ source: 'bot', reasons: f.reasons });
@@ -449,14 +491,23 @@ async function checkHealth(db, cfg, out) {
     out.health.flagged++;
   }
 
-  // Questions that were flagged and are fine now: close the bot's open report.
-  for (const [id] of prev) {
-    if (flagged.has(id)) continue;
+  // Questions that were flagged and aren't now: close the bot's open report. Only a question still
+  // in play is "fine again"; one taken out of play just loses its health verdict, so it is judged
+  // afresh if it comes back.
+  const gone = [...prev.keys()].filter(id => !flagged.has(id));
+  const { rows: statuses } = gone.length
+    ? await db.query('select id::text, status from questions where id = any($1::uuid[])', [`{${gone.join(',')}}`]) : { rows: [] };
+  const statusOf = new Map(statuses.map(r => [r.id, r.status]));
+  for (const id of gone) {
     await db.query(
       `update question_review_queue set status = 'accepted', resolved_at = now()
         where kind = 'reported_question' and question_id = $1 and status = 'open' and payload->>'source' = 'bot'`, [id]);
-    await saveCheck(db, { type: 'health', id, fingerprint: '', verdict: 'healthy', confidence: 'high', summary: 'Players are doing fine with it again.' });
-    out.health.cleared++;
+    if (PLAYABLE.includes(statusOf.get(id))) {
+      await saveCheck(db, { type: 'health', id, fingerprint: '', verdict: 'healthy', confidence: 'high', summary: 'Players are doing fine with it again.' });
+      out.health.cleared++;
+    } else {
+      await db.query(`delete from bot_checks where target_type = 'health' and target_id = $1`, [id]);
+    }
   }
 }
 
@@ -467,7 +518,7 @@ export async function runChecker(db, deps = {}, { only = null } = {}) {
   cfg.max_items = Math.max(1, Math.min(500, Math.trunc(Number(cfg.max_items)) || CHECKER_DEFAULTS.max_items));
   const out = {
     status: 'succeeded', ai: !!deps.gemini,
-    answers: { checked: 0, autoAccepted: 0, autoRejected: 0 },
+    answers: { checked: 0, autoAccepted: 0, autoRejected: 0, retried: 0 },
     questions: { checked: 0, autoRejected: 0 },
     health: { flagged: 0, reported: 0, cleared: 0 },
     errors: [],

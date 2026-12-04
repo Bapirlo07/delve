@@ -120,7 +120,7 @@ const ACTIONS = {
 
 const STATUS = {
   forbidden: 403, admin_only: 403, signed_out: 401, not_found: 404, already_live: 409,
-  invalid_transition: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
+  invalid_transition: 409, scheduled: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
 };
 
 export async function handleAdmin(db, userId, body) {

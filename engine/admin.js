@@ -295,7 +295,19 @@ export async function resolveReported(db, itemId, decision, { actor, note } = {}
   if (decision === 'review') {
     const { status } = await one(db, 'select status from questions where id = $1', [item.question_id]) || {};
     if (!status) throw new QuestionBankError('not_found', 'That question no longer exists');
-    if (PLAYABLE.includes(status)) await setStatus(db, item.question_id, 'reviewing', { actor, note: note || 'Reported by the question checker' });
+    if (PLAYABLE.includes(status)) {
+      // A question in today's or an upcoming daily challenge must stay in play, or players get an
+      // error when they reach it. The report stays open for after that day.
+      const reset = Math.min(23, Math.max(0, Math.trunc(Number((await one(db, `select value from scoring_config where key = 'daily'`))?.value?.reset_utc_hour)) || 0));
+      const day = await one(db,
+        `select to_char(c.day, 'YYYY-MM-DD') as day from daily_challenges c join daily_challenge_questions dq on dq.challenge_id = c.id
+          where dq.question_id = $1 and c.status <> 'closed' and c.day >= ((now() at time zone 'utc') - make_interval(hours => $2))::date
+          order by c.day desc limit 1`, [item.question_id, reset]);
+      if (day) {
+        throw new QuestionBankError('scheduled', `This question is in the daily challenge for ${day.day}, so it has to stay in play until that day is over. Fix its answers now, or send it back for review after ${day.day}.`);
+      }
+      await setStatus(db, item.question_id, 'reviewing', { actor, note: note || 'Reported by the question checker' });
+    }
   }
   return db.transaction(async tx => {
     await tx.query(

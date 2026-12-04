@@ -2,6 +2,7 @@
 import { assert, assertEquals, assertStringIncludes } from '@std/assert';
 import { createTestDb, makeUser } from './helpers/db.js';
 import { createQuestion, setStatus, approveQuestion, getQuestion } from '../engine/question-bank.js';
+import { submitAnswer } from '../engine/validate.js';
 import { listReviewItems } from '../engine/review.js';
 import { handleAdmin } from '../engine/admin-api.js';
 import { createIndex } from '../engine/match.js';
@@ -27,6 +28,10 @@ async function typed(db, questionId, text, occurrences = 1) {
     [questionId, norm, text, occurrences]);
   return Number(r.id);
 }
+// The same answer typed in practice by n different players, as the game would record it.
+async function typedBy(db, questionId, text, n) {
+  for (let i = 0; i < n; i++) await submitAnswer(db, { questionId, playerId: crypto.randomUUID(), context: 'practice', raw: text });
+}
 async function item(db, id) {
   const { rows: [r] } = await db.query('select status, resolved_by from question_review_queue where id = $1', [id]);
   return r;
@@ -44,7 +49,7 @@ function fakeAi(reply) {
 // ---------------------------------------------------------------- rules
 Deno.test('only text that is clearly no attempt counts as nonsense', () => {
   for (const s of ['asdf', 'qwerty', 'sdfghj', '!!!', '', 'aaaa', 'hahaha', 'lololol']) assert(looksLikeNonsense(s), s);
-  for (const s of ['paris', 'oslo', 'brno', 'nyc', 'x', 'rhythm', 'kyrgyzstan', 'são paulo', 'tbilisi', 'ufo', 'chad', '1234', '1066']) assert(!looksLikeNonsense(s), s);
+  for (const s of ['paris', 'oslo', 'brno', 'nyc', 'x', 'rhythm', 'kyrgyzstan', 'são paulo', 'tbilisi', 'ufo', 'chad', '1234', '1066', 'msnbc', 'crwth', 'nfl']) assert(!looksLikeNonsense(s), s);
 });
 
 Deno.test('a spelling must be close to exactly one known answer', () => {
@@ -116,15 +121,59 @@ Deno.test('the AI\'s answers are not trusted: unknown items and answers are drop
     { id: 999999, verdict: 'wrong', confidence: 'high', reason: 'Not asked about.' },
   ] }));
   const r = await runChecker(db, { gemini: ai }, { only: 'answers' });
-  assertEquals(r.answers.checked, 0);
-  assertEquals(await check(db, 'answer', a), undefined, 'nothing usable, so it is tried again next run');
+  assertEquals([r.answers.checked, r.answers.retried, r.answers.autoAccepted], [0, 1, 0]);
+  const c = await check(db, 'answer', a);
+  assertEquals([c.verdict, c.details.retry, c.details.tries], ['spelling', true, 1], 'the rules still give a verdict, and it is asked again');
   assertEquals((await item(db, a)).status, 'open');
 
-  // An AI failure is reported and changes nothing.
+  // An AI failure is reported, changes nothing, and counts as a try.
   const broken = { generateJson: async () => { throw new Error('quota exceeded'); } };
   const r2 = await runChecker(db, { gemini: broken }, { only: 'answers' });
   assertEquals(r2.status, 'partial');
   assertStringIncludes(r2.errors[0], 'quota exceeded');
+  assertEquals((await check(db, 'answer', a)).details.tries, 2);
+  await runChecker(db, { gemini: broken }, { only: 'answers' });
+  const last = await check(db, 'answer', a);
+  assertEquals([last.details.tries, last.details.retry], [3, false]);
+  assertStringIncludes(last.summary, 'after 3 tries');
+  const quiet = fakeAi(() => ({ results: [] }));
+  await runChecker(db, { gemini: quiet }, { only: 'answers' });
+  assertEquals(quiet.calls.length, 0, 'given up on after three tries');
+});
+
+Deno.test('answers the AI skips are retried after new ones, so they can\'t take the whole budget', async () => {
+  const db = await createTestDb();
+  await db.query(`update scoring_config set value = value || '{"max_items": 1}' where key = 'checker'`);
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  const first = await typed(db, q, 'Lesotho', 9);
+  const ai = fakeAi(() => ({ results: [] })); // never answers
+  await runChecker(db, { gemini: ai }, { only: 'answers' });
+  const second = await typed(db, q, 'Laos', 1);
+  await runChecker(db, { gemini: ai }, { only: 'answers' });
+  assertStringIncludes(ai.calls[1].prompt, `${second}: "Laos"`);
+  assert(!ai.calls[1].prompt.includes('"Lesotho"'), 'the new answer goes before the retry');
+  assertEquals((await check(db, 'answer', first)).details.tries, 1);
+});
+
+Deno.test('an answer an editor resolves while the checker runs doesn\'t stop the run', async () => {
+  const db = await createTestDb();
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  const mash = await typed(db, q, 'asdfgh', 4);
+  const other = await typed(db, q, 'Lesotho', 3);
+  const gemini = {
+    generateJson: async () => {
+      // The editor rejects it from the dashboard at this very moment.
+      await db.query(`update question_review_queue set status = 'rejected' where id = $1`, [mash]);
+      return { model: 'gemini-test', json: { results: [
+        { id: mash, verdict: 'nonsense', answer_id: 0, confidence: 'high', reason: 'Keys.' },
+        { id: other, verdict: 'new_answer', answer_id: 0, confidence: 'high', reason: 'A country.' },
+      ] } };
+    },
+  };
+  const r = await runChecker(db, { gemini }, { only: 'answers' });
+  assertEquals([r.status, r.answers.checked, r.answers.autoRejected], ['succeeded', 2, 0]);
+  assertStringIncludes((await check(db, 'answer', mash)).details.actError, 'already');
+  assertEquals((await check(db, 'answer', other)).verdict, 'new_answer');
 });
 
 Deno.test('without an AI key a near spelling is only suggested; nothing is checked twice', async () => {
@@ -194,14 +243,18 @@ Deno.test('a correct answer players keep typing is reported once; dismissing it 
   const db = await createTestDb();
   const editor = await makeUser(db, 'editor');
   const q = await live(db, 'Name a country in the world', COUNTRIES);
-  await typed(db, q, 'Lesotho', 7);
-  await typed(db, q, 'Laos', 2);
+  await typedBy(db, q, 'Lesotho', 6);
+  await typedBy(db, q, 'Laos', 3);
+  // One player typing it again and again is still one player.
+  const keen = crypto.randomUUID();
+  for (let i = 0; i < 6; i++) await submitAnswer(db, { questionId: q, playerId: keen, context: 'practice', raw: 'Vanuatu' });
+  await typedBy(db, q, 'Vanuatu', 2);
   const r = await runChecker(db, {}, { only: 'health' });
   assertEquals([r.health.flagged, r.health.reported], [1, 1]);
   const [report] = await listReviewItems(db, { kind: 'reported_question' });
   assertEquals(report.question_id, q);
   assertEquals(report.payload.reasons.length, 1);
-  assertStringIncludes(report.payload.reasons[0].text, 'Lesotho');
+  assertStringIncludes(report.payload.reasons[0].text, '“Lesotho” was typed by 6 players');
   assertEquals(report.bot.verdict, 'needs_work');
 
   assertEquals((await runChecker(db, {}, { only: 'health' })).health.reported, 0, 'not raised twice');
@@ -212,7 +265,14 @@ Deno.test('a correct answer players keep typing is reported once; dismissing it 
   await runChecker(db, {}, { only: 'health' });
   assertEquals((await listReviewItems(db, { kind: 'reported_question' })).length, 0, 'a dismissed report is not raised again');
 
-  // The answer gets dealt with: the question is fine again.
+  // A different answer players keep missing is a new report.
+  await typedBy(db, q, 'Eswatini', 5);
+  assertEquals((await runChecker(db, {}, { only: 'health' })).health.reported, 1);
+  const [again] = await listReviewItems(db, { kind: 'reported_question' });
+  assert(again.payload.reasons.some(x => x.text.includes('Eswatini')));
+  await handleAdmin(db, editor, { action: 'resolveReported', itemId: again.id, decision: 'dismiss' });
+
+  // The answers get dealt with: the question is fine again.
   await db.query(`update question_review_queue set status = 'rejected' where kind = 'unrecognised_answer' and question_id = $1`, [q]);
   const r2 = await runChecker(db, {}, { only: 'health' });
   assertEquals(r2.health.cleared, 1);
@@ -223,16 +283,31 @@ Deno.test('sending a reported question back for review takes it out of play', as
   const db = await createTestDb();
   const editor = await makeUser(db, 'editor');
   const q = await live(db, 'Name a country in the world', COUNTRIES);
-  await typed(db, q, 'Lesotho', 9);
+  await typedBy(db, q, 'Lesotho', 6);
   await runChecker(db, {}, { only: 'health' });
   const [report] = await listReviewItems(db, { kind: 'reported_question' });
+  const page = await handleAdmin(db, editor, { action: 'getQuestion', id: q });
+  assertEquals(page.body.result.bot.health.verdict, 'needs_work');
+
+  // Not while it's in today's daily challenge: players would get an error when they reach it.
+  const { rows: [c] } = await db.query(`insert into daily_challenges (day) values ((now() at time zone 'utc')::date) returning id`);
+  await db.query(`insert into daily_challenge_questions (challenge_id, position, question_id, scoring) values ($1, 1, $2, '{}')`, [c.id, q]);
+  const blocked = await handleAdmin(db, editor, { action: 'resolveReported', itemId: report.id, decision: 'review' });
+  assertEquals([blocked.status, blocked.body.error.code], [409, 'scheduled']);
+  assertEquals((await getQuestion(db, q)).status, 'approved');
+  assertEquals((await listReviewItems(db, { kind: 'reported_question' })).length, 1, 'the report stays open');
+
+  await db.query(`update daily_challenges set status = 'closed' where id = $1`, [c.id]);
   const res = await handleAdmin(db, editor, { action: 'resolveReported', itemId: report.id, decision: 'review' });
   assertEquals(res.status, 200);
   assertEquals((await getQuestion(db, q)).status, 'reviewing');
   const again = await handleAdmin(db, editor, { action: 'resolveReported', itemId: report.id, decision: 'review' });
   assertEquals(again.status, 409);
-  const page = await handleAdmin(db, editor, { action: 'getQuestion', id: q });
-  assertEquals(page.body.result.bot.health.verdict, 'needs_work');
+
+  // Out of play it isn't "fine again"; it just loses its health verdict until it's back.
+  const r = await runChecker(db, {}, { only: 'health' });
+  assertEquals(r.health.cleared, 0);
+  assertEquals(await check(db, 'health', q), undefined);
 });
 
 // ---------------------------------------------------------------- the run
