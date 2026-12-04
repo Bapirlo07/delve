@@ -32,7 +32,7 @@ if (a) {
 // The question checker's rule checks (no AI here), so verdicts show up in Review.
 if (Deno.args.includes('--checker')) {
   const r = await processCheckerRuns(db, {});
-  console.log(`Question checker: ${r.answers.checked} answers and ${r.questions.checked} questions checked`);
+  console.log(`Question checker: ${r.answers?.checked ?? 0} answers and ${r.questions?.checked ?? 0} questions checked`);
 }
 
 // Only this computer's own pages may use it: other sites (including ones pointed at 127.0.0.1

@@ -24,8 +24,11 @@ on:
 permissions:
   contents: read
 
+# The hourly look has its own group: GitHub keeps one waiting run per group, so sharing one would
+# let it cancel a waiting daily or manual run. It doesn't start a run while another is going (the
+# database records that), so two runs never check at once.
 concurrency:
-  group: question-checker
+  group: ${{ github.event.schedule == '41 * * * *' && 'question-checker-queue' || 'question-checker' }}
   cancel-in-progress: false
 
 jobs:

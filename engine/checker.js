@@ -597,16 +597,26 @@ export async function botChecks(db, type, ids) {
 // Every run is a checker_runs row. Runs asked for from the dashboard wait as 'queued'; the
 // Question checker Action claims all of them at once (one run serves them all). A scheduled run
 // with nothing queued records its own row.
-export async function failStaleRuns(db, { staleMinutes = 60 } = {}) {
+// Runs left 'running' by a run that crashed, and runs asked for that the Action never picked up
+// (it may be switched off or broken), are marked failed, so they don't block new ones.
+export const QUEUED_HOURS = 3;
+export async function failStaleRuns(db, { staleMinutes = 60, queuedHours = QUEUED_HOURS } = {}) {
   const { rows } = await db.query(
     `update checker_runs set status = 'failed', finished_at = now(),
-            error = coalesce(error, 'stale: still running after ' || $1 || ' minutes; the run that started it stopped')
-      where status = 'running' and started_at < now() - make_interval(mins => $1) returning id`, [staleMinutes]);
+            error = coalesce(error, case when status = 'running'
+              then 'stale: still running after ' || $1 || ' minutes; the run that started it stopped'
+              else 'never started: the Question checker Action didn''t pick it up within ' || $2 || ' hours' end)
+      where (status = 'running' and started_at < now() - make_interval(mins => $1))
+         or (status = 'queued' and created_at < now() - make_interval(hours => $2)) returning id`, [staleMinutes, queuedHours]);
   return rows.map(r => Number(r.id));
 }
 
 export async function processCheckerRuns(db, deps = {}, { queuedOnly = false, only = null, staleMinutes = 60 } = {}) {
   await failStaleRuns(db, { staleMinutes });
+  // Nothing starts while another run is going: two runs at once would check the same items twice.
+  // The running one does a full check; queued runs wait for the next look.
+  const { rows: busy } = await db.query(`select 1 from checker_runs where status = 'running' limit 1`);
+  if (busy.length) return { status: 'busy', runIds: [] };
   const { rows: claimed } = await db.query(
     `update checker_runs set status = 'running', started_at = now() where status = 'queued' returning id`);
   if (!claimed.length && queuedOnly) return null;
@@ -633,6 +643,7 @@ export async function processCheckerRuns(db, deps = {}, { queuedOnly = false, on
 // What the dashboard's Checker page shows: the settings, recent runs, verdicts still waiting for
 // an editor, and what the checker did by itself.
 export async function checkerOverview(db) {
+  await failStaleRuns(db);
   const config = await checkerConfig(db);
   const { rows: runs } = await db.query(
     `select r.id, r.status, r.trigger, r.result, r.error, r.created_at, r.started_at, r.finished_at, p.display_name as requested_by
@@ -698,6 +709,7 @@ export async function setCheckerConfig(db, patch, { actor } = {}) {
 
 // Asks for a run. One waiting run is enough: asking again returns it.
 export async function queueCheckerRun(db, { actor } = {}) {
+  await failStaleRuns(db);
   const { rows: [waiting] } = await db.query(`select id from checker_runs where status = 'queued' order by id limit 1`);
   if (waiting) return { runId: Number(waiting.id), already: true };
   const { rows: [r] } = await db.query(
@@ -726,8 +738,19 @@ export async function undoCheckerAction(db, { type, id }, { actor } = {}) {
       [actor || null, String(id)]);
   } else {
     const { rows: [q] } = await db.query('select status from questions where id = $1', [String(id)]);
-    if (q?.status !== 'rejected') throw new CheckerError('cannot_undo', 'This question was changed since; open its page instead');
+    // The rejection must still be the checker's: an editor who reopened and rejected it again decided.
+    const { rows: [last] } = await db.query(
+      `select actor_id, details->>'to' as status from admin_actions
+        where action = 'set_status' and target_type = 'question' and target_id = $1 order by id desc limit 1`, [String(id)]);
+    if (q?.status !== 'rejected' || last?.status !== 'rejected' || last.actor_id) {
+      throw new CheckerError('cannot_undo', 'This question was changed since; open its page instead');
+    }
     await setStatus(db, String(id), 'pending', { actor, note: 'Undid the question checker\'s rejection' });
+    // An AI-made question goes back into Review's AI tab too.
+    await db.query(
+      `update question_review_queue set status = 'open', resolved_at = null, resolved_by = null
+        where id = (select id from question_review_queue where question_id = $1 and kind = 'generated_question'
+                     and status = 'rejected' and resolved_by is null order by id desc limit 1)`, [String(id)]);
   }
   await db.query(`update bot_checks set acted = 'undone' where target_type = $1 and target_id = $2`, [type, String(id)]);
   return { undone: true };

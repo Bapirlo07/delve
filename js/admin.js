@@ -511,6 +511,7 @@ async function viewChecker() {
   const isAdmin = me.role === 'admin';
   const c = o.config;
   const last = o.runs.find(r => r.status === 'succeeded' || r.status === 'failed');
+  const queuedRun = o.runs.find(r => r.status === 'queued');
   const sum = obj => Object.values(obj || {}).reduce((a, b) => a + b, 0);
   const verdicts = obj => Object.entries(obj || {}).sort((a, b) => b[1] - a[1])
     .map(([v, n]) => h('span', { class: 'chip' }, `${n} ${BOT_VERDICT[v] || v}`));
@@ -551,7 +552,7 @@ async function viewChecker() {
 
   return [
     h('h1', {}, 'Question checker'),
-    h('p', { class: 'muted' }, 'A bot that checks player answers the game didn\'t recognise, questions waiting for approval, and live questions players struggle with. It leaves a verdict with its reasons on each item in Review, and acts by itself only in clear-cut cases. It never approves a question. It runs every day at 05:30 UTC; a run you ask for starts within the hour.'),
+    h('p', { class: 'muted' }, 'A bot that checks player answers the game didn\'t recognise, questions waiting for approval, and live questions players struggle with. It leaves a verdict with its reasons on each item in Review, and acts by itself only in clear-cut cases. It never approves a question. It runs every day at 05:30 UTC; a run you ask for usually starts within the hour (GitHub sometimes delays its scheduled jobs). One that hasn\'t started after 3 hours is marked failed, and you can ask again.'),
     h('div', { class: 'cards' },
       h('div', { class: 'card' }, h('b', { class: c.enabled ? 'good' : 'bad' }, c.enabled ? 'On' : 'Off'), h('span', {}, 'Checker')),
       h('div', { class: 'card' }, h('b', { class: 'small' }, last ? when(last.finished_at || last.started_at) : 'Never'), h('span', {}, last ? `Last run · ${RUN_STATUS[last.status]}` : 'Last run')),
@@ -560,8 +561,9 @@ async function viewChecker() {
       h('a', { class: 'card', href: '#review/reported_question' }, h('b', {}, o.waiting.liveProblems), h('span', {}, 'Live problems'))),
     h('div', { class: 'actions' },
       isAdmin ? h('button', { class: 'btn btn-main', type: 'button', disabled: o.queued, onclick: e => act(e.currentTarget, () => api('queueCheckerRun'),
-        r => r.already ? 'A run is already waiting to start' : 'Run asked for. It starts within the hour.').then(r => r && route()) }, o.queued ? 'Run waiting to start' : 'Run now') : null,
-      last ? h('span', { class: 'muted', style: 'align-self:center' }, checkerSummary(last.result) || last.error || '') : null),
+        r => r.already ? 'A run is already waiting to start' : 'Run asked for. It usually starts within the hour.').then(r => r && route()) }, o.queued ? 'Run waiting to start' : 'Run now') : null,
+      queuedRun ? h('span', { class: 'muted', style: 'align-self:center' }, `Asked for ${when(queuedRun.created_at)}${queuedRun.requested_by ? ` by ${queuedRun.requested_by}` : ''}`)
+        : last ? h('span', { class: 'muted', style: 'align-self:center' }, checkerSummary(last.result) || last.error || '') : null),
     h('h2', {}, 'Waiting for you'),
     h('div', { class: 'stack' },
       h('p', { style: 'margin:0' }, h('a', { href: '#review/unrecognised_answer' }, 'Player answers'), ': ', sum(o.waiting.answers) ? verdicts(o.waiting.answers) : h('span', { class: 'muted' }, 'none')),

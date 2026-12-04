@@ -53,6 +53,10 @@ if (!r) {
   console.log('No run was asked for from the dashboard; nothing to do.');
   Deno.exit(0);
 }
+if (r.status === 'busy') {
+  console.log('Another checker run is going; this one does nothing.');
+  Deno.exit(0);
+}
 if (r.status === 'failed') {
   console.log(`The run failed: ${r.error}`);
   Deno.exit(1);

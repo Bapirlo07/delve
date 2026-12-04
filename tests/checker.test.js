@@ -470,7 +470,10 @@ Deno.test('what the checker rejected by itself can be undone, and it won\'t do i
   const q = await live(db, 'Name a country in Europe', ['Austria', 'Belgium', 'Croatia', 'Denmark', 'Estonia', 'France', 'Germany', 'Hungary']);
   const mash = await typed(db, q, 'asdfgh', 3);
   const dup = await createQuestion(db, { text: 'Name a country in Europe', category: 'geography', answers: tiered(['Austria', 'Belgium', 'Croatia']) });
+  // It came from an AI batch, so it also has an AI review item.
+  await db.query(`insert into question_review_queue (kind, question_id, payload) values ('generated_question', $1, '{}')`, [dup.id]);
   await runChecker(db, {});
+  assertEquals((await listReviewItems(db, { kind: 'generated_question' })).length, 0, 'rejecting it closed its review item');
   assertEquals((await item(db, mash)).status, 'rejected');
   assertEquals((await getQuestion(db, dup.id)).status, 'rejected');
 
@@ -482,6 +485,7 @@ Deno.test('what the checker rejected by itself can be undone, and it won\'t do i
   assertEquals([u1.status, u2.status], [200, 200]);
   assertEquals((await item(db, mash)).status, 'open');
   assertEquals((await getQuestion(db, dup.id)).status, 'pending');
+  assertEquals((await listReviewItems(db, { kind: 'generated_question' })).length, 1, 'back in Review\'s AI tab');
   assertEquals((await handleAdmin(db, editor, { action: 'undoChecker', type: 'answer', id: mash })).status, 409, 'only once');
 
   const r = await runChecker(db, {});
@@ -490,4 +494,38 @@ Deno.test('what the checker rejected by itself can be undone, and it won\'t do i
   const after = (await handleAdmin(db, editor, { action: 'checkerOverview' })).body.result;
   assert(after.acted.every(a => a.acted === 'undone'));
   assertEquals(after.waiting.answers, { nonsense: 1 });
+});
+
+Deno.test('undo never reverses an editor\'s own rejection', async () => {
+  const db = await createTestDb();
+  const editor = await makeUser(db, 'editor');
+  await live(db, 'Name a country in Europe', ['Austria', 'Belgium', 'Croatia', 'Denmark', 'Estonia', 'France', 'Germany', 'Hungary']);
+  const dup = await createQuestion(db, { text: 'Name a country in Europe', category: 'geography', answers: tiered(['Austria', 'Belgium', 'Croatia']) });
+  await runChecker(db, {});
+  // The editor reopens it, looks, and rejects it again themselves.
+  await setStatus(db, dup.id, 'pending', { actor: editor });
+  await setStatus(db, dup.id, 'rejected', { actor: editor });
+  const r = await handleAdmin(db, editor, { action: 'undoChecker', type: 'question', id: dup.id });
+  assertEquals([r.status, r.body.error.code], [409, 'cannot_undo']);
+  assertEquals((await getQuestion(db, dup.id)).status, 'rejected');
+});
+
+Deno.test('a run nobody picked up stops blocking; nothing starts while a run is going', async () => {
+  const db = await createTestDb();
+  const admin = await makeUser(db, 'admin');
+  const { rows: [old] } = await db.query(
+    `insert into checker_runs (status, trigger, created_at) values ('queued', 'dashboard', now() - interval '4 hours') returning id`);
+  const o = (await handleAdmin(db, admin, { action: 'checkerOverview' })).body.result;
+  assertEquals(o.queued, false);
+  const failed = o.runs.find(r => r.id === Number(old.id));
+  assertEquals(failed.status, 'failed');
+  assertStringIncludes(failed.error, 'never started');
+  assertEquals((await handleAdmin(db, admin, { action: 'queueCheckerRun' })).body.result.already, false, 'a new one can be asked for');
+
+  // While another run is going, neither the hourly look nor the daily run starts one.
+  await db.query(`insert into checker_runs (status, trigger, started_at) values ('running', 'schedule', now())`);
+  assertEquals((await processCheckerRuns(db, {}, { queuedOnly: true })).status, 'busy');
+  assertEquals((await processCheckerRuns(db, {})).status, 'busy');
+  const { rows } = await db.query(`select status::text as status, count(*)::int as n from checker_runs group by status order by 1`);
+  assertEquals(rows, [{ status: 'failed', n: 1 }, { status: 'queued', n: 1 }, { status: 'running', n: 1 }], 'the queued run still waits');
 });
