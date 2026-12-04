@@ -88,7 +88,24 @@
     if (!r.ok) throw new Error(String(r.status));
     return r.json();
   }
+  // Today's prompts from the server when a locked challenge exists: prompt text only, checked
+  // and scored there (js/online.js). The list carries the day's details for the run.
+  async function onlineDaily() {
+    const O = window.DelveOnline;
+    if (!O || !O.available()) return null;
+    try {
+      const t = await O.today();
+      if (!t || !t.available || !Array.isArray(t.prompts) || t.prompts.length < ROUND) return null;
+      const list = t.prompts.slice(0, ROUND).map(p => ({
+        id: 'srv-' + p.questionId, q: String(p.text), server: { challengeId: t.challengeId, questionId: p.questionId },
+      }));
+      list.daily = { day: t.day, n: t.number, answered: Array.isArray(t.answered) ? t.answered : [] };
+      return list;
+    } catch { return null; }
+  }
   async function dailyPrompts() {
+    const online = await onlineDaily();
+    if (online) return online;
     try {
       const data = await fetchJSON(`data/daily/${dayKey()}.json`);
       const list = (data.prompts || []).filter(validPrompt);
@@ -288,8 +305,29 @@
       return;
     }
     me.prompts = result.prompts;
-    setLayerHud(0);
-    await slab(0, true);
+    if (me.prompts.daily) {
+      me.day = me.prompts.daily;
+      // Answers already given today on the server (an interrupted run, or another device) stand.
+      const done = new Map(me.day.answered.map(a => [a.questionId, a]));
+      while (me.i < ROUND && done.has(me.prompts[me.i].server.questionId)) {
+        const a = done.get(me.prompts[me.i].server.questionId);
+        const tier = a.outcome === 'correct' && Number.isInteger(a.tier) ? a.tier : -1;
+        me.results.push({ q: me.prompts[me.i].q, answer: a.answer || '', display: a.display || a.answer || '', tier, pts: a.points || 0 });
+        me.depth += a.points || 0;
+        me.i++;
+      }
+      if (me.i > 0) {
+        let d = 0;
+        const marks = [];
+        me.results.forEach(r => { d += r.pts; if (r.pts) marks.push({ d, tier: r.tier }); });
+        Scene.showDepth(me.depth, marks);
+        hudOdo.set(me.depth);
+        if (me.i >= ROUND) { ui.play.classList.remove('entering'); finishRun(); return; }
+        toast(`Picking up where you left off: prompt ${me.i + 1} of ${ROUND}`);
+      }
+    }
+    setLayerHud(me.depth);
+    await slab(Scene.layerIndex(me.depth), true);
     if (me.cancelled) {
       ui.play.classList.remove('entering');
       return;
@@ -348,15 +386,32 @@
     clearInterval(run.timer);
     const p = run.prompts[run.i];
     markSeen(p.id);
-    const hit = raw ? judge(p, raw) : null;
-    const tier = hit ? hit.tier : -1;
-    const pts = tier >= 0 ? TIERS[tier].pts : 0;
-    run.results.push({ q: p.q, answer: raw || '', display: hit ? hit.display : (raw || ''), tier, pts });
-
     ui.input.disabled = true;
     $('#btnDescend').disabled = true;
     ui.input.blur();
-    renderReveal(p, hit, raw);
+    let hit = null;
+    let finds = null;
+    let lost = false;
+    if (p.server) {
+      // The server checks and scores the answer; the game only shows what it says.
+      ui.err.textContent = 'Checking…';
+      try {
+        const r = await window.DelveOnline.submit({ challengeId: p.server.challengeId, questionId: p.server.questionId, answer: raw || '' });
+        if (r.result.outcome === 'correct' && Number.isInteger(r.result.tier)) hit = { display: r.result.display, tier: r.result.tier, pts: r.result.points };
+        finds = Array.isArray(r.finds) ? r.finds.map(f => ({ d: String(f.answer), tier: Math.min(3, Math.max(0, f.tier | 0)) })) : [];
+      } catch {
+        lost = true;
+      }
+      ui.err.textContent = '';
+      if (me.cancelled) return;
+    } else {
+      hit = raw ? judge(p, raw) : null;
+    }
+    const tier = hit ? hit.tier : -1;
+    const pts = hit ? (Number.isInteger(hit.pts) ? hit.pts : TIERS[tier].pts) : 0;
+    run.results.push({ q: p.q, answer: raw || '', display: hit ? hit.display : (raw || ''), tier, pts });
+
+    renderReveal(p, hit, raw, finds, lost);
 
     if (pts) {
       ui.input.classList.add('good');
@@ -402,9 +457,15 @@
     cont.scrollIntoView({ block: 'nearest', behavior: settings.reducedMotion ? 'auto' : 'smooth' });
   }
 
-  function renderReveal(p, hit, raw) {
+  function renderReveal(p, hit, raw, serverFinds = null, lost = false) {
     ui.play.classList.add('showing-reveal');
     let head;
+    if (lost) {
+      head = `<div class="verdict"><span class="badge t-miss">${Pix.icon('miss')}No connection</span></div>
+        <p class="you muted">This answer couldn't be checked, so it scores nothing.</p>`;
+      ui.reveal.innerHTML = head;
+      return;
+    }
     if (hit) {
       const T = TIERS[hit.tier];
       head = `<div class="verdict"><span class="badge t-${T.id}">${Pix.icon(T.id)}${T.name}</span><span class="plus">+${T.pts} steps</span></div>
@@ -413,13 +474,13 @@
       head = `<div class="verdict"><span class="badge t-miss">${Pix.icon('miss')}${raw ? 'Not on the list' : 'Candle burned out'}</span></div>
         ${raw ? `<p class="you muted">${esc(raw)}</p>` : ''}`;
     }
-    const finds = rarest(p, hit ? hit.display : '');
+    const finds = serverFinds || rarest(p, hit ? hit.display : '');
     const cards = finds.map((f, i) => `<div class="card" style="--i:${i}">${Pix.icon(TIERS[f.tier].id)}<span>${esc(f.d)}</span></div>`).join('');
     ui.reveal.innerHTML = `${head}<p class="rare-h">Rarest finds</p><div class="cards">${cards}</div>`;
   }
 
   function finishRun() {
-    const rec = { date: dayKey(), n: dayNum() + 1, kind: run.kind, depth: run.depth, results: run.results };
+    const rec = { date: dayKey(), n: run.day ? run.day.n : dayNum() + 1, kind: run.kind, depth: run.depth, results: run.results, online: !!run.day };
     const s = stats();
     s.played += 1;
     s.best = Math.max(s.best, run.depth);

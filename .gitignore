@@ -3,3 +3,6 @@
 
 # Local backups (tools/backup.mjs): they may hold unapproved questions
 backups/
+
+# Supabase command-line tool's local link details
+supabase/.temp/

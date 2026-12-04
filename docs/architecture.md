@@ -4,7 +4,7 @@
 
 | Part | Where | Notes |
 |---|---|---|
-| Game client | `index.html`, `js/`, `css/` | Static site on GitHub Pages. Game flow, answer matching and scoring all run in the browser. |
+| Game client | `index.html`, `js/`, `css/` | Static site on GitHub Pages. The daily delve is played through the `daily` server function (anonymous sign-in in `js/online.js`) when today's challenge is locked, and in the browser otherwise; practice always runs in the browser. |
 | Question bank | `js/questions.js` | 28 hand-ranked prompts. Used offline and as fallback. |
 | Daily files | `data/daily/*.json`, `data/pool.json` | Built once a day by `.github/workflows/daily-questions.yml` from Wikidata (rarity from Wikipedia page views) and optionally Gemini. |
 | Backend | `supabase/`, `engine/` | Supabase Postgres (migrations), Edge Functions for Raid and the admin dashboard, shared engine modules. See below. |
