@@ -3,8 +3,9 @@
 // question waiting for approval, reports live questions players struggle with, and acts by itself
 // only in clear-cut cases (see engine/checker.js).
 //
-//   deno task check-questions                 check everything
+//   deno task check-questions                 check everything (and any runs asked for from the dashboard)
 //   deno task check-questions --only answers  just one part: answers, questions or health
+//   deno task check-questions --queued-only   only if a run was asked for from the dashboard
 //   deno task check-questions --local         dry run into an in-memory copy of the seed
 //
 // Needs SUPABASE_DB_URL unless --local. GEMINI_API_KEY is optional: without it only the rule
@@ -13,7 +14,7 @@
 import postgres from 'npm:postgres@4.2.0';
 import { fromPostgresJs } from '../engine/db.js';
 import { createGemini } from '../engine/gemini.js';
-import { runChecker } from '../engine/checker.js';
+import { processCheckerRuns } from '../engine/checker.js';
 import { createLocalDb } from './local-db.js';
 
 const args = Deno.args;
@@ -44,9 +45,17 @@ const deps = key ? { gemini: createGemini({ apiKey: key, model: Deno.env.get('GE
 
 let r;
 try {
-  r = await runChecker(db, deps, { only });
+  r = await processCheckerRuns(db, deps, { only, queuedOnly: args.includes('--queued-only') });
 } finally {
   await db.close?.();
+}
+if (!r) {
+  console.log('No run was asked for from the dashboard; nothing to do.');
+  Deno.exit(0);
+}
+if (r.status === 'failed') {
+  console.log(`The run failed: ${r.error}`);
+  Deno.exit(1);
 }
 if (r.status === 'skipped') {
   console.log(r.reason);

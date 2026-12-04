@@ -5,7 +5,8 @@
 // Roles (profiles.role):
 //   player  no access to anything here
 //   editor  browse, edit and review questions, read stats and logs, export
-//   admin   everything an editor can, plus delete questions, import datasets and start AI batches
+//   admin   everything an editor can, plus delete questions, import datasets, start AI batches and
+//           question checker runs, and change the checker's settings
 //
 // Requests are JSON objects with an "action" (listed in ACTIONS below) and its fields.
 // Answers are { status, body }; errors are { error: { code, message } } with a 4xx status.
@@ -19,7 +20,7 @@ import { queueBatch } from './ai-generation.js';
 import {
   overview, questionStats, repetitive, lowQuality, resolveGenerated, resolveImported, resolveReported, importDataset, listJobs, listActions,
 } from './admin.js';
-import { botChecks } from './checker.js';
+import { botChecks, checkerOverview, setCheckerConfig, queueCheckerRun, undoCheckerAction, CheckerError } from './checker.js';
 import { checkRateLimit, RateLimitError } from './rate-limit.js';
 
 export class AdminError extends Error {
@@ -116,11 +117,18 @@ const ACTIONS = {
   })],
   exportQuestions: ['editor', (db, b) => exportQuestions(db, b.status && STATUSES.includes(b.status) ? { status: [b.status] } : {})],
   listActions: ['editor', (db, b) => listActions(db, { limit: b.limit })],
+
+  checkerOverview: ['editor', db => checkerOverview(db)],
+  setCheckerConfig: ['admin', (db, b, { actor }) => setCheckerConfig(db, b.config && typeof b.config === 'object' ? b.config : {}, { actor })],
+  queueCheckerRun: ['admin', (db, b, { actor }) => queueCheckerRun(db, { actor })],
+  undoChecker: ['editor', (db, b, { actor }) => undoCheckerAction(db, {
+    type: b.type, id: b.type === 'question' ? uuid(b.id) : num(b.id, 'review item'),
+  }, { actor })],
 };
 
 const STATUS = {
   forbidden: 403, admin_only: 403, signed_out: 401, not_found: 404, already_live: 409,
-  invalid_transition: 409, scheduled: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
+  invalid_transition: 409, scheduled: 409, cannot_undo: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
 };
 
 export async function handleAdmin(db, userId, body) {
@@ -142,7 +150,7 @@ export async function handleAdmin(db, userId, body) {
     if (e instanceof RateLimitError) {
       return { status: 429, body: { error: { code: e.code, message: e.message, retryAfter: e.retryAfter } } };
     }
-    if (e instanceof AdminError || e instanceof QuestionBankError) {
+    if (e instanceof AdminError || e instanceof QuestionBankError || e instanceof CheckerError) {
       return { status: STATUS[e.code] || 400, body: { error: { code: e.code, message: e.message } } };
     }
     throw e;

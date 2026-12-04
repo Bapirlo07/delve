@@ -11,7 +11,7 @@
 import { createLocalDb, makeUser } from './local-db.js';
 import { handleAdmin } from '../engine/admin-api.js';
 import { submitAnswer } from '../engine/validate.js';
-import { runChecker } from '../engine/checker.js';
+import { processCheckerRuns } from '../engine/checker.js';
 
 const PORT = 8787;
 const ROOT = new URL('../', import.meta.url);
@@ -31,7 +31,7 @@ if (a) {
 }
 // The question checker's rule checks (no AI here), so verdicts show up in Review.
 if (Deno.args.includes('--checker')) {
-  const r = await runChecker(db, {});
+  const r = await processCheckerRuns(db, {});
   console.log(`Question checker: ${r.answers.checked} answers and ${r.questions.checked} questions checked`);
 }
 

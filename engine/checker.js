@@ -592,3 +592,143 @@ export async function botChecks(db, type, ids) {
       where target_type = $1 and target_id = any($2::text[])`, [type, `{${ids.map(i => `"${i}"`).join(',')}}`]);
   return Object.fromEntries(rows.map(r => [r.target_id, r]));
 }
+
+// ---------------------------------------------------------------- runs and the dashboard
+// Every run is a checker_runs row. Runs asked for from the dashboard wait as 'queued'; the
+// Question checker Action claims all of them at once (one run serves them all). A scheduled run
+// with nothing queued records its own row.
+export async function failStaleRuns(db, { staleMinutes = 60 } = {}) {
+  const { rows } = await db.query(
+    `update checker_runs set status = 'failed', finished_at = now(),
+            error = coalesce(error, 'stale: still running after ' || $1 || ' minutes; the run that started it stopped')
+      where status = 'running' and started_at < now() - make_interval(mins => $1) returning id`, [staleMinutes]);
+  return rows.map(r => Number(r.id));
+}
+
+export async function processCheckerRuns(db, deps = {}, { queuedOnly = false, only = null, staleMinutes = 60 } = {}) {
+  await failStaleRuns(db, { staleMinutes });
+  const { rows: claimed } = await db.query(
+    `update checker_runs set status = 'running', started_at = now() where status = 'queued' returning id`);
+  if (!claimed.length && queuedOnly) return null;
+  let ids = claimed.map(r => Number(r.id));
+  if (!ids.length) {
+    const { rows: [r] } = await db.query(
+      `insert into checker_runs (status, trigger, started_at) values ('running', 'schedule', now()) returning id`);
+    ids = [Number(r.id)];
+  }
+  const list = `{${ids.join(',')}}`;
+  try {
+    // A run someone asked for always checks everything.
+    const r = await runChecker(db, deps, { only: claimed.length ? null : only });
+    await db.query(
+      `update checker_runs set status = 'succeeded', result = $2, error = $3, finished_at = now() where id = any($1::bigint[])`,
+      [list, JSON.stringify(r), r.errors?.length ? r.errors.slice(0, 5).join('; ') : r.reason || null]);
+    return { ...r, runIds: ids };
+  } catch (e) {
+    await db.query(`update checker_runs set status = 'failed', error = $2, finished_at = now() where id = any($1::bigint[])`, [list, e.message || String(e)]);
+    return { status: 'failed', error: e.message || String(e), runIds: ids };
+  }
+}
+
+// What the dashboard's Checker page shows: the settings, recent runs, verdicts still waiting for
+// an editor, and what the checker did by itself.
+export async function checkerOverview(db) {
+  const config = await checkerConfig(db);
+  const { rows: runs } = await db.query(
+    `select r.id, r.status, r.trigger, r.result, r.error, r.created_at, r.started_at, r.finished_at, p.display_name as requested_by
+       from checker_runs r left join profiles p on p.id = r.requested_by order by r.id desc limit 15`);
+  const { rows: answers } = await db.query(
+    `select b.verdict, count(*)::int as n from bot_checks b join question_review_queue r on r.id::text = b.target_id
+      where b.target_type = 'answer' and r.status = 'open' group by b.verdict`);
+  const { rows: questions } = await db.query(
+    `select b.verdict, count(*)::int as n from bot_checks b join questions q on q.id::text = b.target_id
+      where b.target_type = 'question' and q.status in ('pending', 'reviewing') group by b.verdict`);
+  const { rows: [live] } = await db.query(
+    `select count(*)::int as n from question_review_queue where kind = 'reported_question' and status = 'open' and payload->>'source' = 'bot'`);
+  const { rows: acted } = await db.query(
+    `select b.target_type, b.target_id, b.verdict, b.summary, b.acted, b.checked_at,
+            coalesce(r.question_id, q.id) as question_id, coalesce(rq.text, q.text) as question,
+            r.sample_text, r.status as item_status, q.status as question_status
+       from bot_checks b
+       left join question_review_queue r on b.target_type = 'answer' and r.id::text = b.target_id
+       left join questions rq on rq.id = r.question_id
+       left join questions q on b.target_type = 'question' and q.id::text = b.target_id
+      where b.acted in ('accepted_spelling', 'rejected', 'undone') and b.target_type in ('answer', 'question')
+      order by b.checked_at desc limit 50`);
+  const byVerdict = rows => Object.fromEntries(rows.map(r => [r.verdict, r.n]));
+  return {
+    config,
+    runs: runs.map(r => ({ ...r, id: Number(r.id) })),
+    queued: runs.some(r => r.status === 'queued'),
+    waiting: { answers: byVerdict(answers), questions: byVerdict(questions), liveProblems: live.n },
+    acted,
+  };
+}
+
+export class CheckerError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'CheckerError';
+    this.code = code;
+  }
+}
+
+const SWITCHES = ['enabled', 'auto_spelling', 'auto_nonsense', 'auto_duplicates'];
+const NUMBERS = { max_items: [1, 200], missed_answer_players: [2, 100] };
+
+// Changes the checker's settings. Only the known switches and numbers, within their limits.
+export async function setCheckerConfig(db, patch, { actor } = {}) {
+  const clean = {};
+  for (const k of SWITCHES) if (typeof patch?.[k] === 'boolean') clean[k] = patch[k];
+  for (const [k, [lo, hi]] of Object.entries(NUMBERS)) {
+    if (patch?.[k] == null) continue;
+    const n = Number(patch[k]);
+    if (!Number.isInteger(n) || n < lo || n > hi) throw new CheckerError('bad_request', `${k.replace(/_/g, ' ')} must be a whole number from ${lo} to ${hi}`);
+    clean[k] = n;
+  }
+  if (!Object.keys(clean).length) throw new CheckerError('bad_request', 'Nothing to change');
+  // The row normally exists (migration); if not, start from the defaults. Then merge only the change.
+  await db.query(`insert into scoring_config (key, value) values ('checker', $1) on conflict (key) do nothing`, [JSON.stringify(CHECKER_DEFAULTS)]);
+  await db.query(`update scoring_config set value = value || $1 where key = 'checker'`, [JSON.stringify(clean)]);
+  await db.query(
+    `insert into admin_actions (actor_id, action, target_type, target_id, details) values ($1, 'set_checker_config', 'checker', null, $2)`,
+    [actor || null, JSON.stringify(clean)]);
+  return checkerConfig(db);
+}
+
+// Asks for a run. One waiting run is enough: asking again returns it.
+export async function queueCheckerRun(db, { actor } = {}) {
+  const { rows: [waiting] } = await db.query(`select id from checker_runs where status = 'queued' order by id limit 1`);
+  if (waiting) return { runId: Number(waiting.id), already: true };
+  const { rows: [r] } = await db.query(
+    `insert into checker_runs (status, trigger, requested_by) values ('queued', 'dashboard', $1) returning id`, [actor || null]);
+  await db.query(
+    `insert into admin_actions (actor_id, action, target_type, target_id, details) values ($1, 'queue_checker_run', 'checker', $2, '{}')`,
+    [actor || null, String(r.id)]);
+  return { runId: Number(r.id), already: false };
+}
+
+// Undoes something the checker rejected by itself: a typed answer goes back to Review, a
+// duplicate question back to pending. Its verdict stays final, so the checker won't do it again.
+// Spellings it accepted are undone from the question's page (switch the spelling's answer off or
+// edit it), since they already re-scored past answers.
+export async function undoCheckerAction(db, { type, id }, { actor } = {}) {
+  if (!['answer', 'question'].includes(type)) throw new CheckerError('bad_request', 'Choose an answer or a question');
+  const { rows: [b] } = await db.query(`select acted from bot_checks where target_type = $1 and target_id = $2`, [type, String(id)]);
+  if (b?.acted !== 'rejected') throw new CheckerError('cannot_undo', 'The checker didn\'t reject this by itself, or it was already undone');
+  if (type === 'answer') {
+    const { rows } = await db.query(
+      `update question_review_queue set status = 'open', resolved_at = null, resolved_by = null
+        where id = $1 and kind = 'unrecognised_answer' and status = 'rejected' and resolved_by is null returning question_id`, [Number(id)]);
+    if (!rows.length) throw new CheckerError('cannot_undo', 'This answer was changed since; open it in Review instead');
+    await db.query(
+      `insert into admin_actions (actor_id, action, target_type, target_id, details) values ($1, 'undo_checker', 'review_item', $2, '{}')`,
+      [actor || null, String(id)]);
+  } else {
+    const { rows: [q] } = await db.query('select status from questions where id = $1', [String(id)]);
+    if (q?.status !== 'rejected') throw new CheckerError('cannot_undo', 'This question was changed since; open its page instead');
+    await setStatus(db, String(id), 'pending', { actor, note: 'Undid the question checker\'s rejection' });
+  }
+  await db.query(`update bot_checks set acted = 'undone' where target_type = $1 and target_id = $2`, [type, String(id)]);
+  return { undone: true };
+}
