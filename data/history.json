@@ -1,19 +1,26 @@
 {
  "cats": {
   "volcanoes": "2026-12-02",
-  "ghibli-films": "2026-12-02",
+  "ghibli-films": "2026-12-05",
   "nobel-chemistry": "2026-12-02",
-  "nobel-literature": "2026-12-02",
+  "nobel-literature": "2026-12-05",
   "constellations": "2026-12-02",
   "us-presidents": "2026-12-02",
-  "nobel-peace": "2026-12-02",
+  "nobel-peace": "2026-12-05",
   "popes": "2026-12-03",
-  "nobel-physics": "2026-12-03",
+  "nobel-physics": "2026-12-05",
   "best-picture": "2026-12-03",
-  "elements": "2026-12-03",
+  "elements": "2026-12-05",
   "pixar-films": "2026-12-03",
-  "japan-prefectures": "2026-12-03",
-  "roman-emperors": "2026-12-03"
+  "japan-prefectures": "2026-12-05",
+  "roman-emperors": "2026-12-03",
+  "programming-languages": "2026-12-04",
+  "rivers": "2026-12-05",
+  "uk-prime-ministers": "2026-12-04",
+  "operating-systems": "2026-12-04",
+  "dog-breeds": "2026-12-04",
+  "cat-breeds": "2026-12-04",
+  "football-clubs": "2026-12-04"
  },
  "ai": []
 }
