@@ -123,22 +123,67 @@ Deno.test('the AI\'s answers are not trusted: unknown items and answers are drop
   const r = await runChecker(db, { gemini: ai }, { only: 'answers' });
   assertEquals([r.answers.checked, r.answers.retried, r.answers.autoAccepted], [0, 1, 0]);
   const c = await check(db, 'answer', a);
-  assertEquals([c.verdict, c.details.retry, c.details.tries], ['spelling', true, 1], 'the rules still give a verdict, and it is asked again');
+  assertEquals([c.verdict, c.details.tries, c.fingerprint.endsWith('|rules')], ['spelling', 1, true], 'the rules still give a verdict, and it is asked again');
   assertEquals((await item(db, a)).status, 'open');
 
-  // An AI failure is reported, changes nothing, and counts as a try.
+  // An AI failure (quota, outage) is reported and changes nothing: it doesn't use up a try.
   const broken = { generateJson: async () => { throw new Error('quota exceeded'); } };
-  const r2 = await runChecker(db, { gemini: broken }, { only: 'answers' });
-  assertEquals(r2.status, 'partial');
-  assertStringIncludes(r2.errors[0], 'quota exceeded');
-  assertEquals((await check(db, 'answer', a)).details.tries, 2);
-  await runChecker(db, { gemini: broken }, { only: 'answers' });
-  const last = await check(db, 'answer', a);
-  assertEquals([last.details.tries, last.details.retry], [3, false]);
-  assertStringIncludes(last.summary, 'after 3 tries');
+  for (let i = 0; i < 4; i++) {
+    const r2 = await runChecker(db, { gemini: broken }, { only: 'answers' });
+    assertEquals(r2.status, 'partial');
+    assertStringIncludes(r2.errors[0], 'quota exceeded');
+  }
+  assertEquals((await check(db, 'answer', a)).details.tries, 1);
+
+  // A good reply that skips it does, up to three.
   const quiet = fakeAi(() => ({ results: [] }));
   await runChecker(db, { gemini: quiet }, { only: 'answers' });
-  assertEquals(quiet.calls.length, 0, 'given up on after three tries');
+  await runChecker(db, { gemini: quiet }, { only: 'answers' });
+  const last = await check(db, 'answer', a);
+  assertEquals([last.details.tries, last.fingerprint.endsWith('|final')], [3, true]);
+  assertStringIncludes(last.summary, 'after 3 tries');
+  await runChecker(db, { gemini: quiet }, { only: 'answers' });
+  assertEquals(quiet.calls.length, 2, 'given up on after three tries');
+});
+
+Deno.test('what was checked without an AI key gets an AI check once there is one', async () => {
+  const db = await createTestDb();
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  const a = await typed(db, q, 'Lesotho', 4);
+  const waiting = await createQuestion(db, { text: 'Name a planet of the solar system', category: 'science', answers: tiered(['Mercury', 'Venus', 'Earth', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune']) });
+  await runChecker(db, {});
+  assertEquals((await check(db, 'answer', a)).verdict, 'unsure');
+  assertEquals((await check(db, 'question', waiting.id)).verdict, 'unsure');
+  assertEquals((await runChecker(db, {})).answers.checked, 0, 'without a key, nothing is checked twice');
+
+  const ai = fakeAi(prompt => prompt.includes('Typed answers')
+    ? { results: [{ id: a, verdict: 'new_answer', answer_id: 0, confidence: 'high', reason: 'A country.' }] }
+    : { results: [{ key: 'q1', verdict: 'approve', confidence: 'high', wrong_answers: [], missing_answers: [], reason: 'All correct.' }] });
+  const r = await runChecker(db, { gemini: ai });
+  assertEquals([r.answers.checked, r.questions.checked], [1, 1]);
+  assertEquals((await check(db, 'answer', a)).verdict, 'new_answer');
+  assertEquals((await check(db, 'question', waiting.id)).verdict, 'approve');
+  await runChecker(db, { gemini: ai });
+  assertEquals(ai.calls.length, 2, 'an AI verdict is final');
+  await runChecker(db, {});
+  assertEquals((await check(db, 'answer', a)).verdict, 'new_answer', 'a run without a key keeps the AI verdict');
+});
+
+Deno.test('questions the AI skips get the rules\' verdict and go after new ones', async () => {
+  const db = await createTestDb();
+  await db.query(`update scoring_config set value = value || '{"max_items": 1}' where key = 'checker'`);
+  const first = await createQuestion(db, { text: 'Name a planet of the solar system', category: 'science', answers: tiered(['Mercury', 'Venus', 'Earth', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune']) });
+  const ai = fakeAi(() => ({ results: [] }));
+  const r = await runChecker(db, { gemini: ai }, { only: 'questions' });
+  assertEquals([r.questions.checked, r.questions.retried], [0, 1]);
+  const c = await check(db, 'question', first.id);
+  assertEquals([c.verdict, c.details.tries], ['unsure', 1]);
+  assertStringIncludes(c.summary, 'tried again');
+  const second = await createQuestion(db, { text: 'Name a noble gas element', category: 'science', answers: tiered(['Helium', 'Neon', 'Argon', 'Krypton', 'Xenon', 'Radon', 'Oganesson', 'Neon gas']) });
+  await runChecker(db, { gemini: ai }, { only: 'questions' });
+  assertStringIncludes(ai.calls[1].prompt, 'Name a noble gas element');
+  assert(!ai.calls[1].prompt.includes('Name a planet'), 'the new question goes before the retry');
+  assert(await check(db, 'question', second.id));
 });
 
 Deno.test('answers the AI skips are retried after new ones, so they can\'t take the whole budget', async () => {
@@ -265,6 +310,12 @@ Deno.test('a correct answer players keep typing is reported once; dismissing it 
   await runChecker(db, {}, { only: 'health' });
   assertEquals((await listReviewItems(db, { kind: 'reported_question' })).length, 0, 'a dismissed report is not raised again');
 
+  // A problem that goes away for a run and comes back is still the one the editor dismissed.
+  await db.query(`update question_review_queue set status = 'rejected' where kind = 'unrecognised_answer' and question_id = $1 and sample_text = 'Lesotho'`, [q]);
+  assertEquals((await runChecker(db, {}, { only: 'health' })).health.cleared, 1);
+  await db.query(`update question_review_queue set status = 'open' where kind = 'unrecognised_answer' and question_id = $1 and sample_text = 'Lesotho'`, [q]);
+  assertEquals((await runChecker(db, {}, { only: 'health' })).health.reported, 0, 'not raised again');
+
   // A different answer players keep missing is a new report.
   await typedBy(db, q, 'Eswatini', 5);
   assertEquals((await runChecker(db, {}, { only: 'health' })).health.reported, 1);
@@ -298,6 +349,14 @@ Deno.test('sending a reported question back for review takes it out of play', as
   assertEquals((await listReviewItems(db, { kind: 'reported_question' })).length, 1, 'the report stays open');
 
   await db.query(`update daily_challenges set status = 'closed' where id = $1`, [c.id]);
+
+  // Nor while a Raid in progress has it still to come.
+  const { rows: [room] } = await db.query(`insert into raid_rooms (code, host_id, status) values ('KQTR', $1, 'playing') returning id`, [crypto.randomUUID()]);
+  await db.query(`insert into raid_room_questions (room_id, position, question_id) values ($1, 3, $2)`, [room.id, q]);
+  const inRaid = await handleAdmin(db, editor, { action: 'resolveReported', itemId: report.id, decision: 'review' });
+  assertEquals([inRaid.status, inRaid.body.error.code], [409, 'scheduled']);
+  assertStringIncludes(inRaid.body.error.message, 'Raid');
+  await db.query(`update raid_rooms set status = 'finished' where id = $1`, [room.id]);
   const res = await handleAdmin(db, editor, { action: 'resolveReported', itemId: report.id, decision: 'review' });
   assertEquals(res.status, 200);
   assertEquals((await getQuestion(db, q)).status, 'reviewing');

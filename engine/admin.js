@@ -306,6 +306,15 @@ export async function resolveReported(db, itemId, decision, { actor, note } = {}
       if (day) {
         throw new QuestionBankError('scheduled', `This question is in the daily challenge for ${day.day}, so it has to stay in play until that day is over. Fix its answers now, or send it back for review after ${day.day}.`);
       }
+      // Likewise a Raid in progress that hasn't played it yet: that round would fail for everyone.
+      const raid = await one(db,
+        `select 1 from raid_room_questions rq join raid_rooms rm on rm.id = rq.room_id
+          where rq.question_id = $1 and rm.status in ('lobby', 'playing')
+            and not exists (select 1 from raid_rounds rr where rr.room_id = rq.room_id and rr.question_id = rq.question_id and rr.revealed_at is not null)
+          limit 1`, [item.question_id]);
+      if (raid) {
+        throw new QuestionBankError('scheduled', 'A Raid in progress is about to play this question, so it has to stay in play for a few minutes. Try again shortly.');
+      }
       await setStatus(db, item.question_id, 'reviewing', { actor, note: note || 'Reported by the question checker' });
     }
   }

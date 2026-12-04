@@ -72,6 +72,23 @@ async function saveCheck(db, { type, id, fingerprint, verdict, confidence = null
     [type, String(id), fingerprint, verdict, confidence, str(summary, 500), JSON.stringify(details), acted, model]);
 }
 
+// Retries. A saved fingerprint ends in "|final" when the verdict can't get better (the AI gave
+// one, a rule decided, or the AI was asked MAX_TRIES times), or "|rules" when only the rules
+// judged it: those are asked about again when the AI is available, after anything new, so they
+// can't take the whole budget run after run.
+function stateOf(p, base, aiAvailable) {
+  if (!p) return { state: 'fresh', tries: 0 };
+  if (p.fingerprint === `${base}|final`) return null;
+  if (p.fingerprint === `${base}|rules`) return aiAvailable ? { state: 'retry', tries: Number(p.details?.tries) || 0 } : null;
+  return { state: 'fresh', tries: 0 };
+}
+// After asking the AI: an AI failure (quota, outage) doesn't use up a try; an item it skipped in
+// a good reply does.
+function afterMiss(tries, aiError) {
+  const n = aiError ? tries : tries + 1;
+  return { tries: n, final: n >= MAX_TRIES };
+}
+
 // ---------------------------------------------------------------- rules
 const KEYBOARD_ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm']; // not digits: a number can be a real answer
 
@@ -195,31 +212,30 @@ async function checkAnswers(db, cfg, deps, out) {
       where r.kind = 'unrecognised_answer' and r.status = 'open'
       order by r.occurrences desc, r.id limit 500`);
   const prev = await previousChecks(db, 'answer', items.map(i => String(i.id)));
-  const answersOf = new Map();
-  async function questionAnswers(questionId) {
-    if (!answersOf.has(questionId)) {
-      const { rows: answers } = await db.query(
-        `select a.id, a.canonical, a.active, array_agg(al.alias) as forms
-           from accepted_answers a join answer_aliases al on al.answer_id = a.id
-          where a.question_id = $1 group by a.id order by a.id`, [questionId]);
-      answersOf.set(questionId, {
-        answers,
-        index: createIndex(answers.map(a => ({ id: Number(a.id), display: a.canonical, active: a.active, forms: a.forms }))),
-        version: hash(answers.map(a => `${a.id}:${a.active}:${a.forms.length}`).join(',')),
-      });
-    }
-    return answersOf.get(questionId);
+  // Every answer of every question with open items, in one query.
+  const questionIds = [...new Set(items.map(i => i.question_id))];
+  const { rows: allAnswers } = questionIds.length ? await db.query(
+    `select a.question_id, a.id, a.canonical, a.active, array_agg(al.alias order by al.id) as forms
+       from accepted_answers a join answer_aliases al on al.answer_id = a.id
+      where a.question_id = any($1::uuid[]) group by a.id order by a.id`, [`{${questionIds.join(',')}}`]) : { rows: [] };
+  const answersOf = new Map(questionIds.map(id => [id, []]));
+  for (const a of allAnswers) answersOf.get(a.question_id)?.push(a);
+  const bank = new Map();
+  for (const [id, answers] of answersOf) {
+    bank.set(id, {
+      answers,
+      index: createIndex(answers.map(a => ({ id: Number(a.id), display: a.canonical, active: a.active, forms: a.forms }))),
+      version: hash(answers.map(a => `${a.id}:${a.active}:${a.forms.length}`).join(',')),
+    });
   }
 
-  // New or changed items first; items the AI gave no verdict for are retried after them, up to
-  // MAX_TRIES runs, so they can't take the whole budget run after run.
   const fresh = [], retry = [];
   for (const it of items) {
-    const { version } = await questionAnswers(it.question_id);
-    it.fingerprint = `${it.normalized}|${version}`;
-    const p = prev.get(String(it.id));
-    if (!p || p.fingerprint !== it.fingerprint) { it.tries = 0; fresh.push(it); }
-    else if (p.details?.retry && (Number(p.details.tries) || 0) < MAX_TRIES) { it.tries = Number(p.details.tries) || 0; retry.push(it); }
+    it.base = `${it.normalized}|${bank.get(it.question_id).version}`;
+    const st = stateOf(prev.get(String(it.id)), it.base, !!deps.gemini);
+    if (!st) continue;
+    it.tries = st.tries;
+    (st.state === 'fresh' ? fresh : retry).push(it);
   }
   const chosen = [...fresh, ...retry].slice(0, cfg.max_items);
   const byQuestion = new Map();
@@ -229,7 +245,7 @@ async function checkAnswers(db, cfg, deps, out) {
   }
 
   for (const [questionId, todo] of byQuestion) {
-    const { answers, index } = await questionAnswers(questionId);
+    const { answers, index } = bank.get(questionId);
     let ai = new Map(), model = null, aiError = null;
     if (deps.gemini) {
       try {
@@ -255,20 +271,21 @@ async function checkAnswers(db, cfg, deps, out) {
     for (const it of todo) {
       const id = Number(it.id);
       const fromAi = ai.get(id) || null;
-      // The AI was asked but gave nothing usable: the rules still give a verdict, and it's tried again.
+      // The AI was asked but gave nothing usable: the rules still give a verdict, and it's asked again.
       const missed = !!deps.gemini && !fromAi;
-      const tries = missed ? it.tries + 1 : 0;
+      const miss = missed ? afterMiss(it.tries, aiError) : null;
+      let final = !!fromAi || !!miss?.final;
       const near = spellingOf(index, it.normalized);
       const details = { near: near ? { answerId: near.id, answer: near.display, distance: near.distance } : null, ai: fromAi };
-      if (missed) Object.assign(details, { retry: tries < MAX_TRIES, tries, aiError });
-      const noAi = missed
-        ? (tries < MAX_TRIES ? 'The AI gave no verdict yet; it will be asked again.' : `The AI gave no verdict after ${MAX_TRIES} tries.`)
-        : 'No AI check ran.';
+      if (missed) Object.assign(details, { tries: miss.tries, aiError });
+      const noAi = !missed ? 'No AI check ran.'
+        : miss.final ? `The AI gave no verdict after ${MAX_TRIES} tries.`
+        : aiError ? 'The AI couldn\'t be reached; it will be asked again.' : 'The AI gave no verdict yet; it will be asked again.';
       let verdict = 'unsure', confidence = 'low', summary = '', acted = null;
 
       if (looksLikeNonsense(it.normalized) && fromAi?.verdict !== 'spelling' && fromAi?.verdict !== 'new_answer') {
         verdict = 'nonsense'; confidence = 'high'; summary = 'Not a real attempt at an answer.';
-        if (missed) { details.retry = false; }
+        final = true;
         if (cfg.auto_nonsense) {
           try {
             await rejectItem(db, id, { actor: null, note: 'Question checker: not a real attempt' });
@@ -300,8 +317,8 @@ async function checkAnswers(db, cfg, deps, out) {
       } else {
         summary = `${noAi} It isn't close to a known answer.`;
       }
-      await saveCheck(db, { type: 'answer', id, fingerprint: it.fingerprint, verdict, confidence, summary, details, acted, model });
-      if (missed) out.answers.retried++;
+      await saveCheck(db, { type: 'answer', id, fingerprint: `${it.base}|${final ? 'final' : 'rules'}`, verdict, confidence, summary, details, acted, model });
+      if (missed && !final) out.answers.retried++;
       else out.answers.checked++;
     }
   }
@@ -360,13 +377,14 @@ async function checkQuestions(db, cfg, deps, out) {
   const { rows: [qc] } = await db.query(`select value from scoring_config where key = 'questions'`);
   const minAnswers = Number(qc?.value?.min_answers_to_approve ?? 8);
 
-  const todo = [];
+  const fresh = [], retry = [];
   for (const q of waiting) {
-    if (todo.length >= cfg.max_items) break;
-    const fingerprint = hash(JSON.stringify([q.text, q.category, q.answers.map(a => [a.canonical, a.provisional_tier, a.active]), q.related.map(x => [x.id, x.status, x.kind])]));
-    if (prev.get(q.id)?.fingerprint === fingerprint) continue;
-    todo.push({ q, fingerprint });
+    const base = hash(JSON.stringify([q.text, q.category, q.answers.map(a => [a.canonical, a.provisional_tier, a.active]), q.related.map(x => [x.id, x.status, x.kind])]));
+    const st = stateOf(prev.get(q.id), base, !!deps.gemini);
+    if (!st) continue;
+    (st.state === 'fresh' ? fresh : retry).push({ q, base, tries: st.tries });
   }
+  const todo = [...fresh, ...retry].slice(0, cfg.max_items);
 
   // Clear-cut duplicates first: they need no AI.
   const rest = [];
@@ -384,7 +402,7 @@ async function checkQuestions(db, cfg, deps, out) {
         }
       }
       await saveCheck(db, {
-        type: 'question', id: t.q.id, fingerprint: t.fingerprint, verdict: 'reject', confidence: 'high',
+        type: 'question', id: t.q.id, fingerprint: `${t.base}|final`, verdict: 'reject', confidence: 'high',
         summary: `Duplicates the live question “${rules.duplicate.text}” and adds no answers to it.`, details: { rules: rules.reasons, duplicateOf: rules.duplicate.id }, acted,
       });
       out.questions.checked++;
@@ -396,7 +414,7 @@ async function checkQuestions(db, cfg, deps, out) {
   for (let i = 0; i < rest.length; i += 4) {
     const batch = rest.slice(i, i + 4).map((t, j) => ({ ...t, key: `q${j + 1}` }));
     const ai = new Map();
-    let model = null;
+    let model = null, aiError = null;
     if (deps.gemini) {
       try {
         const r = await deps.gemini.generateJson(questionPrompt(batch), QUESTION_SCHEMA, { temperature: 0 });
@@ -415,13 +433,19 @@ async function checkQuestions(db, cfg, deps, out) {
           });
         }
       } catch (e) {
-        out.errors.push(`questions: ${e.message}`);
-        continue; // retried next run
+        aiError = e.message || String(e);
+        out.errors.push(`questions: ${aiError}`);
       }
     }
     for (const b of batch) {
       const fromAi = ai.get(b.key);
-      if (deps.gemini && !fromAi) continue;
+      // The AI was asked but gave nothing usable: the rules still give a verdict, and it's asked again.
+      const missed = !!deps.gemini && !fromAi;
+      const miss = missed ? afterMiss(b.tries, aiError) : null;
+      const final = !!fromAi || !!miss?.final;
+      const noAi = !missed ? 'No AI fact-check ran, so check the answers yourself.'
+        : miss.final ? `The AI gave no verdict after ${MAX_TRIES} tries, so check the answers yourself.`
+        : 'The AI fact-check will be tried again.';
       let verdict, confidence, summary;
       if (fromAi) {
         verdict = fromAi.verdict; confidence = fromAi.confidence;
@@ -432,13 +456,14 @@ async function checkQuestions(db, cfg, deps, out) {
       } else {
         verdict = b.rules.reasons.length ? 'fix' : 'unsure';
         confidence = b.rules.reasons.length ? 'high' : 'low';
-        summary = b.rules.reasons.length ? 'The rule checks found problems.' : 'The rule checks passed. No AI fact-check ran, so check the answers yourself.';
+        summary = `${b.rules.reasons.length ? 'The rule checks found problems.' : 'The rule checks passed.'} ${noAi}`;
       }
       await saveCheck(db, {
-        type: 'question', id: b.q.id, fingerprint: b.fingerprint, verdict, confidence, summary,
-        details: { rules: b.rules.reasons, ai: fromAi || null }, model,
+        type: 'question', id: b.q.id, fingerprint: `${b.base}|${final ? 'final' : 'rules'}`, verdict, confidence, summary,
+        details: { rules: b.rules.reasons, ai: fromAi || null, ...(missed ? { tries: miss.tries, aiError } : {}) }, model,
       });
-      out.questions.checked++;
+      if (missed && !final) out.questions.retried++;
+      else out.questions.checked++;
     }
   }
 }
@@ -465,8 +490,11 @@ async function checkHealth(db, cfg, out) {
     flagged.set(m.question_id, f);
   }
 
-  const { rows: before } = await db.query(`select target_id, fingerprint, acted from bot_checks where target_type = 'health' and verdict = 'needs_work'`);
-  const prev = new Map(before.map(r => [r.target_id, r]));
+  const { rows: before } = await db.query(`select target_id, fingerprint, verdict, acted, details from bot_checks where target_type = 'health'`);
+  const prev = new Map(before.filter(r => r.verdict === 'needs_work').map(r => [r.target_id, r]));
+  // Reports an editor dealt with, kept through a "fine again" run, so a problem that flickers
+  // around a threshold doesn't raise the same report again.
+  const dismissed = new Map(before.filter(r => r.details?.dismissed).map(r => [r.target_id, r.details.dismissed]));
 
   for (const [id, f] of flagged) {
     // Which problems, and which missed answers: a new missed answer is a new report even after the
@@ -478,7 +506,7 @@ async function checkHealth(db, cfg, out) {
     let acted = prev.get(id)?.acted || null;
     if (open) {
       await db.query('update question_review_queue set payload = $2 where id = $1', [open.id, payload]);
-    } else if (prev.get(id)?.fingerprint === fingerprint) {
+    } else if (prev.get(id)?.fingerprint === fingerprint || dismissed.get(id) === fingerprint) {
       continue; // an editor already dealt with this same report; don't raise it again
     } else {
       await db.query(`insert into question_review_queue (kind, question_id, payload) values ('reported_question', $1, $2)`, [id, payload]);
@@ -486,7 +514,7 @@ async function checkHealth(db, cfg, out) {
     }
     await saveCheck(db, {
       type: 'health', id, fingerprint, verdict: 'needs_work', confidence: 'high',
-      summary: f.reasons.map(r => r.text).join(' '), details: { reasons: f.reasons }, acted,
+      summary: f.reasons.map(r => r.text).join(' '), details: { reasons: f.reasons, dismissed: dismissed.get(id) || null }, acted,
     });
     out.health.flagged++;
   }
@@ -499,11 +527,13 @@ async function checkHealth(db, cfg, out) {
     ? await db.query('select id::text, status from questions where id = any($1::uuid[])', [`{${gone.join(',')}}`]) : { rows: [] };
   const statusOf = new Map(statuses.map(r => [r.id, r.status]));
   for (const id of gone) {
-    await db.query(
+    const { rows: closed } = await db.query(
       `update question_review_queue set status = 'accepted', resolved_at = now()
-        where kind = 'reported_question' and question_id = $1 and status = 'open' and payload->>'source' = 'bot'`, [id]);
+        where kind = 'reported_question' and question_id = $1 and status = 'open' and payload->>'source' = 'bot' returning id`, [id]);
     if (PLAYABLE.includes(statusOf.get(id))) {
-      await saveCheck(db, { type: 'health', id, fingerprint: '', verdict: 'healthy', confidence: 'high', summary: 'Players are doing fine with it again.' });
+      // No open report means an editor had already dismissed it: remember what they dismissed.
+      const keep = closed.length ? dismissed.get(id) || null : prev.get(id).fingerprint;
+      await saveCheck(db, { type: 'health', id, fingerprint: '', verdict: 'healthy', confidence: 'high', summary: 'Players are doing fine with it again.', details: { dismissed: keep } });
       out.health.cleared++;
     } else {
       await db.query(`delete from bot_checks where target_type = 'health' and target_id = $1`, [id]);
@@ -519,7 +549,7 @@ export async function runChecker(db, deps = {}, { only = null } = {}) {
   const out = {
     status: 'succeeded', ai: !!deps.gemini,
     answers: { checked: 0, autoAccepted: 0, autoRejected: 0, retried: 0 },
-    questions: { checked: 0, autoRejected: 0 },
+    questions: { checked: 0, autoRejected: 0, retried: 0 },
     health: { flagged: 0, reported: 0, cleared: 0 },
     errors: [],
   };

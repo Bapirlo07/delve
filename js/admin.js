@@ -571,8 +571,10 @@ function describe(a) {
   if (a.action === 'accept_as_answer') return d.canonical || '';
   if (a.action === 'checker_run') {
     const n = (k, word) => `${k ?? 0} ${word}${(k ?? 0) === 1 ? '' : 's'}`;
+    const waits = (d.answers?.retried ?? 0) + (d.questions?.retried ?? 0);
     return `${n(d.answers?.checked, 'answer')} (${d.answers?.autoAccepted ?? 0} accepted, ${d.answers?.autoRejected ?? 0} rejected) · ` +
-      `${n(d.questions?.checked, 'question')} (${d.questions?.autoRejected ?? 0} rejected) · ${d.health?.reported ?? 0} reported${d.ai ? '' : ' · rules only'}` +
+      `${n(d.questions?.checked, 'question')} (${d.questions?.autoRejected ?? 0} rejected) · ${d.health?.reported ?? 0} reported` +
+      `${waits ? ` · ${waits} waiting for the AI` : ''}${d.ai ? '' : ' · rules only'}` +
       `${(d.errors || []).length ? ` · ${d.errors.length} error(s)` : ''}`;
   }  return '';
 }
