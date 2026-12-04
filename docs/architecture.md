@@ -7,7 +7,7 @@
 | Game client | `index.html`, `js/`, `css/` | Static site on GitHub Pages. Game flow, answer matching and scoring all run in the browser. |
 | Question bank | `js/questions.js` | 28 hand-ranked prompts. Used offline and as fallback. |
 | Daily files | `data/daily/*.json`, `data/pool.json` | Built once a day by `.github/workflows/daily-questions.yml` from Wikidata (rarity from Wikipedia page views) and optionally Gemini. |
-| Backend | none | No database, no player data, no multiplayer. |
+| Backend | `supabase/`, `engine/` | Supabase Postgres (migrations), Edge Functions for Raid and the admin dashboard, shared engine modules. See below. |
 
 Kept as they are: the dungeon renderer, game flow, offline play, the built-in bank and the daily Action. The engine adds a backend; the game keeps working without it.
 
@@ -76,7 +76,7 @@ Row-level security is on for every table. Anonymous users can read categories an
 6. **Done.** Gemini batches through a server function: JSON schema, validation, duplicate checks, review queue.
 7. **Done.** Raid Mode: rooms, synchronised rounds, server timer, Lone Find bonus on canonical answers, reconnects. The game's Raid screens come once a Supabase project exists.
 8. **Done.** Admin dashboard (`admin.html`): browse, edit, approve, review unrecognised answers, trigger jobs, import and export.
-9. Load tests, backups, rate limits and full documentation.
+9. **Done.** Load tests, backups, rate limits and full documentation: [api.md](api.md), [operations.md](operations.md), [testing.md](testing.md).
 
 ## Testing
 

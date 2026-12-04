@@ -124,4 +124,8 @@ Install Deno (https://deno.com), then:
 deno task test
 ```
 
-Each test starts a fresh in-memory Postgres (PGlite) and applies the real migrations, so no database server or Docker is needed.
+Each test starts a fresh in-memory Postgres (PGlite) and applies the real migrations, so no database server or Docker is needed. [testing.md](testing.md) lists what they cover, and `deno task bench` runs the load test.
+
+## Backups
+
+The **Question bank backup** Action saves the question bank every Sunday once `SUPABASE_DB_URL` is set. Player data needs a private `pg_dump`. Both, and how to restore, are in [operations.md](operations.md#backups).

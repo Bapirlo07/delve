@@ -4,11 +4,18 @@
 //
 // Supabase provides SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_DB_URL to every function.
 // ALLOWED_ORIGINS (comma-separated, optional) limits which sites may call them.
+//
+// Reliability: database connections time out after 10 s, every statement after 15 s, and the
+// sign-in check after 5 s. The statement limit is set inside each transaction (`set local`), not
+// as a connection setting, because Supabase's connection pooler can refuse connection settings. Failed and slow requests are logged as one JSON line each (function,
+// action, status, duration; never the request body), readable under Edge Functions > Logs.
 
 import postgres from 'npm:postgres@4.2.0';
-import { fromPostgresJs } from '../../../engine/db.js';
+import { fromPostgresJs, withStatementTimeout } from '../../../engine/db.js';
 
-type Db = ReturnType<typeof fromPostgresJs>;
+// The small database interface the engine uses (engine/db.js).
+type Q = { query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> };
+type Db = Q & { transaction: <T>(fn: (tx: Q) => Promise<T>) => Promise<T>; close?: () => Promise<void> };
 type Handler = (db: Db, userId: string, body: unknown) => Promise<{ status: number; body: unknown }>;
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
@@ -16,7 +23,15 @@ const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
 const allowed = (Deno.env.get('ALLOWED_ORIGINS') ?? '*').split(',').map(s => s.trim()).filter(Boolean);
 
 let db: Db | null = null;
-const database = () => db ??= fromPostgresJs(postgres(Deno.env.get('SUPABASE_DB_URL') ?? '', { max: 3, prepare: false, onnotice: () => {} }));
+// Every query runs in a transaction that first sets a 15-second limit for its statements.
+const database = (): Db => db ??= withStatementTimeout(fromPostgresJs(postgres(Deno.env.get('SUPABASE_DB_URL') ?? '', {
+  max: 3, prepare: false, onnotice: () => {}, connect_timeout: 10, idle_timeout: 20,
+})), '15s') as unknown as Db;
+
+const SLOW_MS = 2000;
+function logLine(entry: Record<string, unknown>) {
+  console.log(JSON.stringify({ at: new Date().toISOString(), ...entry }));
+}
 
 function cors(req: Request): Record<string, string> {
   const origin = req.headers.get('Origin') ?? '';
@@ -43,8 +58,8 @@ async function userOf(req: Request): Promise<string | null> {
 }
 
 export function serveJson(name: string, handler: Handler, { maxBody = 4096 } = {}) {
-  const json = (req: Request, status: number, body: unknown) =>
-    new Response(JSON.stringify(body), { status, headers: { ...cors(req), 'Content-Type': 'application/json' } });
+  const json = (req: Request, status: number, body: unknown, extra: Record<string, string> = {}) =>
+    new Response(JSON.stringify(body), { status, headers: { ...cors(req), 'Content-Type': 'application/json', ...extra } });
 
   Deno.serve(async req => {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(req) });
@@ -59,11 +74,17 @@ export function serveJson(name: string, handler: Handler, { maxBody = 4096 } = {
     } catch {
       return json(req, 400, { error: { code: 'bad_json', message: 'Send JSON' } });
     }
+    const started = Date.now();
+    const action = typeof (body as { action?: unknown })?.action === 'string' ? String((body as { action: string }).action).slice(0, 40) : null;
     try {
       const r = await handler(database(), user, body);
-      return json(req, r.status, r.body);
+      const ms = Date.now() - started;
+      const code = (r.body as { error?: { code?: string } })?.error?.code ?? null;
+      if (r.status >= 500 || r.status === 429 || ms > SLOW_MS) logLine({ fn: name, action, status: r.status, code, ms });
+      const retry = (r.body as { error?: { retryAfter?: number } })?.error?.retryAfter;
+      return json(req, r.status, r.body, retry ? { 'Retry-After': String(retry) } : {});
     } catch (e) {
-      console.error(`${name} error`, e instanceof Error ? e.message : e);
+      logLine({ fn: name, action, status: 500, ms: Date.now() - started, error: e instanceof Error ? e.message.slice(0, 300) : String(e).slice(0, 300) });
       return json(req, 500, { error: { code: 'server', message: 'Something went wrong; try again' } });
     }
   });

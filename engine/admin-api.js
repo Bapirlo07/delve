@@ -19,6 +19,7 @@ import { queueBatch } from './ai-generation.js';
 import {
   overview, questionStats, repetitive, lowQuality, resolveGenerated, resolveImported, importDataset, listJobs, listActions,
 } from './admin.js';
+import { checkRateLimit, RateLimitError } from './rate-limit.js';
 
 export class AdminError extends Error {
   constructor(code, message) {
@@ -125,6 +126,7 @@ export async function handleAdmin(db, userId, body) {
     const action = ACTIONS[body.action];
     if (!action || !Object.hasOwn(ACTIONS, body.action)) throw new AdminError('unknown_action', 'Unknown action');
     const actor = String(userId).toLowerCase();
+    await checkRateLimit(db, 'admin', actor);
     const { rows: [p] } = await db.query('select role, display_name from profiles where id = $1', [actor]);
     const role = p?.role || 'player';
     // Players get the same answer for every action, so the dashboard reveals nothing to them.
@@ -133,6 +135,9 @@ export async function handleAdmin(db, userId, body) {
     const result = await action[1](db, body, { actor, role, name: p?.display_name || null });
     return { status: 200, body: { result: result ?? null } };
   } catch (e) {
+    if (e instanceof RateLimitError) {
+      return { status: 429, body: { error: { code: e.code, message: e.message, retryAfter: e.retryAfter } } };
+    }
     if (e instanceof AdminError || e instanceof QuestionBankError) {
       return { status: STATUS[e.code] || 400, body: { error: { code: e.code, message: e.message } } };
     }

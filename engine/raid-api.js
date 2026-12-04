@@ -13,6 +13,7 @@
 
 import { RaidError, createRoom, joinRoom, leaveRoom, startRaid, advance } from './raid.js';
 import { submitAnswer, ValidationError } from './validate.js';
+import { checkRateLimit, RateLimitError } from './rate-limit.js';
 
 const STATUS = {
   invalid_player: 401, not_in_room: 403, not_host: 403,
@@ -21,6 +22,9 @@ const STATUS = {
 };
 
 function fail(e) {
+  if (e instanceof RateLimitError) {
+    return { status: 429, body: { error: { code: e.code, message: e.message, retryAfter: e.retryAfter } } };
+  }
   if (e instanceof RaidError || e instanceof ValidationError) {
     return { status: STATUS[e.code] || 400, body: { error: { code: e.code, message: e.message } } };
   }
@@ -37,6 +41,8 @@ export async function handleRaid(db, playerId, body) {
   try {
     if (!body || typeof body !== 'object') throw new RaidError('bad_request', 'Send a JSON object');
     const player = String(playerId || '').toLowerCase();
+    if (!UUID.test(player)) throw new RaidError('invalid_player', 'A valid player id is required');
+    await checkRateLimit(db, 'raid', player);
     switch (body.action) {
       case 'create': {
         const r = await createRoom(db, { hostId: player, displayName: body.name, hero: body.hero });

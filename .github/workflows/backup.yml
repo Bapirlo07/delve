@@ -1,0 +1,45 @@
+name: Question bank backup
+
+# Every Sunday: a JSON backup of the question bank (questions, answers, spellings, sources,
+# settings and past daily challenges; no player data), kept as a workflow artifact for 90 days.
+# Download it from the run's page; restore with `deno task backup --restore <file>`.
+# Does nothing until the SUPABASE_DB_URL secret is set.
+on:
+  schedule:
+    - cron: '30 5 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Back up the question bank
+        id: backup
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          deno task backup --out backups/delve-content.json
+          if [ -f backups/delve-content.json ]; then echo "made=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Keep the backup
+        if: steps.backup.outputs.made == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: delve-content-${{ github.run_id }}
+          path: backups/delve-content.json
+          retention-days: 90
+          if-no-files-found: error
