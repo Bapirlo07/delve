@@ -306,7 +306,7 @@ async function viewQuestion(id) {
     h('div', { class: 'cards' },
       h('div', { class: 'card' }, h('b', {}, stats.timesUsed), h('span', {}, 'Daily challenges')),
       h('div', { class: 'card' }, h('b', {}, stats.usage.find(u => u.context === 'raid')?.n || 0), h('span', {}, 'Raids')),
-      h('div', { class: 'card' }, h('b', {}, stats.submissions), h('span', {}, 'Answers typed')),
+      h('div', { class: 'card' }, h('b', {}, stats.answered), h('span', {}, 'Answers typed')),
       h('div', { class: 'card' }, h('b', {}, stats.correctRate == null ? '–' : `${stats.correctRate}%`), h('span', {}, 'Correct')),
       h('div', { class: 'card' }, h('b', {}, `${stats.answersUsed}/${q.answer_diversity}`), h('span', {}, 'Answers anyone found'))),
     h('p', { class: 'muted' }, `Outcomes: ${['correct', 'incorrect', 'unrecognised', 'duplicate', 'timeout'].map(k => `${o[k] || 0} ${k}`).join(' · ')}${stats.lastUsedOn ? ` · last daily ${stats.lastUsedOn}` : ''}`),

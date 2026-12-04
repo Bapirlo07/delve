@@ -81,6 +81,8 @@ export async function questionStats(db, id, { days = 90 } = {}) {
     usage,
     outcomes: Object.fromEntries(outcomes.map(o => [o.outcome, o.n])),
     submissions: total,
+    // Answers actually typed and judged (the same set the correct rate is out of).
+    answered: judged,
     correctRate: judged ? Math.round((correct / judged) * 1000) / 10 : null,
     answersUsed: popularity.filter(p => p.players > 0).length,
     answers: popularity.map(p => ({ ...p, id: Number(p.id), share: answered ? Math.round((p.players / answered) * 1000) / 10 : 0 })),

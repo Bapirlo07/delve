@@ -271,7 +271,7 @@ Deno.test('the correct rate leaves out timeouts and repeat attempts; practice do
   await daily(''); await daily(''); // timeouts
   await daily('planet 2');
   const st = await s.ok(s.editor, 'questionStats', { id });
-  assertEquals(st.correctRate, 100);
+  assertEquals([st.correctRate, st.answered, st.submissions], [100, 2, 4]);
   for (let i = 0; i < 30; i++) await submitAnswer(s.db, { questionId: id, playerId: crypto.randomUUID(), context: 'practice', raw: 'planet 0' });
   const low = await s.ok(s.editor, 'lowQuality', { minSubmissions: 2 });
   assert(!(low.find(q => q.id === id)?.reasons || []).some(r => r.code === 'one_answer'));
