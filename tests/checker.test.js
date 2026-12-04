@@ -6,7 +6,7 @@ import { submitAnswer } from '../engine/validate.js';
 import { listReviewItems } from '../engine/review.js';
 import { handleAdmin } from '../engine/admin-api.js';
 import { createIndex } from '../engine/match.js';
-import { runChecker, looksLikeNonsense, spellingOf } from '../engine/checker.js';
+import { runChecker, looksLikeNonsense, spellingOf, processCheckerRuns } from '../engine/checker.js';
 
 const tiered = (names) => names.map((canonical, k) => ({ canonical, provisionalTier: k % 4 }));
 const COUNTRIES = ['Australia', 'Austria', 'Brazil', 'Canada', 'Denmark', 'Egypt', 'France', 'Germany', 'Hungary', 'Iceland', 'Japan', 'Kenya'];
@@ -424,4 +424,108 @@ Deno.test('turned off, the checker does nothing; every run is logged', async () 
   assertEquals(rows[0].details.answers.autoRejected, 1);
   const [it] = await listReviewItems(db, { kind: 'unrecognised_answer', status: 'rejected' });
   assertEquals(it.bot.acted, 'rejected');
+});
+
+// ---------------------------------------------------------------- the dashboard's Checker page
+Deno.test('a run asked for from the dashboard waits for the Action; one waiting run is enough', async () => {
+  const db = await createTestDb();
+  const admin = await makeUser(db, 'admin');
+  const editor = await makeUser(db, 'editor');
+  assertEquals((await handleAdmin(db, editor, { action: 'queueCheckerRun' })).status, 403, 'only full admins start runs');
+  const a = await handleAdmin(db, admin, { action: 'queueCheckerRun' });
+  const b = await handleAdmin(db, admin, { action: 'queueCheckerRun' });
+  assertEquals([a.body.result.already, b.body.result.already, b.body.result.runId], [false, true, a.body.result.runId]);
+  assert((await handleAdmin(db, editor, { action: 'checkerOverview' })).body.result.queued);
+
+  const r = await processCheckerRuns(db, {}, { queuedOnly: true });
+  assertEquals([r.status, r.runIds], ['succeeded', [a.body.result.runId]]);
+  assertEquals(await processCheckerRuns(db, {}, { queuedOnly: true }), null, 'the hourly look finds nothing to do');
+
+  const scheduled = await processCheckerRuns(db, {});
+  assertEquals(scheduled.status, 'succeeded');
+  const o = (await handleAdmin(db, editor, { action: 'checkerOverview' })).body.result;
+  assertEquals(o.queued, false);
+  assertEquals(o.runs.map(x => [x.trigger, x.status]), [['schedule', 'succeeded'], ['dashboard', 'succeeded']]);
+  assertEquals(o.runs[1].result.status, 'succeeded');
+});
+
+Deno.test('admins change the checker settings within limits; other settings are kept', async () => {
+  const db = await createTestDb();
+  const admin = await makeUser(db, 'admin');
+  const editor = await makeUser(db, 'editor');
+  assertEquals((await handleAdmin(db, editor, { action: 'setCheckerConfig', config: { enabled: false } })).status, 403);
+  const bad = await handleAdmin(db, admin, { action: 'setCheckerConfig', config: { max_items: 5000 } });
+  assertEquals([bad.status, bad.body.error.code], [400, 'bad_request']);
+  const ok = await handleAdmin(db, admin, { action: 'setCheckerConfig', config: { auto_nonsense: false, max_items: 10, sneaky: 'x', enabled: 'yes' } });
+  assertEquals(ok.status, 200);
+  const c = ok.body.result;
+  assertEquals([c.auto_nonsense, c.max_items, c.enabled, c.auto_spelling, c.sneaky], [false, 10, true, true, undefined]);
+  const { rows } = await db.query(`select details from admin_actions where action = 'set_checker_config'`);
+  assertEquals(rows[0].details, { auto_nonsense: false, max_items: 10 });
+});
+
+Deno.test('what the checker rejected by itself can be undone, and it won\'t do it again', async () => {
+  const db = await createTestDb();
+  const editor = await makeUser(db, 'editor');
+  const q = await live(db, 'Name a country in Europe', ['Austria', 'Belgium', 'Croatia', 'Denmark', 'Estonia', 'France', 'Germany', 'Hungary']);
+  const mash = await typed(db, q, 'asdfgh', 3);
+  const dup = await createQuestion(db, { text: 'Name a country in Europe', category: 'geography', answers: tiered(['Austria', 'Belgium', 'Croatia']) });
+  // It came from an AI batch, so it also has an AI review item.
+  await db.query(`insert into question_review_queue (kind, question_id, payload) values ('generated_question', $1, '{}')`, [dup.id]);
+  await runChecker(db, {});
+  assertEquals((await listReviewItems(db, { kind: 'generated_question' })).length, 0, 'rejecting it closed its review item');
+  assertEquals((await item(db, mash)).status, 'rejected');
+  assertEquals((await getQuestion(db, dup.id)).status, 'rejected');
+
+  const o = (await handleAdmin(db, editor, { action: 'checkerOverview' })).body.result;
+  assertEquals(o.acted.map(a => [a.target_type, a.acted]).sort(), [['answer', 'rejected'], ['question', 'rejected']]);
+
+  const u1 = await handleAdmin(db, editor, { action: 'undoChecker', type: 'answer', id: mash });
+  const u2 = await handleAdmin(db, editor, { action: 'undoChecker', type: 'question', id: dup.id });
+  assertEquals([u1.status, u2.status], [200, 200]);
+  assertEquals((await item(db, mash)).status, 'open');
+  assertEquals((await getQuestion(db, dup.id)).status, 'pending');
+  assertEquals((await listReviewItems(db, { kind: 'generated_question' })).length, 1, 'back in Review\'s AI tab');
+  assertEquals((await handleAdmin(db, editor, { action: 'undoChecker', type: 'answer', id: mash })).status, 409, 'only once');
+
+  const r = await runChecker(db, {});
+  assertEquals([r.answers.autoRejected, r.questions.autoRejected], [0, 0], 'the checker leaves them to the editor now');
+  assertEquals((await item(db, mash)).status, 'open');
+  const after = (await handleAdmin(db, editor, { action: 'checkerOverview' })).body.result;
+  assert(after.acted.every(a => a.acted === 'undone'));
+  assertEquals(after.waiting.answers, { nonsense: 1 });
+});
+
+Deno.test('undo never reverses an editor\'s own rejection', async () => {
+  const db = await createTestDb();
+  const editor = await makeUser(db, 'editor');
+  await live(db, 'Name a country in Europe', ['Austria', 'Belgium', 'Croatia', 'Denmark', 'Estonia', 'France', 'Germany', 'Hungary']);
+  const dup = await createQuestion(db, { text: 'Name a country in Europe', category: 'geography', answers: tiered(['Austria', 'Belgium', 'Croatia']) });
+  await runChecker(db, {});
+  // The editor reopens it, looks, and rejects it again themselves.
+  await setStatus(db, dup.id, 'pending', { actor: editor });
+  await setStatus(db, dup.id, 'rejected', { actor: editor });
+  const r = await handleAdmin(db, editor, { action: 'undoChecker', type: 'question', id: dup.id });
+  assertEquals([r.status, r.body.error.code], [409, 'cannot_undo']);
+  assertEquals((await getQuestion(db, dup.id)).status, 'rejected');
+});
+
+Deno.test('a run nobody picked up stops blocking; nothing starts while a run is going', async () => {
+  const db = await createTestDb();
+  const admin = await makeUser(db, 'admin');
+  const { rows: [old] } = await db.query(
+    `insert into checker_runs (status, trigger, created_at) values ('queued', 'dashboard', now() - interval '4 hours') returning id`);
+  const o = (await handleAdmin(db, admin, { action: 'checkerOverview' })).body.result;
+  assertEquals(o.queued, false);
+  const failed = o.runs.find(r => r.id === Number(old.id));
+  assertEquals(failed.status, 'failed');
+  assertStringIncludes(failed.error, 'never started');
+  assertEquals((await handleAdmin(db, admin, { action: 'queueCheckerRun' })).body.result.already, false, 'a new one can be asked for');
+
+  // While another run is going, neither the hourly look nor the daily run starts one.
+  await db.query(`insert into checker_runs (status, trigger, started_at) values ('running', 'schedule', now())`);
+  assertEquals((await processCheckerRuns(db, {}, { queuedOnly: true })).status, 'busy');
+  assertEquals((await processCheckerRuns(db, {})).status, 'busy');
+  const { rows } = await db.query(`select status::text as status, count(*)::int as n from checker_runs group by status order by 1`);
+  assertEquals(rows, [{ status: 'failed', n: 1 }, { status: 'queued', n: 1 }, { status: 'running', n: 1 }], 'the queued run still waits');
 });

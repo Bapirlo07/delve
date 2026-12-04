@@ -121,6 +121,11 @@ label { font-size: 13px; color: var(--muted); }
 .card { padding: 12px 14px; background: var(--stone); box-shadow: 0 0 0 2px var(--line); }
 .card b { display: block; font: 700 28px var(--pixel); color: var(--amber-hi); }
 .card span { font-size: 13px; color: var(--muted); }
+a.card { text-decoration: none; display: block; }
+a.card:hover, a.card:focus-visible { box-shadow: 0 0 0 2px var(--amber); }
+.card b.good { color: var(--good); }
+.card b.bad { color: var(--danger); }
+.card b.small { font-size: 17px; line-height: 1.6; }
 .panel { padding: 16px; background: var(--stone); box-shadow: 0 0 0 2px var(--line); margin-bottom: 14px; }
 .panel > :first-child { margin-top: 0; }
 .table-wrap { overflow-x: auto; background: var(--stone); box-shadow: 0 0 0 2px var(--line); }

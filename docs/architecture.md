@@ -153,7 +153,7 @@ With the starting bank (28 approved questions, none marked hard), the difficulty
 
 ## Question checker
 
-`engine/checker.js` is a bot that goes through what waits for review and leaves a verdict with its reasons on each item (table `bot_checks`), so an editor can decide quickly. The **Question checker** Action runs it every day (`deno task check-questions`), or by hand for one part or as a dry run.
+`engine/checker.js` is a bot that goes through what waits for review and leaves a verdict with its reasons on each item (table `bot_checks`), so an editor can decide quickly. The **Question checker** Action runs it every day (`deno task check-questions`), or by hand for one part or as a dry run. Every run is a `checker_runs` row; a run asked for from the dashboard waits there until the Action's hourly look picks it up.
 
 1. **Unrecognised answers:** each typed answer is judged a spelling of a known answer, a missing correct answer, wrong, or nonsense. A rule finds answers one or two letters off exactly one known answer; Gemini (if `GEMINI_API_KEY` is set) judges every answer against the question and its answer list.
 2. **Waiting questions:** every pending or reviewing question (AI-made, imported or typed in) gets rule checks (enough answers, all four tiers used, answers still switched off) and a Gemini fact-check: wrong, doubtful and missing answers, odd tiers, unclear or time-sensitive wording. Problems the rules find always make the verdict "needs fixing first".
@@ -184,7 +184,7 @@ With the starting bank (28 approved questions, none marked hard), the difficulty
 |---|---|
 | player | Nothing. Every request is refused the same way, so the dashboard reveals nothing. |
 | editor | Browse, search and filter questions; see answers, sources, usage and answer popularity; add and edit questions, answers and spellings; move questions through pending → reviewing → approved → published (or reject, archive); review AI questions, unrecognised player answers and Wikidata changes; see insights, AI batches and the activity log; export. |
-| admin | Everything an editor can, plus delete questions (only ones never played), import datasets and queue AI batches. |
+| admin | Everything an editor can, plus delete questions (only ones never played), import datasets, queue AI batches, start question checker runs and change the checker's settings. |
 
 What each section does:
 
@@ -192,6 +192,7 @@ What each section does:
 - **Questions:** search by text, filter by category, difficulty and status. A question's page shows its status buttons (only the moves the database allows), usage (daily, Raid, answers typed, correct rate), every answer with its tier, spellings and how many players gave it, the commonest answers that didn't match, its sources, similar questions and its history. Editing the wording or category of a live question sends it back for review.
 - **Review:** AI questions (approve or reject, with the checks' warnings and the Wikidata confirmation rate), unrecognised player answers (accept as a spelling of a close answer, as a new answer with a tier, or reject for good), Wikidata changes to live questions (tick which new answers, spellings and tier changes to apply), and live problems the question checker reported (send the question back for review or dismiss). Each item shows the question checker's verdict, and a question's page shows its verdict too.
 - **Insights:** questions that need work, with reasons (few answers, answers in only one or two tiers, mostly wrong answers, many unmatched answers, most players giving the same answer, AI warnings); the most played questions; live questions that repeat each other.
+- **Checker:** the question checker's page: whether it's on, its last run, the verdicts waiting in Review, everything it did by itself (with **Undo** for answers and duplicate questions it rejected; an undone item isn't touched again), its settings (on/off, each automatic action, items per run, players before a missed answer is reported) and recent runs. **Run now** queues a run; the Action looks for one every hour, since a run takes longer than the admin function may. A queued run that hasn't started after 3 hours is marked failed, and no run starts while another is going. Admins change settings and start runs; editors can look and undo.
 - **AI batches:** queue a batch for a category. The **AI question batches** Action now also runs hourly for queued batches only, so a queued batch runs within the hour.
 - **Import & export:** export questions as JSON (the same format imports). Import a verified dataset (up to 500 questions, with where it comes from, licence and attribution); every imported question is created in reviewing.
 - **Activity:** every change made from the dashboard, with who made it (`admin_actions`).

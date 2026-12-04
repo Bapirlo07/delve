@@ -4,10 +4,12 @@ name: Question checker
 # player answers, questions waiting for approval, and live questions players struggle with. It
 # acts by itself only in clear-cut cases (obvious spellings, keyboard mashing, duplicates of a
 # live question); it never approves a question. Runs every day after the AI batches and the
-# rarity refresh; can also be run by hand.
+# rarity refresh; can also be run by hand. Hourly it only looks for a run asked for from the admin
+# dashboard's Checker page (no request, no work).
 on:
   schedule:
     - cron: '30 5 * * *'
+    - cron: '41 * * * *'
   workflow_dispatch:
     inputs:
       only:
@@ -22,8 +24,11 @@ on:
 permissions:
   contents: read
 
+# The hourly look has its own group: GitHub keeps one waiting run per group, so sharing one would
+# let it cancel a waiting daily or manual run. It doesn't start a run while another is going (the
+# database records that), so two runs never check at once.
 concurrency:
-  group: question-checker
+  group: ${{ github.event.schedule == '41 * * * *' && 'question-checker-queue' || 'question-checker' }}
   cancel-in-progress: false
 
 jobs:
@@ -44,6 +49,7 @@ jobs:
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           ONLY: ${{ inputs.only }}
           DRY_RUN: ${{ inputs.dry_run }}
+          QUEUED_ONLY: ${{ github.event.schedule == '41 * * * *' }}
         run: |
           ONLY="$(echo "$ONLY" | xargs)"
           if [ -n "$ONLY" ] && ! [[ "$ONLY" =~ ^(answers|questions|health)$ ]]; then
@@ -52,5 +58,6 @@ jobs:
           fi
           ARGS=()
           if [ "$DRY_RUN" = "true" ]; then ARGS+=(--local); fi
+          if [ "$QUEUED_ONLY" = "true" ]; then ARGS+=(--queued-only); fi
           if [ -n "$ONLY" ]; then ARGS+=(--only "$ONLY"); fi
           deno task check-questions "${ARGS[@]}"

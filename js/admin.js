@@ -139,8 +139,8 @@ $('#btnSignOut').addEventListener('click', async () => {
 });
 
 // ---------------------------------------------------------------- routing
-// #overview, #questions, #question/<id>, #new, #review/<kind>, #insights, #ai, #data, #activity
-const VIEWS = { overview: viewOverview, questions: viewQuestions, question: viewQuestion, new: viewNew, review: viewReview, insights: viewInsights, ai: viewAi, data: viewData, activity: viewActivity };
+// #overview, #questions, #question/<id>, #new, #review/<kind>, #insights, #ai, #checker, #data, #activity
+const VIEWS = { overview: viewOverview, questions: viewQuestions, question: viewQuestion, new: viewNew, review: viewReview, insights: viewInsights, ai: viewAi, checker: viewChecker, data: viewData, activity: viewActivity };
 document.querySelectorAll('.nav button').forEach(b => b.addEventListener('click', () => { location.hash = b.dataset.view; }));
 window.addEventListener('hashchange', () => me && route());
 
@@ -360,7 +360,7 @@ const BOT_VERDICT = {
   spelling: 'a spelling of a known answer', new_answer: 'a correct answer that\'s missing', wrong: 'not correct', nonsense: 'not a real attempt',
   approve: 'ready to approve', fix: 'needs fixing first', reject: 'should be rejected', healthy: 'fine', needs_work: 'needs work', unsure: 'not sure',
 };
-const BOT_ACTED = { accepted_spelling: 'It accepted this as a spelling by itself.', rejected: 'It rejected this by itself.', reported: 'It reported this question.' };
+const BOT_ACTED = { accepted_spelling: 'It accepted this as a spelling by itself.', rejected: 'It rejected this by itself.', reported: 'It reported this question.', undone: 'It rejected this by itself; an editor undid that.' };
 function botNote(bot) {
   if (!bot) return null;
   const d = bot.details || {};
@@ -504,6 +504,82 @@ async function viewAi() {
   ];
 }
 
+// ---------------------------------------------------------------- question checker
+const RUN_STATUS = { queued: 'Waiting to start', running: 'Running', succeeded: 'Done', failed: 'Failed' };
+async function viewChecker() {
+  const o = await api('checkerOverview');
+  const isAdmin = me.role === 'admin';
+  const c = o.config;
+  const last = o.runs.find(r => r.status === 'succeeded' || r.status === 'failed');
+  const queuedRun = o.runs.find(r => r.status === 'queued');
+  const sum = obj => Object.values(obj || {}).reduce((a, b) => a + b, 0);
+  const verdicts = obj => Object.entries(obj || {}).sort((a, b) => b[1] - a[1])
+    .map(([v, n]) => h('span', { class: 'chip' }, `${n} ${BOT_VERDICT[v] || v}`));
+
+  const settings = h('form', { class: 'panel stack', onsubmit: e => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    const config = { max_items: Number(f.max_items.value), missed_answer_players: Number(f.missed_answer_players.value) };
+    for (const k of ['enabled', 'auto_spelling', 'auto_nonsense', 'auto_duplicates']) config[k] = f[k].checked;
+    act(e.submitter, () => api('setCheckerConfig', { config }), 'Settings saved').then(r => r && route());
+  } },
+    h('h2', {}, 'Settings'),
+    h('fieldset', { class: 'checks', disabled: !isAdmin, style: 'border:0;padding:0;margin:0' },
+      [['enabled', 'Run the checker', 'Off: scheduled and queued runs do nothing.'],
+        ['auto_spelling', 'Accept obvious spellings by itself', 'Only when the spelling rule and a confident AI agree on the same answer.'],
+        ['auto_nonsense', 'Reject keyboard mashing by itself', 'Answers with no letters, one letter repeated, or a run of keys like “asdf”.'],
+        ['auto_duplicates', 'Reject duplicate questions by itself', 'Only a waiting question that repeats a live one and adds no answers.'],
+      ].map(([k, label, help]) => h('label', {}, h('input', { type: 'checkbox', name: k, checked: !!c[k] }), h('span', {}, label, h('span', { class: 'muted' }, ` · ${help}`))))),
+    h('div', { class: 'row' },
+      h('div', { class: 'field' }, h('label', { for: 'ckMax' }, 'Items per run'), h('input', { id: 'ckMax', name: 'max_items', type: 'number', min: 1, max: 200, value: c.max_items, disabled: !isAdmin, style: 'width:110px' })),
+      h('div', { class: 'field' }, h('label', { for: 'ckMissed' }, 'Players before a missed answer is reported'), h('input', { id: 'ckMissed', name: 'missed_answer_players', type: 'number', min: 2, max: 100, value: c.missed_answer_players, disabled: !isAdmin, style: 'width:110px' }))),
+    isAdmin ? h('div', {}, h('button', { class: 'btn btn-main', type: 'submit' }, 'Save settings')) : h('p', { class: 'note' }, 'Only full admins can change the settings.'));
+
+  const actedRows = o.acted.map(a => {
+    const what = a.target_type === 'answer'
+      ? (a.acted === 'accepted_spelling' ? 'Accepted a spelling' : 'Rejected an answer')
+      : 'Rejected a duplicate question';
+    const item = a.target_type === 'answer'
+      ? [h('b', {}, `“${a.sample_text ?? '?'}”`), ' for ', h('a', { href: `#question/${a.question_id}` }, a.question || 'a deleted question')]
+      : [h('a', { href: `#question/${a.question_id}` }, a.question || 'a deleted question')];
+    const undo = a.acted === 'undone' ? h('span', { class: 'muted' }, 'Undone')
+      : a.acted === 'rejected' ? h('button', { class: 'btn btn-small', type: 'button', onclick: e => act(e.currentTarget,
+        () => api('undoChecker', { type: a.target_type, id: a.target_id }),
+        a.target_type === 'answer' ? 'Back in Review' : 'Back to pending').then(r => r && route()) }, 'Undo')
+      : h('a', { class: 'btn btn-small btn-quiet', href: `#question/${a.question_id}`, title: 'Edit or switch off the spelling on the question\'s page' }, 'Open');
+    return h('tr', {}, h('td', {}, when(a.checked_at)), h('td', {}, what), h('td', {}, item, h('div', { class: 'muted' }, a.summary)), h('td', {}, undo));
+  });
+
+  return [
+    h('h1', {}, 'Question checker'),
+    h('p', { class: 'muted' }, 'A bot that checks player answers the game didn\'t recognise, questions waiting for approval, and live questions players struggle with. It leaves a verdict with its reasons on each item in Review, and acts by itself only in clear-cut cases. It never approves a question. It runs every day at 05:30 UTC; a run you ask for usually starts within the hour (GitHub sometimes delays its scheduled jobs). One that hasn\'t started after 3 hours is marked failed, and you can ask again.'),
+    h('div', { class: 'cards' },
+      h('div', { class: 'card' }, h('b', { class: c.enabled ? 'good' : 'bad' }, c.enabled ? 'On' : 'Off'), h('span', {}, 'Checker')),
+      h('div', { class: 'card' }, h('b', { class: 'small' }, last ? when(last.finished_at || last.started_at) : 'Never'), h('span', {}, last ? `Last run · ${RUN_STATUS[last.status]}` : 'Last run')),
+      h('a', { class: 'card', href: '#review/unrecognised_answer' }, h('b', {}, sum(o.waiting.answers)), h('span', {}, 'Answers with a verdict')),
+      h('a', { class: 'card', href: '#review/generated_question' }, h('b', {}, sum(o.waiting.questions)), h('span', {}, 'Waiting questions with a verdict')),
+      h('a', { class: 'card', href: '#review/reported_question' }, h('b', {}, o.waiting.liveProblems), h('span', {}, 'Live problems'))),
+    h('div', { class: 'actions' },
+      isAdmin ? h('button', { class: 'btn btn-main', type: 'button', disabled: o.queued, onclick: e => act(e.currentTarget, () => api('queueCheckerRun'),
+        r => r.already ? 'A run is already waiting to start' : 'Run asked for. It usually starts within the hour.').then(r => r && route()) }, o.queued ? 'Run waiting to start' : 'Run now') : null,
+      queuedRun ? h('span', { class: 'muted', style: 'align-self:center' }, `Asked for ${when(queuedRun.created_at)}${queuedRun.requested_by ? ` by ${queuedRun.requested_by}` : ''}`)
+        : last ? h('span', { class: 'muted', style: 'align-self:center' }, checkerSummary(last.result) || last.error || '') : null),
+    h('h2', {}, 'Waiting for you'),
+    h('div', { class: 'stack' },
+      h('p', { style: 'margin:0' }, h('a', { href: '#review/unrecognised_answer' }, 'Player answers'), ': ', sum(o.waiting.answers) ? verdicts(o.waiting.answers) : h('span', { class: 'muted' }, 'none')),
+      h('p', { style: 'margin:0' }, h('a', { href: '#questions' }, 'Questions waiting for approval'), ': ', sum(o.waiting.questions) ? verdicts(o.waiting.questions) : h('span', { class: 'muted' }, 'none'))),
+    h('h2', {}, 'What it did by itself'),
+    table(['When', 'What', 'Item', ''], actedRows, 'Nothing yet.'),
+    settings,
+    h('h2', {}, 'Recent runs'),
+    table(['When', 'Started by', 'Status', 'Result'], o.runs.map(r => h('tr', {},
+      h('td', {}, when(r.finished_at || r.started_at || r.created_at)),
+      h('td', {}, r.trigger === 'dashboard' ? (r.requested_by || 'Dashboard') : 'Schedule'),
+      h('td', { class: r.status === 'failed' ? 'bad' : '' }, RUN_STATUS[r.status] || r.status),
+      h('td', { class: 'muted' }, r.status === 'failed' ? r.error || '' : checkerSummary(r.result)))), 'No runs yet.'),
+  ];
+}
+
 // ---------------------------------------------------------------- import / export
 async function viewData() {
   const isAdmin = me.role === 'admin';
@@ -561,6 +637,7 @@ const ACTION_LABEL = {
   approve_generated: 'Approved AI question', reject_generated: 'Rejected AI question', resolve_import: 'Applied import changes',
   import_dataset: 'Imported dataset', queue_ai_batch: 'Queued AI batch',
   checker_run: 'Question checker ran', review_reported: 'Sent reported question back', dismiss_reported: 'Dismissed report',
+  set_checker_config: 'Changed checker settings', queue_checker_run: 'Asked for a checker run', undo_checker: 'Undid a checker rejection',
 };
 function describe(a) {
   const d = a.details || {};
@@ -569,14 +646,20 @@ function describe(a) {
   if (a.action === 'import_dataset') return `${d.created} created, ${d.failed} skipped · ${d.reference}`;
   if (a.action === 'add_alias' || a.action === 'accept_as_alias') return d.alias || '';
   if (a.action === 'accept_as_answer') return d.canonical || '';
-  if (a.action === 'checker_run') {
-    const n = (k, word) => `${k ?? 0} ${word}${(k ?? 0) === 1 ? '' : 's'}`;
-    const waits = (d.answers?.retried ?? 0) + (d.questions?.retried ?? 0);
-    return `${n(d.answers?.checked, 'answer')} (${d.answers?.autoAccepted ?? 0} accepted, ${d.answers?.autoRejected ?? 0} rejected) · ` +
-      `${n(d.questions?.checked, 'question')} (${d.questions?.autoRejected ?? 0} rejected) · ${d.health?.reported ?? 0} reported` +
-      `${waits ? ` · ${waits} waiting for the AI` : ''}${d.ai ? '' : ' · rules only'}` +
-      `${(d.errors || []).length ? ` · ${d.errors.length} error(s)` : ''}`;
-  }  return '';
+  if (a.action === 'checker_run') return checkerSummary(d);
+  if (a.action === 'set_checker_config') return Object.entries(d).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`).join(', ');
+  return '';
+}
+// One line for a question checker run's result.
+function checkerSummary(d) {
+  if (!d) return '';
+  if (d.status === 'skipped') return 'Turned off; nothing checked';
+  const n = (k, word) => `${k ?? 0} ${word}${(k ?? 0) === 1 ? '' : 's'}`;
+  const waits = (d.answers?.retried ?? 0) + (d.questions?.retried ?? 0);
+  return `${n(d.answers?.checked, 'answer')} (${d.answers?.autoAccepted ?? 0} accepted, ${d.answers?.autoRejected ?? 0} rejected) · ` +
+    `${n(d.questions?.checked, 'question')} (${d.questions?.autoRejected ?? 0} rejected) · ${d.health?.reported ?? 0} reported` +
+    `${waits ? ` · ${waits} waiting for the AI` : ''}${d.ai ? '' : ' · rules only'}` +
+    `${(d.errors || []).length ? ` · ${d.errors.length} error(s)` : ''}`;
 }
 function actionsTable(rows) {
   return table(['When', 'Who', 'What', 'Details'], rows.map(a => h('tr', {},
