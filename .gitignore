@@ -1,2 +1,5 @@
 # Cached Wikidata and Wikipedia responses (tools/import-wikidata.mjs)
 .cache/
+
+# Local backups (tools/backup.mjs): they may hold unapproved questions
+backups/

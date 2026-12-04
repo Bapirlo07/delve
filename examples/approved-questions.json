@@ -1,0 +1,7432 @@
+[
+ {
+  "text": "Name a country in Africa",
+  "category": "geography",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "Egypt",
+    "tier": 0
+   },
+   {
+    "canonical": "South Africa",
+    "tier": 0
+   },
+   {
+    "canonical": "Nigeria",
+    "tier": 0
+   },
+   {
+    "canonical": "Kenya",
+    "tier": 0
+   },
+   {
+    "canonical": "Morocco",
+    "tier": 0
+   },
+   {
+    "canonical": "Ethiopia",
+    "tier": 1
+   },
+   {
+    "canonical": "Ghana",
+    "tier": 1
+   },
+   {
+    "canonical": "Algeria",
+    "tier": 1
+   },
+   {
+    "canonical": "Tunisia",
+    "tier": 1
+   },
+   {
+    "canonical": "Madagascar",
+    "tier": 1
+   },
+   {
+    "canonical": "Somalia",
+    "tier": 1
+   },
+   {
+    "canonical": "Sudan",
+    "tier": 1
+   },
+   {
+    "canonical": "Libya",
+    "tier": 1
+   },
+   {
+    "canonical": "Uganda",
+    "tier": 1
+   },
+   {
+    "canonical": "Tanzania",
+    "tier": 1
+   },
+   {
+    "canonical": "Zimbabwe",
+    "tier": 1
+   },
+   {
+    "canonical": "Senegal",
+    "tier": 2
+   },
+   {
+    "canonical": "Cameroon",
+    "tier": 2
+   },
+   {
+    "canonical": "Angola",
+    "tier": 2
+   },
+   {
+    "canonical": "Mozambique",
+    "tier": 2
+   },
+   {
+    "canonical": "Namibia",
+    "tier": 2
+   },
+   {
+    "canonical": "Botswana",
+    "tier": 2
+   },
+   {
+    "canonical": "Zambia",
+    "tier": 2
+   },
+   {
+    "canonical": "Rwanda",
+    "tier": 2
+   },
+   {
+    "canonical": "Republic of the Congo",
+    "tier": 2,
+    "aliases": [
+     "Congo"
+    ]
+   },
+   {
+    "canonical": "Democratic Republic of the Congo",
+    "tier": 2,
+    "aliases": [
+     "DRC",
+     "DR Congo"
+    ]
+   },
+   {
+    "canonical": "Ivory Coast",
+    "tier": 2,
+    "aliases": [
+     "Cote d'Ivoire"
+    ]
+   },
+   {
+    "canonical": "Mali",
+    "tier": 2
+   },
+   {
+    "canonical": "Niger",
+    "tier": 2
+   },
+   {
+    "canonical": "Chad",
+    "tier": 2
+   },
+   {
+    "canonical": "Mauritania",
+    "tier": 2
+   },
+   {
+    "canonical": "Eswatini",
+    "tier": 3,
+    "aliases": [
+     "Swaziland"
+    ]
+   },
+   {
+    "canonical": "Lesotho",
+    "tier": 3
+   },
+   {
+    "canonical": "Djibouti",
+    "tier": 3
+   },
+   {
+    "canonical": "Eritrea",
+    "tier": 3
+   },
+   {
+    "canonical": "Comoros",
+    "tier": 3
+   },
+   {
+    "canonical": "Seychelles",
+    "tier": 3
+   },
+   {
+    "canonical": "Mauritius",
+    "tier": 3
+   },
+   {
+    "canonical": "Cape Verde",
+    "tier": 3,
+    "aliases": [
+     "Cabo Verde"
+    ]
+   },
+   {
+    "canonical": "Sao Tome and Principe",
+    "tier": 3
+   },
+   {
+    "canonical": "Equatorial Guinea",
+    "tier": 3
+   },
+   {
+    "canonical": "Gabon",
+    "tier": 3
+   },
+   {
+    "canonical": "Guinea",
+    "tier": 3
+   },
+   {
+    "canonical": "Guinea-Bissau",
+    "tier": 3
+   },
+   {
+    "canonical": "Sierra Leone",
+    "tier": 3
+   },
+   {
+    "canonical": "Liberia",
+    "tier": 3
+   },
+   {
+    "canonical": "Togo",
+    "tier": 3
+   },
+   {
+    "canonical": "Benin",
+    "tier": 3
+   },
+   {
+    "canonical": "Burkina Faso",
+    "tier": 3
+   },
+   {
+    "canonical": "Gambia",
+    "tier": 3
+   },
+   {
+    "canonical": "Burundi",
+    "tier": 3
+   },
+   {
+    "canonical": "Malawi",
+    "tier": 3
+   },
+   {
+    "canonical": "South Sudan",
+    "tier": 3
+   },
+   {
+    "canonical": "Central African Republic",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a mammal that lives in Australia",
+  "category": "nature",
+  "difficulty": 2,
+  "answers": [
+   {
+    "canonical": "Kangaroo",
+    "tier": 0
+   },
+   {
+    "canonical": "Koala",
+    "tier": 0
+   },
+   {
+    "canonical": "Wombat",
+    "tier": 0
+   },
+   {
+    "canonical": "Platypus",
+    "tier": 0
+   },
+   {
+    "canonical": "Dingo",
+    "tier": 1
+   },
+   {
+    "canonical": "Tasmanian Devil",
+    "tier": 1
+   },
+   {
+    "canonical": "Wallaby",
+    "tier": 1
+   },
+   {
+    "canonical": "Echidna",
+    "tier": 1
+   },
+   {
+    "canonical": "Quokka",
+    "tier": 2
+   },
+   {
+    "canonical": "Possum",
+    "tier": 2
+   },
+   {
+    "canonical": "Sugar Glider",
+    "tier": 2
+   },
+   {
+    "canonical": "Bandicoot",
+    "tier": 2
+   },
+   {
+    "canonical": "Numbat",
+    "tier": 2
+   },
+   {
+    "canonical": "Bilby",
+    "tier": 2
+   },
+   {
+    "canonical": "Quoll",
+    "tier": 2
+   },
+   {
+    "canonical": "Flying Fox",
+    "tier": 2,
+    "aliases": [
+     "Fruit Bat"
+    ]
+   },
+   {
+    "canonical": "Potoroo",
+    "tier": 3
+   },
+   {
+    "canonical": "Bettong",
+    "tier": 3
+   },
+   {
+    "canonical": "Pademelon",
+    "tier": 3
+   },
+   {
+    "canonical": "Cuscus",
+    "tier": 3
+   },
+   {
+    "canonical": "Antechinus",
+    "tier": 3
+   },
+   {
+    "canonical": "Dunnart",
+    "tier": 3
+   },
+   {
+    "canonical": "Phascogale",
+    "tier": 3
+   },
+   {
+    "canonical": "Kowari",
+    "tier": 3
+   },
+   {
+    "canonical": "Mulgara",
+    "tier": 3
+   },
+   {
+    "canonical": "Ningaui",
+    "tier": 3
+   },
+   {
+    "canonical": "Planigale",
+    "tier": 3
+   },
+   {
+    "canonical": "Wallaroo",
+    "tier": 3
+   },
+   {
+    "canonical": "Euro",
+    "tier": 3
+   },
+   {
+    "canonical": "Tree Kangaroo",
+    "tier": 3
+   },
+   {
+    "canonical": "Marsupial Mole",
+    "tier": 3
+   },
+   {
+    "canonical": "Rock Wallaby",
+    "tier": 3
+   },
+   {
+    "canonical": "Dugong",
+    "tier": 3
+   },
+   {
+    "canonical": "Australian Sea Lion",
+    "tier": 3
+   },
+   {
+    "canonical": "Hopping Mouse",
+    "tier": 3
+   },
+   {
+    "canonical": "Rakali",
+    "tier": 3,
+    "aliases": [
+     "Water Rat"
+    ]
+   },
+   {
+    "canonical": "Greater Glider",
+    "tier": 3
+   },
+   {
+    "canonical": "Feathertail Glider",
+    "tier": 3
+   },
+   {
+    "canonical": "Honey Possum",
+    "tier": 3
+   },
+   {
+    "canonical": "Kultarr",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a sport played with a ball",
+  "category": "sport",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "Football",
+    "tier": 0,
+    "aliases": [
+     "Soccer"
+    ]
+   },
+   {
+    "canonical": "Basketball",
+    "tier": 0
+   },
+   {
+    "canonical": "Tennis",
+    "tier": 0
+   },
+   {
+    "canonical": "Baseball",
+    "tier": 0
+   },
+   {
+    "canonical": "Golf",
+    "tier": 0
+   },
+   {
+    "canonical": "Volleyball",
+    "tier": 0
+   },
+   {
+    "canonical": "Cricket",
+    "tier": 1
+   },
+   {
+    "canonical": "Rugby",
+    "tier": 1
+   },
+   {
+    "canonical": "American Football",
+    "tier": 1
+   },
+   {
+    "canonical": "Hockey",
+    "tier": 1,
+    "aliases": [
+     "Field Hockey"
+    ]
+   },
+   {
+    "canonical": "Table Tennis",
+    "tier": 1,
+    "aliases": [
+     "Ping Pong"
+    ]
+   },
+   {
+    "canonical": "Bowling",
+    "tier": 1
+   },
+   {
+    "canonical": "Handball",
+    "tier": 1
+   },
+   {
+    "canonical": "Softball",
+    "tier": 1
+   },
+   {
+    "canonical": "Squash",
+    "tier": 1
+   },
+   {
+    "canonical": "Pool",
+    "tier": 1,
+    "aliases": [
+     "Billiards",
+     "Snooker"
+    ]
+   },
+   {
+    "canonical": "Water Polo",
+    "tier": 2
+   },
+   {
+    "canonical": "Lacrosse",
+    "tier": 2
+   },
+   {
+    "canonical": "Dodgeball",
+    "tier": 2
+   },
+   {
+    "canonical": "Polo",
+    "tier": 2
+   },
+   {
+    "canonical": "Netball",
+    "tier": 2
+   },
+   {
+    "canonical": "Racquetball",
+    "tier": 2
+   },
+   {
+    "canonical": "Croquet",
+    "tier": 2
+   },
+   {
+    "canonical": "Kickball",
+    "tier": 2
+   },
+   {
+    "canonical": "Rounders",
+    "tier": 2
+   },
+   {
+    "canonical": "Futsal",
+    "tier": 2
+   },
+   {
+    "canonical": "Beach Volleyball",
+    "tier": 2
+   },
+   {
+    "canonical": "Petanque",
+    "tier": 2,
+    "aliases": [
+     "Boules"
+    ]
+   },
+   {
+    "canonical": "Bocce",
+    "tier": 2
+   },
+   {
+    "canonical": "Sepak Takraw",
+    "tier": 3
+   },
+   {
+    "canonical": "Jai Alai",
+    "tier": 3,
+    "aliases": [
+     "Pelota"
+    ]
+   },
+   {
+    "canonical": "Hurling",
+    "tier": 3
+   },
+   {
+    "canonical": "Gaelic Football",
+    "tier": 3
+   },
+   {
+    "canonical": "Korfball",
+    "tier": 3
+   },
+   {
+    "canonical": "Pickleball",
+    "tier": 3
+   },
+   {
+    "canonical": "Padel",
+    "tier": 3
+   },
+   {
+    "canonical": "Bandy",
+    "tier": 3
+   },
+   {
+    "canonical": "Shinty",
+    "tier": 3
+   },
+   {
+    "canonical": "Goalball",
+    "tier": 3
+   },
+   {
+    "canonical": "Tchoukball",
+    "tier": 3
+   },
+   {
+    "canonical": "Cuju",
+    "tier": 3
+   },
+   {
+    "canonical": "Calcio Storico",
+    "tier": 3
+   },
+   {
+    "canonical": "Fives",
+    "tier": 3
+   },
+   {
+    "canonical": "Real Tennis",
+    "tier": 3
+   },
+   {
+    "canonical": "Pesapallo",
+    "tier": 3
+   },
+   {
+    "canonical": "Wallyball",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a bone in the human body",
+  "category": "science",
+  "difficulty": 2,
+  "answers": [
+   {
+    "canonical": "Skull",
+    "tier": 0
+   },
+   {
+    "canonical": "Femur",
+    "tier": 0
+   },
+   {
+    "canonical": "Rib",
+    "tier": 0
+   },
+   {
+    "canonical": "Spine",
+    "tier": 0
+   },
+   {
+    "canonical": "Tibia",
+    "tier": 1
+   },
+   {
+    "canonical": "Fibula",
+    "tier": 1
+   },
+   {
+    "canonical": "Humerus",
+    "tier": 1
+   },
+   {
+    "canonical": "Pelvis",
+    "tier": 1
+   },
+   {
+    "canonical": "Jawbone",
+    "tier": 1,
+    "aliases": [
+     "Jaw",
+     "Mandible"
+    ]
+   },
+   {
+    "canonical": "Collarbone",
+    "tier": 1,
+    "aliases": [
+     "Clavicle"
+    ]
+   },
+   {
+    "canonical": "Kneecap",
+    "tier": 1,
+    "aliases": [
+     "Patella"
+    ]
+   },
+   {
+    "canonical": "Sternum",
+    "tier": 1,
+    "aliases": [
+     "Breastbone"
+    ]
+   },
+   {
+    "canonical": "Vertebra",
+    "tier": 1,
+    "aliases": [
+     "Vertebrae"
+    ]
+   },
+   {
+    "canonical": "Radius",
+    "tier": 2
+   },
+   {
+    "canonical": "Ulna",
+    "tier": 2
+   },
+   {
+    "canonical": "Shoulder Blade",
+    "tier": 2,
+    "aliases": [
+     "Scapula"
+    ]
+   },
+   {
+    "canonical": "Tailbone",
+    "tier": 2,
+    "aliases": [
+     "Coccyx"
+    ]
+   },
+   {
+    "canonical": "Sacrum",
+    "tier": 2
+   },
+   {
+    "canonical": "Phalanges",
+    "tier": 2,
+    "aliases": [
+     "Phalanx"
+    ]
+   },
+   {
+    "canonical": "Metacarpal",
+    "tier": 2
+   },
+   {
+    "canonical": "Metatarsal",
+    "tier": 2
+   },
+   {
+    "canonical": "Maxilla",
+    "tier": 2
+   },
+   {
+    "canonical": "Stapes",
+    "tier": 3,
+    "aliases": [
+     "Stirrup"
+    ]
+   },
+   {
+    "canonical": "Incus",
+    "tier": 3,
+    "aliases": [
+     "Anvil"
+    ]
+   },
+   {
+    "canonical": "Malleus",
+    "tier": 3,
+    "aliases": [
+     "Hammer"
+    ]
+   },
+   {
+    "canonical": "Hyoid",
+    "tier": 3
+   },
+   {
+    "canonical": "Scaphoid",
+    "tier": 3
+   },
+   {
+    "canonical": "Lunate",
+    "tier": 3
+   },
+   {
+    "canonical": "Triquetrum",
+    "tier": 3
+   },
+   {
+    "canonical": "Pisiform",
+    "tier": 3
+   },
+   {
+    "canonical": "Trapezium",
+    "tier": 3
+   },
+   {
+    "canonical": "Trapezoid",
+    "tier": 3
+   },
+   {
+    "canonical": "Capitate",
+    "tier": 3
+   },
+   {
+    "canonical": "Hamate",
+    "tier": 3
+   },
+   {
+    "canonical": "Talus",
+    "tier": 3
+   },
+   {
+    "canonical": "Heel Bone",
+    "tier": 3,
+    "aliases": [
+     "Calcaneus"
+    ]
+   },
+   {
+    "canonical": "Navicular",
+    "tier": 3
+   },
+   {
+    "canonical": "Cuboid",
+    "tier": 3
+   },
+   {
+    "canonical": "Cuneiform",
+    "tier": 3
+   },
+   {
+    "canonical": "Ethmoid",
+    "tier": 3
+   },
+   {
+    "canonical": "Sphenoid",
+    "tier": 3
+   },
+   {
+    "canonical": "Vomer",
+    "tier": 3
+   },
+   {
+    "canonical": "Cheekbone",
+    "tier": 3,
+    "aliases": [
+     "Zygomatic"
+    ]
+   },
+   {
+    "canonical": "Lacrimal",
+    "tier": 3
+   },
+   {
+    "canonical": "Palatine",
+    "tier": 3
+   },
+   {
+    "canonical": "Occipital",
+    "tier": 3
+   },
+   {
+    "canonical": "Parietal",
+    "tier": 3
+   },
+   {
+    "canonical": "Temporal",
+    "tier": 3
+   },
+   {
+    "canonical": "Frontal",
+    "tier": 3
+   },
+   {
+    "canonical": "Ilium",
+    "tier": 3
+   },
+   {
+    "canonical": "Ischium",
+    "tier": 3
+   },
+   {
+    "canonical": "Pubis",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a type of cheese",
+  "category": "general-knowledge",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "Cheddar",
+    "tier": 0
+   },
+   {
+    "canonical": "Mozzarella",
+    "tier": 0
+   },
+   {
+    "canonical": "Brie",
+    "tier": 0
+   },
+   {
+    "canonical": "Parmesan",
+    "tier": 0
+   },
+   {
+    "canonical": "Swiss",
+    "tier": 0
+   },
+   {
+    "canonical": "Gouda",
+    "tier": 1
+   },
+   {
+    "canonical": "Feta",
+    "tier": 1
+   },
+   {
+    "canonical": "Camembert",
+    "tier": 1
+   },
+   {
+    "canonical": "Blue Cheese",
+    "tier": 1,
+    "aliases": [
+     "Blue"
+    ]
+   },
+   {
+    "canonical": "Edam",
+    "tier": 1
+   },
+   {
+    "canonical": "Ricotta",
+    "tier": 1
+   },
+   {
+    "canonical": "Cream Cheese",
+    "tier": 1
+   },
+   {
+    "canonical": "Cottage Cheese",
+    "tier": 1
+   },
+   {
+    "canonical": "Provolone",
+    "tier": 1
+   },
+   {
+    "canonical": "Monterey Jack",
+    "tier": 1,
+    "aliases": [
+     "Jack"
+    ]
+   },
+   {
+    "canonical": "Halloumi",
+    "tier": 1
+   },
+   {
+    "canonical": "Gruyere",
+    "tier": 2
+   },
+   {
+    "canonical": "Emmental",
+    "tier": 2,
+    "aliases": [
+     "Emmentaler"
+    ]
+   },
+   {
+    "canonical": "Roquefort",
+    "tier": 2
+   },
+   {
+    "canonical": "Gorgonzola",
+    "tier": 2
+   },
+   {
+    "canonical": "Stilton",
+    "tier": 2
+   },
+   {
+    "canonical": "Manchego",
+    "tier": 2
+   },
+   {
+    "canonical": "Mascarpone",
+    "tier": 2
+   },
+   {
+    "canonical": "Pecorino",
+    "tier": 2
+   },
+   {
+    "canonical": "Colby",
+    "tier": 2
+   },
+   {
+    "canonical": "Paneer",
+    "tier": 2
+   },
+   {
+    "canonical": "Burrata",
+    "tier": 2
+   },
+   {
+    "canonical": "Havarti",
+    "tier": 2
+   },
+   {
+    "canonical": "Wensleydale",
+    "tier": 2
+   },
+   {
+    "canonical": "Red Leicester",
+    "tier": 2
+   },
+   {
+    "canonical": "Asiago",
+    "tier": 2
+   },
+   {
+    "canonical": "Fontina",
+    "tier": 2
+   },
+   {
+    "canonical": "Taleggio",
+    "tier": 3
+   },
+   {
+    "canonical": "Comte",
+    "tier": 3
+   },
+   {
+    "canonical": "Raclette",
+    "tier": 3
+   },
+   {
+    "canonical": "Reblochon",
+    "tier": 3
+   },
+   {
+    "canonical": "Epoisses",
+    "tier": 3
+   },
+   {
+    "canonical": "Munster",
+    "tier": 3
+   },
+   {
+    "canonical": "Limburger",
+    "tier": 3
+   },
+   {
+    "canonical": "Jarlsberg",
+    "tier": 3
+   },
+   {
+    "canonical": "Leerdammer",
+    "tier": 3
+   },
+   {
+    "canonical": "Port Salut",
+    "tier": 3
+   },
+   {
+    "canonical": "Caciocavallo",
+    "tier": 3
+   },
+   {
+    "canonical": "Scamorza",
+    "tier": 3
+   },
+   {
+    "canonical": "Stracchino",
+    "tier": 3
+   },
+   {
+    "canonical": "Grana Padano",
+    "tier": 3
+   },
+   {
+    "canonical": "Queso Fresco",
+    "tier": 3
+   },
+   {
+    "canonical": "Cotija",
+    "tier": 3
+   },
+   {
+    "canonical": "Oaxaca",
+    "tier": 3
+   },
+   {
+    "canonical": "Chevre",
+    "tier": 3,
+    "aliases": [
+     "Goat Cheese"
+    ]
+   },
+   {
+    "canonical": "Double Gloucester",
+    "tier": 3
+   },
+   {
+    "canonical": "Lancashire",
+    "tier": 3
+   },
+   {
+    "canonical": "Caerphilly",
+    "tier": 3
+   },
+   {
+    "canonical": "Cheshire",
+    "tier": 3
+   },
+   {
+    "canonical": "Tomme",
+    "tier": 3
+   },
+   {
+    "canonical": "Morbier",
+    "tier": 3
+   },
+   {
+    "canonical": "Beaufort",
+    "tier": 3
+   },
+   {
+    "canonical": "Saint-Nectaire",
+    "tier": 3
+   },
+   {
+    "canonical": "Vacherin",
+    "tier": 3
+   },
+   {
+    "canonical": "Appenzeller",
+    "tier": 3
+   },
+   {
+    "canonical": "Tete de Moine",
+    "tier": 3
+   },
+   {
+    "canonical": "Mimolette",
+    "tier": 3
+   },
+   {
+    "canonical": "Cabrales",
+    "tier": 3
+   },
+   {
+    "canonical": "Idiazabal",
+    "tier": 3
+   },
+   {
+    "canonical": "Mahon",
+    "tier": 3
+   },
+   {
+    "canonical": "Kasseri",
+    "tier": 3
+   },
+   {
+    "canonical": "Kefalotyri",
+    "tier": 3
+   },
+   {
+    "canonical": "Graviera",
+    "tier": 3
+   },
+   {
+    "canonical": "Anari",
+    "tier": 3
+   },
+   {
+    "canonical": "Mizithra",
+    "tier": 3
+   },
+   {
+    "canonical": "Brunost",
+    "tier": 3,
+    "aliases": [
+     "Gjetost"
+    ]
+   },
+   {
+    "canonical": "Sbrinz",
+    "tier": 3
+   },
+   {
+    "canonical": "Quark",
+    "tier": 3
+   },
+   {
+    "canonical": "Labneh",
+    "tier": 3
+   },
+   {
+    "canonical": "Boursin",
+    "tier": 3
+   },
+   {
+    "canonical": "Saint Agur",
+    "tier": 3
+   },
+   {
+    "canonical": "Cambozola",
+    "tier": 3
+   },
+   {
+    "canonical": "Danablu",
+    "tier": 3
+   },
+   {
+    "canonical": "Roncal",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a colour",
+  "category": "general-knowledge",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "Red",
+    "tier": 0
+   },
+   {
+    "canonical": "Blue",
+    "tier": 0
+   },
+   {
+    "canonical": "Green",
+    "tier": 0
+   },
+   {
+    "canonical": "Yellow",
+    "tier": 0
+   },
+   {
+    "canonical": "Purple",
+    "tier": 0
+   },
+   {
+    "canonical": "Orange",
+    "tier": 0
+   },
+   {
+    "canonical": "Pink",
+    "tier": 0
+   },
+   {
+    "canonical": "Black",
+    "tier": 0
+   },
+   {
+    "canonical": "White",
+    "tier": 0
+   },
+   {
+    "canonical": "Brown",
+    "tier": 1
+   },
+   {
+    "canonical": "Grey",
+    "tier": 1,
+    "aliases": [
+     "Gray"
+    ]
+   },
+   {
+    "canonical": "Violet",
+    "tier": 1
+   },
+   {
+    "canonical": "Gold",
+    "tier": 1
+   },
+   {
+    "canonical": "Silver",
+    "tier": 1
+   },
+   {
+    "canonical": "Turquoise",
+    "tier": 1
+   },
+   {
+    "canonical": "Navy",
+    "tier": 1
+   },
+   {
+    "canonical": "Maroon",
+    "tier": 1
+   },
+   {
+    "canonical": "Beige",
+    "tier": 1
+   },
+   {
+    "canonical": "Teal",
+    "tier": 1
+   },
+   {
+    "canonical": "Cyan",
+    "tier": 1
+   },
+   {
+    "canonical": "Magenta",
+    "tier": 1
+   },
+   {
+    "canonical": "Indigo",
+    "tier": 2
+   },
+   {
+    "canonical": "Lavender",
+    "tier": 2
+   },
+   {
+    "canonical": "Crimson",
+    "tier": 2
+   },
+   {
+    "canonical": "Scarlet",
+    "tier": 2
+   },
+   {
+    "canonical": "Burgundy",
+    "tier": 2
+   },
+   {
+    "canonical": "Ivory",
+    "tier": 2
+   },
+   {
+    "canonical": "Olive",
+    "tier": 2
+   },
+   {
+    "canonical": "Coral",
+    "tier": 2
+   },
+   {
+    "canonical": "Lilac",
+    "tier": 2
+   },
+   {
+    "canonical": "Peach",
+    "tier": 2
+   },
+   {
+    "canonical": "Tan",
+    "tier": 2
+   },
+   {
+    "canonical": "Khaki",
+    "tier": 2
+   },
+   {
+    "canonical": "Mint",
+    "tier": 2
+   },
+   {
+    "canonical": "Amber",
+    "tier": 2
+   },
+   {
+    "canonical": "Aqua",
+    "tier": 2
+   },
+   {
+    "canonical": "Emerald",
+    "tier": 2
+   },
+   {
+    "canonical": "Charcoal",
+    "tier": 2
+   },
+   {
+    "canonical": "Cream",
+    "tier": 2
+   },
+   {
+    "canonical": "Vermilion",
+    "tier": 3
+   },
+   {
+    "canonical": "Cerulean",
+    "tier": 3
+   },
+   {
+    "canonical": "Chartreuse",
+    "tier": 3
+   },
+   {
+    "canonical": "Mauve",
+    "tier": 3
+   },
+   {
+    "canonical": "Puce",
+    "tier": 3
+   },
+   {
+    "canonical": "Taupe",
+    "tier": 3
+   },
+   {
+    "canonical": "Ochre",
+    "tier": 3
+   },
+   {
+    "canonical": "Sienna",
+    "tier": 3
+   },
+   {
+    "canonical": "Umber",
+    "tier": 3
+   },
+   {
+    "canonical": "Periwinkle",
+    "tier": 3
+   },
+   {
+    "canonical": "Fuchsia",
+    "tier": 3
+   },
+   {
+    "canonical": "Cobalt",
+    "tier": 3
+   },
+   {
+    "canonical": "Sepia",
+    "tier": 3
+   },
+   {
+    "canonical": "Celadon",
+    "tier": 3
+   },
+   {
+    "canonical": "Viridian",
+    "tier": 3
+   },
+   {
+    "canonical": "Carmine",
+    "tier": 3
+   },
+   {
+    "canonical": "Saffron",
+    "tier": 3
+   },
+   {
+    "canonical": "Aubergine",
+    "tier": 3
+   },
+   {
+    "canonical": "Ecru",
+    "tier": 3
+   },
+   {
+    "canonical": "Gamboge",
+    "tier": 3
+   },
+   {
+    "canonical": "Heliotrope",
+    "tier": 3
+   },
+   {
+    "canonical": "Zaffre",
+    "tier": 3
+   },
+   {
+    "canonical": "Aureolin",
+    "tier": 3
+   },
+   {
+    "canonical": "Coquelicot",
+    "tier": 3
+   },
+   {
+    "canonical": "Glaucous",
+    "tier": 3
+   },
+   {
+    "canonical": "Xanadu",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a constellation",
+  "category": "science",
+  "difficulty": 2,
+  "answers": [
+   {
+    "canonical": "Orion",
+    "tier": 0
+   },
+   {
+    "canonical": "Ursa Major",
+    "tier": 0
+   },
+   {
+    "canonical": "Ursa Minor",
+    "tier": 0
+   },
+   {
+    "canonical": "Cassiopeia",
+    "tier": 1
+   },
+   {
+    "canonical": "Scorpius",
+    "tier": 1,
+    "aliases": [
+     "Scorpio"
+    ]
+   },
+   {
+    "canonical": "Leo",
+    "tier": 1
+   },
+   {
+    "canonical": "Taurus",
+    "tier": 1
+   },
+   {
+    "canonical": "Gemini",
+    "tier": 1
+   },
+   {
+    "canonical": "Cygnus",
+    "tier": 1
+   },
+   {
+    "canonical": "Pegasus",
+    "tier": 1
+   },
+   {
+    "canonical": "Andromeda",
+    "tier": 1
+   },
+   {
+    "canonical": "Aries",
+    "tier": 2
+   },
+   {
+    "canonical": "Cancer",
+    "tier": 2
+   },
+   {
+    "canonical": "Virgo",
+    "tier": 2
+   },
+   {
+    "canonical": "Libra",
+    "tier": 2
+   },
+   {
+    "canonical": "Sagittarius",
+    "tier": 2
+   },
+   {
+    "canonical": "Capricornus",
+    "tier": 2,
+    "aliases": [
+     "Capricorn"
+    ]
+   },
+   {
+    "canonical": "Aquarius",
+    "tier": 2
+   },
+   {
+    "canonical": "Pisces",
+    "tier": 2
+   },
+   {
+    "canonical": "Draco",
+    "tier": 2
+   },
+   {
+    "canonical": "Perseus",
+    "tier": 2
+   },
+   {
+    "canonical": "Lyra",
+    "tier": 2
+   },
+   {
+    "canonical": "Aquila",
+    "tier": 2
+   },
+   {
+    "canonical": "Hercules",
+    "tier": 2
+   },
+   {
+    "canonical": "Centaurus",
+    "tier": 2
+   },
+   {
+    "canonical": "Crux",
+    "tier": 2,
+    "aliases": [
+     "Southern Cross"
+    ]
+   },
+   {
+    "canonical": "Cepheus",
+    "tier": 3
+   },
+   {
+    "canonical": "Bootes",
+    "tier": 3
+   },
+   {
+    "canonical": "Corona Borealis",
+    "tier": 3
+   },
+   {
+    "canonical": "Ophiuchus",
+    "tier": 3
+   },
+   {
+    "canonical": "Auriga",
+    "tier": 3
+   },
+   {
+    "canonical": "Canis Major",
+    "tier": 3
+   },
+   {
+    "canonical": "Canis Minor",
+    "tier": 3
+   },
+   {
+    "canonical": "Monoceros",
+    "tier": 3
+   },
+   {
+    "canonical": "Eridanus",
+    "tier": 3
+   },
+   {
+    "canonical": "Hydra",
+    "tier": 3
+   },
+   {
+    "canonical": "Corvus",
+    "tier": 3
+   },
+   {
+    "canonical": "Crater",
+    "tier": 3
+   },
+   {
+    "canonical": "Sextans",
+    "tier": 3
+   },
+   {
+    "canonical": "Lepus",
+    "tier": 3
+   },
+   {
+    "canonical": "Columba",
+    "tier": 3
+   },
+   {
+    "canonical": "Pyxis",
+    "tier": 3
+   },
+   {
+    "canonical": "Vela",
+    "tier": 3
+   },
+   {
+    "canonical": "Carina",
+    "tier": 3
+   },
+   {
+    "canonical": "Puppis",
+    "tier": 3
+   },
+   {
+    "canonical": "Fornax",
+    "tier": 3
+   },
+   {
+    "canonical": "Sculptor",
+    "tier": 3
+   },
+   {
+    "canonical": "Phoenix",
+    "tier": 3
+   },
+   {
+    "canonical": "Grus",
+    "tier": 3
+   },
+   {
+    "canonical": "Tucana",
+    "tier": 3
+   },
+   {
+    "canonical": "Pavo",
+    "tier": 3
+   },
+   {
+    "canonical": "Indus",
+    "tier": 3
+   },
+   {
+    "canonical": "Octans",
+    "tier": 3
+   },
+   {
+    "canonical": "Chamaeleon",
+    "tier": 3
+   },
+   {
+    "canonical": "Musca",
+    "tier": 3
+   },
+   {
+    "canonical": "Triangulum",
+    "tier": 3
+   },
+   {
+    "canonical": "Lacerta",
+    "tier": 3
+   },
+   {
+    "canonical": "Vulpecula",
+    "tier": 3
+   },
+   {
+    "canonical": "Sagitta",
+    "tier": 3
+   },
+   {
+    "canonical": "Delphinus",
+    "tier": 3
+   },
+   {
+    "canonical": "Equuleus",
+    "tier": 3
+   },
+   {
+    "canonical": "Camelopardalis",
+    "tier": 3
+   },
+   {
+    "canonical": "Lynx",
+    "tier": 3
+   },
+   {
+    "canonical": "Leo Minor",
+    "tier": 3
+   },
+   {
+    "canonical": "Coma Berenices",
+    "tier": 3
+   },
+   {
+    "canonical": "Serpens",
+    "tier": 3
+   },
+   {
+    "canonical": "Scutum",
+    "tier": 3
+   },
+   {
+    "canonical": "Norma",
+    "tier": 3
+   },
+   {
+    "canonical": "Ara",
+    "tier": 3
+   },
+   {
+    "canonical": "Circinus",
+    "tier": 3
+   },
+   {
+    "canonical": "Horologium",
+    "tier": 3
+   },
+   {
+    "canonical": "Reticulum",
+    "tier": 3
+   },
+   {
+    "canonical": "Dorado",
+    "tier": 3
+   },
+   {
+    "canonical": "Volans",
+    "tier": 3
+   },
+   {
+    "canonical": "Mensa",
+    "tier": 3
+   },
+   {
+    "canonical": "Pictor",
+    "tier": 3
+   },
+   {
+    "canonical": "Caelum",
+    "tier": 3
+   },
+   {
+    "canonical": "Telescopium",
+    "tier": 3
+   },
+   {
+    "canonical": "Microscopium",
+    "tier": 3
+   },
+   {
+    "canonical": "Antlia",
+    "tier": 3
+   },
+   {
+    "canonical": "Apus",
+    "tier": 3
+   },
+   {
+    "canonical": "Hydrus",
+    "tier": 3
+   },
+   {
+    "canonical": "Piscis Austrinus",
+    "tier": 3
+   },
+   {
+    "canonical": "Corona Australis",
+    "tier": 3
+   },
+   {
+    "canonical": "Triangulum Australe",
+    "tier": 3
+   },
+   {
+    "canonical": "Lupus",
+    "tier": 3
+   },
+   {
+    "canonical": "Cetus",
+    "tier": 3
+   },
+   {
+    "canonical": "Canes Venatici",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a dinosaur",
+  "category": "science",
+  "difficulty": 2,
+  "answers": [
+   {
+    "canonical": "T Rex",
+    "tier": 0,
+    "aliases": [
+     "Tyrannosaurus",
+     "Tyrannosaurus Rex",
+     "Trex"
+    ]
+   },
+   {
+    "canonical": "Triceratops",
+    "tier": 0
+   },
+   {
+    "canonical": "Velociraptor",
+    "tier": 0,
+    "aliases": [
+     "Raptor"
+    ]
+   },
+   {
+    "canonical": "Stegosaurus",
+    "tier": 0
+   },
+   {
+    "canonical": "Brachiosaurus",
+    "tier": 1
+   },
+   {
+    "canonical": "Spinosaurus",
+    "tier": 1
+   },
+   {
+    "canonical": "Ankylosaurus",
+    "tier": 1
+   },
+   {
+    "canonical": "Diplodocus",
+    "tier": 1
+   },
+   {
+    "canonical": "Allosaurus",
+    "tier": 1
+   },
+   {
+    "canonical": "Brontosaurus",
+    "tier": 1
+   },
+   {
+    "canonical": "Iguanodon",
+    "tier": 1
+   },
+   {
+    "canonical": "Parasaurolophus",
+    "tier": 2
+   },
+   {
+    "canonical": "Pachycephalosaurus",
+    "tier": 2
+   },
+   {
+    "canonical": "Dilophosaurus",
+    "tier": 2
+   },
+   {
+    "canonical": "Carnotaurus",
+    "tier": 2
+   },
+   {
+    "canonical": "Gallimimus",
+    "tier": 2
+   },
+   {
+    "canonical": "Argentinosaurus",
+    "tier": 2
+   },
+   {
+    "canonical": "Apatosaurus",
+    "tier": 2
+   },
+   {
+    "canonical": "Giganotosaurus",
+    "tier": 2
+   },
+   {
+    "canonical": "Deinonychus",
+    "tier": 2
+   },
+   {
+    "canonical": "Compsognathus",
+    "tier": 2
+   },
+   {
+    "canonical": "Therizinosaurus",
+    "tier": 2
+   },
+   {
+    "canonical": "Microraptor",
+    "tier": 3
+   },
+   {
+    "canonical": "Oviraptor",
+    "tier": 3
+   },
+   {
+    "canonical": "Archaeopteryx",
+    "tier": 3
+   },
+   {
+    "canonical": "Baryonyx",
+    "tier": 3
+   },
+   {
+    "canonical": "Utahraptor",
+    "tier": 3
+   },
+   {
+    "canonical": "Edmontosaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Maiasaura",
+    "tier": 3
+   },
+   {
+    "canonical": "Styracosaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Kentrosaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Amargasaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Mamenchisaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Protoceratops",
+    "tier": 3
+   },
+   {
+    "canonical": "Herrerasaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Coelophysis",
+    "tier": 3
+   },
+   {
+    "canonical": "Plateosaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Sauropelta",
+    "tier": 3
+   },
+   {
+    "canonical": "Nodosaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Irritator",
+    "tier": 3
+   },
+   {
+    "canonical": "Suchomimus",
+    "tier": 3
+   },
+   {
+    "canonical": "Ceratosaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Megalosaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Troodon",
+    "tier": 3
+   },
+   {
+    "canonical": "Yutyrannus",
+    "tier": 3
+   },
+   {
+    "canonical": "Mapusaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Dreadnoughtus",
+    "tier": 3
+   },
+   {
+    "canonical": "Patagotitan",
+    "tier": 3
+   },
+   {
+    "canonical": "Sinosauropteryx",
+    "tier": 3
+   },
+   {
+    "canonical": "Psittacosaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Corythosaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Lambeosaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Minmi",
+    "tier": 3
+   },
+   {
+    "canonical": "Nasutoceratops",
+    "tier": 3
+   },
+   {
+    "canonical": "Borealopelta",
+    "tier": 3
+   },
+   {
+    "canonical": "Citipati",
+    "tier": 3
+   },
+   {
+    "canonical": "Deinocheirus",
+    "tier": 3
+   },
+   {
+    "canonical": "Eoraptor",
+    "tier": 3
+   },
+   {
+    "canonical": "Majungasaurus",
+    "tier": 3
+   },
+   {
+    "canonical": "Rugops",
+    "tier": 3
+   },
+   {
+    "canonical": "Ouranosaurus",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a Walt Disney Animation Studios film",
+  "category": "entertainment",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "Frozen",
+    "tier": 0
+   },
+   {
+    "canonical": "The Lion King",
+    "tier": 0
+   },
+   {
+    "canonical": "Aladdin",
+    "tier": 0
+   },
+   {
+    "canonical": "Cinderella",
+    "tier": 0
+   },
+   {
+    "canonical": "Moana",
+    "tier": 0
+   },
+   {
+    "canonical": "Beauty and the Beast",
+    "tier": 1
+   },
+   {
+    "canonical": "The Little Mermaid",
+    "tier": 1
+   },
+   {
+    "canonical": "Snow White and the Seven Dwarfs",
+    "tier": 1,
+    "aliases": [
+     "Snow White"
+    ]
+   },
+   {
+    "canonical": "Tangled",
+    "tier": 1
+   },
+   {
+    "canonical": "Mulan",
+    "tier": 1
+   },
+   {
+    "canonical": "Encanto",
+    "tier": 1
+   },
+   {
+    "canonical": "Zootopia",
+    "tier": 1
+   },
+   {
+    "canonical": "Bambi",
+    "tier": 1
+   },
+   {
+    "canonical": "Pinocchio",
+    "tier": 1
+   },
+   {
+    "canonical": "Dumbo",
+    "tier": 1
+   },
+   {
+    "canonical": "Sleeping Beauty",
+    "tier": 2
+   },
+   {
+    "canonical": "Peter Pan",
+    "tier": 2
+   },
+   {
+    "canonical": "Lilo and Stitch",
+    "tier": 2
+   },
+   {
+    "canonical": "Tarzan",
+    "tier": 2
+   },
+   {
+    "canonical": "Pocahontas",
+    "tier": 2
+   },
+   {
+    "canonical": "Hercules",
+    "tier": 2
+   },
+   {
+    "canonical": "The Jungle Book",
+    "tier": 2
+   },
+   {
+    "canonical": "Big Hero 6",
+    "tier": 2
+   },
+   {
+    "canonical": "Wreck-It Ralph",
+    "tier": 2
+   },
+   {
+    "canonical": "Alice in Wonderland",
+    "tier": 2
+   },
+   {
+    "canonical": "The Princess and the Frog",
+    "tier": 2
+   },
+   {
+    "canonical": "101 Dalmatians",
+    "tier": 2,
+    "aliases": [
+     "One Hundred and One Dalmatians"
+    ]
+   },
+   {
+    "canonical": "Raya and the Last Dragon",
+    "tier": 2
+   },
+   {
+    "canonical": "Wish",
+    "tier": 2
+   },
+   {
+    "canonical": "The Black Cauldron",
+    "tier": 3
+   },
+   {
+    "canonical": "The Great Mouse Detective",
+    "tier": 3
+   },
+   {
+    "canonical": "Oliver and Company",
+    "tier": 3
+   },
+   {
+    "canonical": "The Rescuers",
+    "tier": 3
+   },
+   {
+    "canonical": "The Fox and the Hound",
+    "tier": 3
+   },
+   {
+    "canonical": "The Aristocats",
+    "tier": 3
+   },
+   {
+    "canonical": "Robin Hood",
+    "tier": 3
+   },
+   {
+    "canonical": "Treasure Planet",
+    "tier": 3
+   },
+   {
+    "canonical": "Atlantis the Lost Empire",
+    "tier": 3,
+    "aliases": [
+     "Atlantis"
+    ]
+   },
+   {
+    "canonical": "Home on the Range",
+    "tier": 3
+   },
+   {
+    "canonical": "Chicken Little",
+    "tier": 3
+   },
+   {
+    "canonical": "Bolt",
+    "tier": 3
+   },
+   {
+    "canonical": "Meet the Robinsons",
+    "tier": 3
+   },
+   {
+    "canonical": "The Emperor's New Groove",
+    "tier": 3
+   },
+   {
+    "canonical": "Brother Bear",
+    "tier": 3
+   },
+   {
+    "canonical": "Dinosaur",
+    "tier": 3
+   },
+   {
+    "canonical": "The Sword in the Stone",
+    "tier": 3
+   },
+   {
+    "canonical": "Fantasia",
+    "tier": 3
+   },
+   {
+    "canonical": "The Hunchback of Notre Dame",
+    "tier": 3
+   },
+   {
+    "canonical": "Lady and the Tramp",
+    "tier": 3
+   },
+   {
+    "canonical": "Strange World",
+    "tier": 3
+   },
+   {
+    "canonical": "Saludos Amigos",
+    "tier": 3
+   },
+   {
+    "canonical": "The Three Caballeros",
+    "tier": 3
+   },
+   {
+    "canonical": "Make Mine Music",
+    "tier": 3
+   },
+   {
+    "canonical": "Melody Time",
+    "tier": 3
+   },
+   {
+    "canonical": "The Many Adventures of Winnie the Pooh",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a dog breed",
+  "category": "nature",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "Labrador",
+    "tier": 0,
+    "aliases": [
+     "Lab",
+     "Labrador Retriever"
+    ]
+   },
+   {
+    "canonical": "Golden Retriever",
+    "tier": 0
+   },
+   {
+    "canonical": "German Shepherd",
+    "tier": 0
+   },
+   {
+    "canonical": "Poodle",
+    "tier": 0
+   },
+   {
+    "canonical": "Bulldog",
+    "tier": 0
+   },
+   {
+    "canonical": "Chihuahua",
+    "tier": 0
+   },
+   {
+    "canonical": "Beagle",
+    "tier": 1
+   },
+   {
+    "canonical": "Pug",
+    "tier": 1
+   },
+   {
+    "canonical": "Husky",
+    "tier": 1,
+    "aliases": [
+     "Siberian Husky"
+    ]
+   },
+   {
+    "canonical": "Dachshund",
+    "tier": 1
+   },
+   {
+    "canonical": "Rottweiler",
+    "tier": 1
+   },
+   {
+    "canonical": "Boxer",
+    "tier": 1
+   },
+   {
+    "canonical": "Border Collie",
+    "tier": 1
+   },
+   {
+    "canonical": "Pomeranian",
+    "tier": 1
+   },
+   {
+    "canonical": "Shih Tzu",
+    "tier": 1
+   },
+   {
+    "canonical": "Great Dane",
+    "tier": 1
+   },
+   {
+    "canonical": "Doberman",
+    "tier": 1
+   },
+   {
+    "canonical": "Corgi",
+    "tier": 2
+   },
+   {
+    "canonical": "Dalmatian",
+    "tier": 2
+   },
+   {
+    "canonical": "Greyhound",
+    "tier": 2
+   },
+   {
+    "canonical": "Yorkshire Terrier",
+    "tier": 2,
+    "aliases": [
+     "Yorkie"
+    ]
+   },
+   {
+    "canonical": "French Bulldog",
+    "tier": 2
+   },
+   {
+    "canonical": "Cocker Spaniel",
+    "tier": 2
+   },
+   {
+    "canonical": "Maltese",
+    "tier": 2
+   },
+   {
+    "canonical": "Saint Bernard",
+    "tier": 2
+   },
+   {
+    "canonical": "Akita",
+    "tier": 2
+   },
+   {
+    "canonical": "Shiba Inu",
+    "tier": 2
+   },
+   {
+    "canonical": "Pit Bull",
+    "tier": 2,
+    "aliases": [
+     "Pitbull"
+    ]
+   },
+   {
+    "canonical": "Schnauzer",
+    "tier": 2
+   },
+   {
+    "canonical": "Bichon Frise",
+    "tier": 2
+   },
+   {
+    "canonical": "Bernese Mountain Dog",
+    "tier": 2
+   },
+   {
+    "canonical": "Samoyed",
+    "tier": 2
+   },
+   {
+    "canonical": "Whippet",
+    "tier": 2
+   },
+   {
+    "canonical": "Mastiff",
+    "tier": 2
+   },
+   {
+    "canonical": "Newfoundland",
+    "tier": 2
+   },
+   {
+    "canonical": "Australian Shepherd",
+    "tier": 2
+   },
+   {
+    "canonical": "Basenji",
+    "tier": 3
+   },
+   {
+    "canonical": "Xoloitzcuintli",
+    "tier": 3
+   },
+   {
+    "canonical": "Komondor",
+    "tier": 3
+   },
+   {
+    "canonical": "Puli",
+    "tier": 3
+   },
+   {
+    "canonical": "Borzoi",
+    "tier": 3
+   },
+   {
+    "canonical": "Saluki",
+    "tier": 3
+   },
+   {
+    "canonical": "Vizsla",
+    "tier": 3
+   },
+   {
+    "canonical": "Weimaraner",
+    "tier": 3
+   },
+   {
+    "canonical": "Leonberger",
+    "tier": 3
+   },
+   {
+    "canonical": "Lagotto Romagnolo",
+    "tier": 3
+   },
+   {
+    "canonical": "Otterhound",
+    "tier": 3
+   },
+   {
+    "canonical": "Affenpinscher",
+    "tier": 3
+   },
+   {
+    "canonical": "Bergamasco",
+    "tier": 3
+   },
+   {
+    "canonical": "Kuvasz",
+    "tier": 3
+   },
+   {
+    "canonical": "Briard",
+    "tier": 3
+   },
+   {
+    "canonical": "Papillon",
+    "tier": 3
+   },
+   {
+    "canonical": "Schipperke",
+    "tier": 3
+   },
+   {
+    "canonical": "Keeshond",
+    "tier": 3
+   },
+   {
+    "canonical": "Sloughi",
+    "tier": 3
+   },
+   {
+    "canonical": "Azawakh",
+    "tier": 3
+   },
+   {
+    "canonical": "Mudi",
+    "tier": 3
+   },
+   {
+    "canonical": "Lowchen",
+    "tier": 3
+   },
+   {
+    "canonical": "Chinook",
+    "tier": 3
+   },
+   {
+    "canonical": "Catahoula",
+    "tier": 3
+   },
+   {
+    "canonical": "Pharaoh Hound",
+    "tier": 3
+   },
+   {
+    "canonical": "Ibizan Hound",
+    "tier": 3
+   },
+   {
+    "canonical": "Norwegian Lundehund",
+    "tier": 3
+   },
+   {
+    "canonical": "Peruvian Inca Orchid",
+    "tier": 3
+   },
+   {
+    "canonical": "Bedlington Terrier",
+    "tier": 3
+   },
+   {
+    "canonical": "Dandie Dinmont Terrier",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name an element on the periodic table",
+  "category": "science",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "Oxygen",
+    "tier": 0
+   },
+   {
+    "canonical": "Hydrogen",
+    "tier": 0
+   },
+   {
+    "canonical": "Carbon",
+    "tier": 0
+   },
+   {
+    "canonical": "Gold",
+    "tier": 0
+   },
+   {
+    "canonical": "Iron",
+    "tier": 0
+   },
+   {
+    "canonical": "Helium",
+    "tier": 0
+   },
+   {
+    "canonical": "Nitrogen",
+    "tier": 0
+   },
+   {
+    "canonical": "Silver",
+    "tier": 1
+   },
+   {
+    "canonical": "Copper",
+    "tier": 1
+   },
+   {
+    "canonical": "Sodium",
+    "tier": 1
+   },
+   {
+    "canonical": "Calcium",
+    "tier": 1
+   },
+   {
+    "canonical": "Lead",
+    "tier": 1
+   },
+   {
+    "canonical": "Neon",
+    "tier": 1
+   },
+   {
+    "canonical": "Uranium",
+    "tier": 1
+   },
+   {
+    "canonical": "Zinc",
+    "tier": 1
+   },
+   {
+    "canonical": "Aluminium",
+    "tier": 1,
+    "aliases": [
+     "Aluminum"
+    ]
+   },
+   {
+    "canonical": "Potassium",
+    "tier": 1
+   },
+   {
+    "canonical": "Chlorine",
+    "tier": 1
+   },
+   {
+    "canonical": "Mercury",
+    "tier": 1
+   },
+   {
+    "canonical": "Platinum",
+    "tier": 1
+   },
+   {
+    "canonical": "Tin",
+    "tier": 1
+   },
+   {
+    "canonical": "Lithium",
+    "tier": 1
+   },
+   {
+    "canonical": "Sulfur",
+    "tier": 1,
+    "aliases": [
+     "Sulphur"
+    ]
+   },
+   {
+    "canonical": "Magnesium",
+    "tier": 1
+   },
+   {
+    "canonical": "Silicon",
+    "tier": 1
+   },
+   {
+    "canonical": "Plutonium",
+    "tier": 1
+   },
+   {
+    "canonical": "Titanium",
+    "tier": 1
+   },
+   {
+    "canonical": "Argon",
+    "tier": 2
+   },
+   {
+    "canonical": "Nickel",
+    "tier": 2
+   },
+   {
+    "canonical": "Cobalt",
+    "tier": 2
+   },
+   {
+    "canonical": "Iodine",
+    "tier": 2
+   },
+   {
+    "canonical": "Fluorine",
+    "tier": 2
+   },
+   {
+    "canonical": "Phosphorus",
+    "tier": 2
+   },
+   {
+    "canonical": "Radon",
+    "tier": 2
+   },
+   {
+    "canonical": "Krypton",
+    "tier": 2
+   },
+   {
+    "canonical": "Xenon",
+    "tier": 2
+   },
+   {
+    "canonical": "Chromium",
+    "tier": 2
+   },
+   {
+    "canonical": "Boron",
+    "tier": 2
+   },
+   {
+    "canonical": "Tungsten",
+    "tier": 2
+   },
+   {
+    "canonical": "Radium",
+    "tier": 2
+   },
+   {
+    "canonical": "Manganese",
+    "tier": 2
+   },
+   {
+    "canonical": "Arsenic",
+    "tier": 2
+   },
+   {
+    "canonical": "Bromine",
+    "tier": 2
+   },
+   {
+    "canonical": "Barium",
+    "tier": 2
+   },
+   {
+    "canonical": "Beryllium",
+    "tier": 2
+   },
+   {
+    "canonical": "Caesium",
+    "tier": 2,
+    "aliases": [
+     "Cesium"
+    ]
+   },
+   {
+    "canonical": "Yttrium",
+    "tier": 3
+   },
+   {
+    "canonical": "Hafnium",
+    "tier": 3
+   },
+   {
+    "canonical": "Rhenium",
+    "tier": 3
+   },
+   {
+    "canonical": "Osmium",
+    "tier": 3
+   },
+   {
+    "canonical": "Iridium",
+    "tier": 3
+   },
+   {
+    "canonical": "Gallium",
+    "tier": 3
+   },
+   {
+    "canonical": "Germanium",
+    "tier": 3
+   },
+   {
+    "canonical": "Selenium",
+    "tier": 3
+   },
+   {
+    "canonical": "Rubidium",
+    "tier": 3
+   },
+   {
+    "canonical": "Strontium",
+    "tier": 3
+   },
+   {
+    "canonical": "Zirconium",
+    "tier": 3
+   },
+   {
+    "canonical": "Niobium",
+    "tier": 3
+   },
+   {
+    "canonical": "Molybdenum",
+    "tier": 3
+   },
+   {
+    "canonical": "Technetium",
+    "tier": 3
+   },
+   {
+    "canonical": "Ruthenium",
+    "tier": 3
+   },
+   {
+    "canonical": "Rhodium",
+    "tier": 3
+   },
+   {
+    "canonical": "Palladium",
+    "tier": 3
+   },
+   {
+    "canonical": "Cadmium",
+    "tier": 3
+   },
+   {
+    "canonical": "Indium",
+    "tier": 3
+   },
+   {
+    "canonical": "Antimony",
+    "tier": 3
+   },
+   {
+    "canonical": "Tellurium",
+    "tier": 3
+   },
+   {
+    "canonical": "Lanthanum",
+    "tier": 3
+   },
+   {
+    "canonical": "Cerium",
+    "tier": 3
+   },
+   {
+    "canonical": "Neodymium",
+    "tier": 3
+   },
+   {
+    "canonical": "Europium",
+    "tier": 3
+   },
+   {
+    "canonical": "Gadolinium",
+    "tier": 3
+   },
+   {
+    "canonical": "Thulium",
+    "tier": 3
+   },
+   {
+    "canonical": "Lutetium",
+    "tier": 3
+   },
+   {
+    "canonical": "Tantalum",
+    "tier": 3
+   },
+   {
+    "canonical": "Thallium",
+    "tier": 3
+   },
+   {
+    "canonical": "Bismuth",
+    "tier": 3
+   },
+   {
+    "canonical": "Polonium",
+    "tier": 3
+   },
+   {
+    "canonical": "Astatine",
+    "tier": 3
+   },
+   {
+    "canonical": "Francium",
+    "tier": 3
+   },
+   {
+    "canonical": "Actinium",
+    "tier": 3
+   },
+   {
+    "canonical": "Thorium",
+    "tier": 3
+   },
+   {
+    "canonical": "Protactinium",
+    "tier": 3
+   },
+   {
+    "canonical": "Neptunium",
+    "tier": 3
+   },
+   {
+    "canonical": "Americium",
+    "tier": 3
+   },
+   {
+    "canonical": "Curium",
+    "tier": 3
+   },
+   {
+    "canonical": "Einsteinium",
+    "tier": 3
+   },
+   {
+    "canonical": "Fermium",
+    "tier": 3
+   },
+   {
+    "canonical": "Nobelium",
+    "tier": 3
+   },
+   {
+    "canonical": "Scandium",
+    "tier": 3
+   },
+   {
+    "canonical": "Vanadium",
+    "tier": 3
+   },
+   {
+    "canonical": "Praseodymium",
+    "tier": 3
+   },
+   {
+    "canonical": "Promethium",
+    "tier": 3
+   },
+   {
+    "canonical": "Samarium",
+    "tier": 3
+   },
+   {
+    "canonical": "Terbium",
+    "tier": 3
+   },
+   {
+    "canonical": "Dysprosium",
+    "tier": 3
+   },
+   {
+    "canonical": "Holmium",
+    "tier": 3
+   },
+   {
+    "canonical": "Erbium",
+    "tier": 3
+   },
+   {
+    "canonical": "Ytterbium",
+    "tier": 3
+   },
+   {
+    "canonical": "Berkelium",
+    "tier": 3
+   },
+   {
+    "canonical": "Californium",
+    "tier": 3
+   },
+   {
+    "canonical": "Mendelevium",
+    "tier": 3
+   },
+   {
+    "canonical": "Lawrencium",
+    "tier": 3
+   },
+   {
+    "canonical": "Rutherfordium",
+    "tier": 3
+   },
+   {
+    "canonical": "Dubnium",
+    "tier": 3
+   },
+   {
+    "canonical": "Seaborgium",
+    "tier": 3
+   },
+   {
+    "canonical": "Bohrium",
+    "tier": 3
+   },
+   {
+    "canonical": "Hassium",
+    "tier": 3
+   },
+   {
+    "canonical": "Meitnerium",
+    "tier": 3
+   },
+   {
+    "canonical": "Darmstadtium",
+    "tier": 3
+   },
+   {
+    "canonical": "Roentgenium",
+    "tier": 3
+   },
+   {
+    "canonical": "Copernicium",
+    "tier": 3
+   },
+   {
+    "canonical": "Nihonium",
+    "tier": 3
+   },
+   {
+    "canonical": "Flerovium",
+    "tier": 3
+   },
+   {
+    "canonical": "Moscovium",
+    "tier": 3
+   },
+   {
+    "canonical": "Livermorium",
+    "tier": 3
+   },
+   {
+    "canonical": "Tennessine",
+    "tier": 3
+   },
+   {
+    "canonical": "Oganesson",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a capital city in Europe",
+  "category": "geography",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "London",
+    "tier": 0
+   },
+   {
+    "canonical": "Paris",
+    "tier": 0
+   },
+   {
+    "canonical": "Berlin",
+    "tier": 0
+   },
+   {
+    "canonical": "Rome",
+    "tier": 0
+   },
+   {
+    "canonical": "Madrid",
+    "tier": 0
+   },
+   {
+    "canonical": "Amsterdam",
+    "tier": 1
+   },
+   {
+    "canonical": "Vienna",
+    "tier": 1
+   },
+   {
+    "canonical": "Athens",
+    "tier": 1
+   },
+   {
+    "canonical": "Dublin",
+    "tier": 1
+   },
+   {
+    "canonical": "Lisbon",
+    "tier": 1
+   },
+   {
+    "canonical": "Brussels",
+    "tier": 1
+   },
+   {
+    "canonical": "Prague",
+    "tier": 1
+   },
+   {
+    "canonical": "Moscow",
+    "tier": 1
+   },
+   {
+    "canonical": "Stockholm",
+    "tier": 1
+   },
+   {
+    "canonical": "Oslo",
+    "tier": 1
+   },
+   {
+    "canonical": "Copenhagen",
+    "tier": 1
+   },
+   {
+    "canonical": "Warsaw",
+    "tier": 2
+   },
+   {
+    "canonical": "Budapest",
+    "tier": 2
+   },
+   {
+    "canonical": "Helsinki",
+    "tier": 2
+   },
+   {
+    "canonical": "Bern",
+    "tier": 2
+   },
+   {
+    "canonical": "Kyiv",
+    "tier": 2,
+    "aliases": [
+     "Kiev"
+    ]
+   },
+   {
+    "canonical": "Bucharest",
+    "tier": 2
+   },
+   {
+    "canonical": "Belgrade",
+    "tier": 2
+   },
+   {
+    "canonical": "Reykjavik",
+    "tier": 2
+   },
+   {
+    "canonical": "Zagreb",
+    "tier": 2
+   },
+   {
+    "canonical": "Sofia",
+    "tier": 2
+   },
+   {
+    "canonical": "Bratislava",
+    "tier": 2
+   },
+   {
+    "canonical": "Ljubljana",
+    "tier": 2
+   },
+   {
+    "canonical": "Tallinn",
+    "tier": 2
+   },
+   {
+    "canonical": "Riga",
+    "tier": 2
+   },
+   {
+    "canonical": "Vilnius",
+    "tier": 2
+   },
+   {
+    "canonical": "Valletta",
+    "tier": 3
+   },
+   {
+    "canonical": "Vaduz",
+    "tier": 3
+   },
+   {
+    "canonical": "Andorra la Vella",
+    "tier": 3
+   },
+   {
+    "canonical": "San Marino",
+    "tier": 3
+   },
+   {
+    "canonical": "Monaco",
+    "tier": 3
+   },
+   {
+    "canonical": "Luxembourg",
+    "tier": 3
+   },
+   {
+    "canonical": "Podgorica",
+    "tier": 3
+   },
+   {
+    "canonical": "Skopje",
+    "tier": 3
+   },
+   {
+    "canonical": "Tirana",
+    "tier": 3
+   },
+   {
+    "canonical": "Sarajevo",
+    "tier": 3
+   },
+   {
+    "canonical": "Chisinau",
+    "tier": 3
+   },
+   {
+    "canonical": "Minsk",
+    "tier": 3
+   },
+   {
+    "canonical": "Nicosia",
+    "tier": 3
+   },
+   {
+    "canonical": "Vatican City",
+    "tier": 3
+   },
+   {
+    "canonical": "Pristina",
+    "tier": 3
+   },
+   {
+    "canonical": "Tbilisi",
+    "tier": 3
+   },
+   {
+    "canonical": "Yerevan",
+    "tier": 3
+   },
+   {
+    "canonical": "Baku",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a fruit",
+  "category": "nature",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "Apple",
+    "tier": 0
+   },
+   {
+    "canonical": "Banana",
+    "tier": 0
+   },
+   {
+    "canonical": "Orange",
+    "tier": 0
+   },
+   {
+    "canonical": "Strawberry",
+    "tier": 0
+   },
+   {
+    "canonical": "Grape",
+    "tier": 0
+   },
+   {
+    "canonical": "Mango",
+    "tier": 0
+   },
+   {
+    "canonical": "Watermelon",
+    "tier": 0
+   },
+   {
+    "canonical": "Pineapple",
+    "tier": 1
+   },
+   {
+    "canonical": "Cherry",
+    "tier": 1
+   },
+   {
+    "canonical": "Peach",
+    "tier": 1
+   },
+   {
+    "canonical": "Pear",
+    "tier": 1
+   },
+   {
+    "canonical": "Lemon",
+    "tier": 1
+   },
+   {
+    "canonical": "Blueberry",
+    "tier": 1
+   },
+   {
+    "canonical": "Kiwi",
+    "tier": 1
+   },
+   {
+    "canonical": "Raspberry",
+    "tier": 1
+   },
+   {
+    "canonical": "Plum",
+    "tier": 1
+   },
+   {
+    "canonical": "Coconut",
+    "tier": 1
+   },
+   {
+    "canonical": "Lime",
+    "tier": 1
+   },
+   {
+    "canonical": "Papaya",
+    "tier": 2
+   },
+   {
+    "canonical": "Pomegranate",
+    "tier": 2
+   },
+   {
+    "canonical": "Apricot",
+    "tier": 2
+   },
+   {
+    "canonical": "Fig",
+    "tier": 2
+   },
+   {
+    "canonical": "Grapefruit",
+    "tier": 2
+   },
+   {
+    "canonical": "Avocado",
+    "tier": 2
+   },
+   {
+    "canonical": "Cranberry",
+    "tier": 2
+   },
+   {
+    "canonical": "Blackberry",
+    "tier": 2
+   },
+   {
+    "canonical": "Melon",
+    "tier": 2
+   },
+   {
+    "canonical": "Nectarine",
+    "tier": 2
+   },
+   {
+    "canonical": "Cantaloupe",
+    "tier": 2
+   },
+   {
+    "canonical": "Passion Fruit",
+    "tier": 2
+   },
+   {
+    "canonical": "Tomato",
+    "tier": 2
+   },
+   {
+    "canonical": "Date",
+    "tier": 2
+   },
+   {
+    "canonical": "Tangerine",
+    "tier": 2
+   },
+   {
+    "canonical": "Mandarin",
+    "tier": 2
+   },
+   {
+    "canonical": "Guava",
+    "tier": 2
+   },
+   {
+    "canonical": "Lychee",
+    "tier": 2
+   },
+   {
+    "canonical": "Dragon Fruit",
+    "tier": 2
+   },
+   {
+    "canonical": "Durian",
+    "tier": 3
+   },
+   {
+    "canonical": "Rambutan",
+    "tier": 3
+   },
+   {
+    "canonical": "Mangosteen",
+    "tier": 3
+   },
+   {
+    "canonical": "Jackfruit",
+    "tier": 3
+   },
+   {
+    "canonical": "Persimmon",
+    "tier": 3
+   },
+   {
+    "canonical": "Quince",
+    "tier": 3
+   },
+   {
+    "canonical": "Kumquat",
+    "tier": 3
+   },
+   {
+    "canonical": "Starfruit",
+    "tier": 3,
+    "aliases": [
+     "Carambola"
+    ]
+   },
+   {
+    "canonical": "Soursop",
+    "tier": 3
+   },
+   {
+    "canonical": "Longan",
+    "tier": 3
+   },
+   {
+    "canonical": "Loquat",
+    "tier": 3
+   },
+   {
+    "canonical": "Feijoa",
+    "tier": 3
+   },
+   {
+    "canonical": "Tamarind",
+    "tier": 3
+   },
+   {
+    "canonical": "Gooseberry",
+    "tier": 3
+   },
+   {
+    "canonical": "Elderberry",
+    "tier": 3
+   },
+   {
+    "canonical": "Mulberry",
+    "tier": 3
+   },
+   {
+    "canonical": "Cherimoya",
+    "tier": 3
+   },
+   {
+    "canonical": "Salak",
+    "tier": 3
+   },
+   {
+    "canonical": "Jabuticaba",
+    "tier": 3
+   },
+   {
+    "canonical": "Pawpaw",
+    "tier": 3
+   },
+   {
+    "canonical": "Medlar",
+    "tier": 3
+   },
+   {
+    "canonical": "Yuzu",
+    "tier": 3
+   },
+   {
+    "canonical": "Physalis",
+    "tier": 3
+   },
+   {
+    "canonical": "Sapodilla",
+    "tier": 3
+   },
+   {
+    "canonical": "Ackee",
+    "tier": 3
+   },
+   {
+    "canonical": "Breadfruit",
+    "tier": 3
+   },
+   {
+    "canonical": "Horned Melon",
+    "tier": 3,
+    "aliases": [
+     "Kiwano"
+    ]
+   },
+   {
+    "canonical": "Ugli Fruit",
+    "tier": 3
+   },
+   {
+    "canonical": "Huckleberry",
+    "tier": 3
+   },
+   {
+    "canonical": "Lingonberry",
+    "tier": 3
+   },
+   {
+    "canonical": "Cloudberry",
+    "tier": 3
+   },
+   {
+    "canonical": "Boysenberry",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a gemstone",
+  "category": "science",
+  "difficulty": 2,
+  "answers": [
+   {
+    "canonical": "Diamond",
+    "tier": 0
+   },
+   {
+    "canonical": "Ruby",
+    "tier": 0
+   },
+   {
+    "canonical": "Emerald",
+    "tier": 0
+   },
+   {
+    "canonical": "Sapphire",
+    "tier": 0
+   },
+   {
+    "canonical": "Amethyst",
+    "tier": 1
+   },
+   {
+    "canonical": "Pearl",
+    "tier": 1
+   },
+   {
+    "canonical": "Opal",
+    "tier": 1
+   },
+   {
+    "canonical": "Topaz",
+    "tier": 1
+   },
+   {
+    "canonical": "Jade",
+    "tier": 1
+   },
+   {
+    "canonical": "Garnet",
+    "tier": 2
+   },
+   {
+    "canonical": "Aquamarine",
+    "tier": 2
+   },
+   {
+    "canonical": "Turquoise",
+    "tier": 2
+   },
+   {
+    "canonical": "Onyx",
+    "tier": 2
+   },
+   {
+    "canonical": "Peridot",
+    "tier": 2
+   },
+   {
+    "canonical": "Citrine",
+    "tier": 2
+   },
+   {
+    "canonical": "Amber",
+    "tier": 2
+   },
+   {
+    "canonical": "Quartz",
+    "tier": 2
+   },
+   {
+    "canonical": "Jasper",
+    "tier": 2
+   },
+   {
+    "canonical": "Lapis Lazuli",
+    "tier": 2
+   },
+   {
+    "canonical": "Moonstone",
+    "tier": 2
+   },
+   {
+    "canonical": "Tourmaline",
+    "tier": 2
+   },
+   {
+    "canonical": "Obsidian",
+    "tier": 2
+   },
+   {
+    "canonical": "Tanzanite",
+    "tier": 3
+   },
+   {
+    "canonical": "Alexandrite",
+    "tier": 3
+   },
+   {
+    "canonical": "Spinel",
+    "tier": 3
+   },
+   {
+    "canonical": "Zircon",
+    "tier": 3
+   },
+   {
+    "canonical": "Morganite",
+    "tier": 3
+   },
+   {
+    "canonical": "Kunzite",
+    "tier": 3
+   },
+   {
+    "canonical": "Tsavorite",
+    "tier": 3
+   },
+   {
+    "canonical": "Chrysoberyl",
+    "tier": 3
+   },
+   {
+    "canonical": "Iolite",
+    "tier": 3
+   },
+   {
+    "canonical": "Labradorite",
+    "tier": 3
+   },
+   {
+    "canonical": "Malachite",
+    "tier": 3
+   },
+   {
+    "canonical": "Rhodochrosite",
+    "tier": 3
+   },
+   {
+    "canonical": "Sunstone",
+    "tier": 3
+   },
+   {
+    "canonical": "Chalcedony",
+    "tier": 3
+   },
+   {
+    "canonical": "Carnelian",
+    "tier": 3
+   },
+   {
+    "canonical": "Agate",
+    "tier": 3
+   },
+   {
+    "canonical": "Bloodstone",
+    "tier": 3
+   },
+   {
+    "canonical": "Beryl",
+    "tier": 3
+   },
+   {
+    "canonical": "Heliodor",
+    "tier": 3
+   },
+   {
+    "canonical": "Larimar",
+    "tier": 3
+   },
+   {
+    "canonical": "Sugilite",
+    "tier": 3
+   },
+   {
+    "canonical": "Benitoite",
+    "tier": 3
+   },
+   {
+    "canonical": "Painite",
+    "tier": 3
+   },
+   {
+    "canonical": "Taaffeite",
+    "tier": 3
+   },
+   {
+    "canonical": "Grandidierite",
+    "tier": 3
+   },
+   {
+    "canonical": "Jeremejevite",
+    "tier": 3
+   },
+   {
+    "canonical": "Musgravite",
+    "tier": 3
+   },
+   {
+    "canonical": "Red Beryl",
+    "tier": 3,
+    "aliases": [
+     "Bixbite"
+    ]
+   },
+   {
+    "canonical": "Demantoid",
+    "tier": 3
+   },
+   {
+    "canonical": "Sphene",
+    "tier": 3,
+    "aliases": [
+     "Titanite"
+    ]
+   },
+   {
+    "canonical": "Fluorite",
+    "tier": 3
+   },
+   {
+    "canonical": "Apatite",
+    "tier": 3
+   },
+   {
+    "canonical": "Howlite",
+    "tier": 3
+   },
+   {
+    "canonical": "Charoite",
+    "tier": 3
+   },
+   {
+    "canonical": "Seraphinite",
+    "tier": 3
+   },
+   {
+    "canonical": "Ammolite",
+    "tier": 3
+   },
+   {
+    "canonical": "Kyanite",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a Greek god or goddess",
+  "category": "history",
+  "difficulty": 2,
+  "answers": [
+   {
+    "canonical": "Zeus",
+    "tier": 0
+   },
+   {
+    "canonical": "Poseidon",
+    "tier": 0
+   },
+   {
+    "canonical": "Hades",
+    "tier": 0
+   },
+   {
+    "canonical": "Athena",
+    "tier": 0
+   },
+   {
+    "canonical": "Aphrodite",
+    "tier": 1
+   },
+   {
+    "canonical": "Apollo",
+    "tier": 1
+   },
+   {
+    "canonical": "Ares",
+    "tier": 1
+   },
+   {
+    "canonical": "Hera",
+    "tier": 1
+   },
+   {
+    "canonical": "Hermes",
+    "tier": 1
+   },
+   {
+    "canonical": "Artemis",
+    "tier": 1
+   },
+   {
+    "canonical": "Dionysus",
+    "tier": 2
+   },
+   {
+    "canonical": "Demeter",
+    "tier": 2
+   },
+   {
+    "canonical": "Hephaestus",
+    "tier": 2
+   },
+   {
+    "canonical": "Hestia",
+    "tier": 2
+   },
+   {
+    "canonical": "Persephone",
+    "tier": 2
+   },
+   {
+    "canonical": "Eros",
+    "tier": 2
+   },
+   {
+    "canonical": "Nike",
+    "tier": 2
+   },
+   {
+    "canonical": "Gaia",
+    "tier": 2
+   },
+   {
+    "canonical": "Kronos",
+    "tier": 2,
+    "aliases": [
+     "Cronus"
+    ]
+   },
+   {
+    "canonical": "Hecate",
+    "tier": 3
+   },
+   {
+    "canonical": "Nemesis",
+    "tier": 3
+   },
+   {
+    "canonical": "Nyx",
+    "tier": 3
+   },
+   {
+    "canonical": "Hypnos",
+    "tier": 3
+   },
+   {
+    "canonical": "Thanatos",
+    "tier": 3
+   },
+   {
+    "canonical": "Eos",
+    "tier": 3
+   },
+   {
+    "canonical": "Helios",
+    "tier": 3
+   },
+   {
+    "canonical": "Selene",
+    "tier": 3
+   },
+   {
+    "canonical": "Iris",
+    "tier": 3
+   },
+   {
+    "canonical": "Hebe",
+    "tier": 3
+   },
+   {
+    "canonical": "Pan",
+    "tier": 3
+   },
+   {
+    "canonical": "Tyche",
+    "tier": 3
+   },
+   {
+    "canonical": "Morpheus",
+    "tier": 3
+   },
+   {
+    "canonical": "Eris",
+    "tier": 3
+   },
+   {
+    "canonical": "Asclepius",
+    "tier": 3
+   },
+   {
+    "canonical": "Uranus",
+    "tier": 3
+   },
+   {
+    "canonical": "Rhea",
+    "tier": 3
+   },
+   {
+    "canonical": "Themis",
+    "tier": 3
+   },
+   {
+    "canonical": "Mnemosyne",
+    "tier": 3
+   },
+   {
+    "canonical": "Hyperion",
+    "tier": 3
+   },
+   {
+    "canonical": "Triton",
+    "tier": 3
+   },
+   {
+    "canonical": "Aeolus",
+    "tier": 3
+   },
+   {
+    "canonical": "Boreas",
+    "tier": 3
+   },
+   {
+    "canonical": "Zephyrus",
+    "tier": 3
+   },
+   {
+    "canonical": "Erebus",
+    "tier": 3
+   },
+   {
+    "canonical": "Chaos",
+    "tier": 3
+   },
+   {
+    "canonical": "Tartarus",
+    "tier": 3
+   },
+   {
+    "canonical": "Harmonia",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a musical instrument",
+  "category": "general-knowledge",
+  "difficulty": 2,
+  "answers": [
+   {
+    "canonical": "Guitar",
+    "tier": 0
+   },
+   {
+    "canonical": "Piano",
+    "tier": 0
+   },
+   {
+    "canonical": "Drums",
+    "tier": 0,
+    "aliases": [
+     "Drum"
+    ]
+   },
+   {
+    "canonical": "Violin",
+    "tier": 0
+   },
+   {
+    "canonical": "Flute",
+    "tier": 1
+   },
+   {
+    "canonical": "Trumpet",
+    "tier": 1
+   },
+   {
+    "canonical": "Saxophone",
+    "tier": 1,
+    "aliases": [
+     "Sax"
+    ]
+   },
+   {
+    "canonical": "Cello",
+    "tier": 1
+   },
+   {
+    "canonical": "Clarinet",
+    "tier": 1
+   },
+   {
+    "canonical": "Harp",
+    "tier": 1
+   },
+   {
+    "canonical": "Ukulele",
+    "tier": 1
+   },
+   {
+    "canonical": "Bass",
+    "tier": 1,
+    "aliases": [
+     "Bass Guitar"
+    ]
+   },
+   {
+    "canonical": "Trombone",
+    "tier": 2
+   },
+   {
+    "canonical": "Oboe",
+    "tier": 2
+   },
+   {
+    "canonical": "Banjo",
+    "tier": 2
+   },
+   {
+    "canonical": "Harmonica",
+    "tier": 2
+   },
+   {
+    "canonical": "Accordion",
+    "tier": 2
+   },
+   {
+    "canonical": "Xylophone",
+    "tier": 2
+   },
+   {
+    "canonical": "Tuba",
+    "tier": 2
+   },
+   {
+    "canonical": "French Horn",
+    "tier": 2,
+    "aliases": [
+     "Horn"
+    ]
+   },
+   {
+    "canonical": "Viola",
+    "tier": 2
+   },
+   {
+    "canonical": "Harpsichord",
+    "tier": 2
+   },
+   {
+    "canonical": "Mandolin",
+    "tier": 2
+   },
+   {
+    "canonical": "Bagpipes",
+    "tier": 2
+   },
+   {
+    "canonical": "Tambourine",
+    "tier": 2
+   },
+   {
+    "canonical": "Organ",
+    "tier": 2
+   },
+   {
+    "canonical": "Triangle",
+    "tier": 2
+   },
+   {
+    "canonical": "Keyboard",
+    "tier": 2
+   },
+   {
+    "canonical": "Recorder",
+    "tier": 2
+   },
+   {
+    "canonical": "Synthesizer",
+    "tier": 2,
+    "aliases": [
+     "Synth"
+    ]
+   },
+   {
+    "canonical": "Bassoon",
+    "tier": 3
+   },
+   {
+    "canonical": "Sitar",
+    "tier": 3
+   },
+   {
+    "canonical": "Didgeridoo",
+    "tier": 3
+   },
+   {
+    "canonical": "Theremin",
+    "tier": 3
+   },
+   {
+    "canonical": "Glockenspiel",
+    "tier": 3
+   },
+   {
+    "canonical": "Lute",
+    "tier": 3
+   },
+   {
+    "canonical": "Oud",
+    "tier": 3
+   },
+   {
+    "canonical": "Bouzouki",
+    "tier": 3
+   },
+   {
+    "canonical": "Balalaika",
+    "tier": 3
+   },
+   {
+    "canonical": "Marimba",
+    "tier": 3
+   },
+   {
+    "canonical": "Kalimba",
+    "tier": 3
+   },
+   {
+    "canonical": "Celesta",
+    "tier": 3
+   },
+   {
+    "canonical": "Hurdy-Gurdy",
+    "tier": 3
+   },
+   {
+    "canonical": "Zither",
+    "tier": 3
+   },
+   {
+    "canonical": "Koto",
+    "tier": 3
+   },
+   {
+    "canonical": "Shamisen",
+    "tier": 3
+   },
+   {
+    "canonical": "Erhu",
+    "tier": 3
+   },
+   {
+    "canonical": "Tabla",
+    "tier": 3
+   },
+   {
+    "canonical": "Cajon",
+    "tier": 3
+   },
+   {
+    "canonical": "Ocarina",
+    "tier": 3
+   },
+   {
+    "canonical": "Piccolo",
+    "tier": 3
+   },
+   {
+    "canonical": "Contrabassoon",
+    "tier": 3
+   },
+   {
+    "canonical": "Sousaphone",
+    "tier": 3
+   },
+   {
+    "canonical": "Euphonium",
+    "tier": 3
+   },
+   {
+    "canonical": "Cor Anglais",
+    "tier": 3,
+    "aliases": [
+     "English Horn"
+    ]
+   },
+   {
+    "canonical": "Dulcimer",
+    "tier": 3
+   },
+   {
+    "canonical": "Steelpan",
+    "tier": 3,
+    "aliases": [
+     "Steel Drum"
+    ]
+   },
+   {
+    "canonical": "Timpani",
+    "tier": 3
+   },
+   {
+    "canonical": "Vibraphone",
+    "tier": 3
+   },
+   {
+    "canonical": "Harmonium",
+    "tier": 3
+   },
+   {
+    "canonical": "Bandoneon",
+    "tier": 3
+   },
+   {
+    "canonical": "Kora",
+    "tier": 3
+   },
+   {
+    "canonical": "Guzheng",
+    "tier": 3
+   },
+   {
+    "canonical": "Pipa",
+    "tier": 3
+   },
+   {
+    "canonical": "Mbira",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a language spoken today",
+  "category": "general-knowledge",
+  "difficulty": 2,
+  "answers": [
+   {
+    "canonical": "English",
+    "tier": 0
+   },
+   {
+    "canonical": "Spanish",
+    "tier": 0
+   },
+   {
+    "canonical": "French",
+    "tier": 0
+   },
+   {
+    "canonical": "Mandarin",
+    "tier": 0,
+    "aliases": [
+     "Chinese"
+    ]
+   },
+   {
+    "canonical": "German",
+    "tier": 0
+   },
+   {
+    "canonical": "Arabic",
+    "tier": 0
+   },
+   {
+    "canonical": "Japanese",
+    "tier": 1
+   },
+   {
+    "canonical": "Portuguese",
+    "tier": 1
+   },
+   {
+    "canonical": "Russian",
+    "tier": 1
+   },
+   {
+    "canonical": "Italian",
+    "tier": 1
+   },
+   {
+    "canonical": "Hindi",
+    "tier": 1
+   },
+   {
+    "canonical": "Korean",
+    "tier": 1
+   },
+   {
+    "canonical": "Dutch",
+    "tier": 2
+   },
+   {
+    "canonical": "Turkish",
+    "tier": 2
+   },
+   {
+    "canonical": "Greek",
+    "tier": 2
+   },
+   {
+    "canonical": "Swedish",
+    "tier": 2
+   },
+   {
+    "canonical": "Polish",
+    "tier": 2
+   },
+   {
+    "canonical": "Bengali",
+    "tier": 2
+   },
+   {
+    "canonical": "Urdu",
+    "tier": 2
+   },
+   {
+    "canonical": "Vietnamese",
+    "tier": 2
+   },
+   {
+    "canonical": "Thai",
+    "tier": 2
+   },
+   {
+    "canonical": "Persian",
+    "tier": 2,
+    "aliases": [
+     "Farsi"
+    ]
+   },
+   {
+    "canonical": "Hebrew",
+    "tier": 2
+   },
+   {
+    "canonical": "Swahili",
+    "tier": 2
+   },
+   {
+    "canonical": "Cantonese",
+    "tier": 2
+   },
+   {
+    "canonical": "Indonesian",
+    "tier": 2
+   },
+   {
+    "canonical": "Tagalog",
+    "tier": 2,
+    "aliases": [
+     "Filipino"
+    ]
+   },
+   {
+    "canonical": "Punjabi",
+    "tier": 2
+   },
+   {
+    "canonical": "Norwegian",
+    "tier": 2
+   },
+   {
+    "canonical": "Danish",
+    "tier": 2
+   },
+   {
+    "canonical": "Finnish",
+    "tier": 2
+   },
+   {
+    "canonical": "Welsh",
+    "tier": 3
+   },
+   {
+    "canonical": "Irish",
+    "tier": 3,
+    "aliases": [
+     "Irish Gaelic"
+    ]
+   },
+   {
+    "canonical": "Scottish Gaelic",
+    "tier": 3
+   },
+   {
+    "canonical": "Basque",
+    "tier": 3
+   },
+   {
+    "canonical": "Icelandic",
+    "tier": 3
+   },
+   {
+    "canonical": "Maltese",
+    "tier": 3
+   },
+   {
+    "canonical": "Catalan",
+    "tier": 3
+   },
+   {
+    "canonical": "Galician",
+    "tier": 3
+   },
+   {
+    "canonical": "Breton",
+    "tier": 3
+   },
+   {
+    "canonical": "Amharic",
+    "tier": 3
+   },
+   {
+    "canonical": "Yoruba",
+    "tier": 3
+   },
+   {
+    "canonical": "Igbo",
+    "tier": 3
+   },
+   {
+    "canonical": "Hausa",
+    "tier": 3
+   },
+   {
+    "canonical": "Zulu",
+    "tier": 3
+   },
+   {
+    "canonical": "Xhosa",
+    "tier": 3
+   },
+   {
+    "canonical": "Quechua",
+    "tier": 3
+   },
+   {
+    "canonical": "Guarani",
+    "tier": 3
+   },
+   {
+    "canonical": "Navajo",
+    "tier": 3
+   },
+   {
+    "canonical": "Inuktitut",
+    "tier": 3
+   },
+   {
+    "canonical": "Tamil",
+    "tier": 3
+   },
+   {
+    "canonical": "Telugu",
+    "tier": 3
+   },
+   {
+    "canonical": "Kannada",
+    "tier": 3
+   },
+   {
+    "canonical": "Malayalam",
+    "tier": 3
+   },
+   {
+    "canonical": "Marathi",
+    "tier": 3
+   },
+   {
+    "canonical": "Gujarati",
+    "tier": 3
+   },
+   {
+    "canonical": "Sinhala",
+    "tier": 3
+   },
+   {
+    "canonical": "Nepali",
+    "tier": 3
+   },
+   {
+    "canonical": "Khmer",
+    "tier": 3
+   },
+   {
+    "canonical": "Lao",
+    "tier": 3
+   },
+   {
+    "canonical": "Burmese",
+    "tier": 3
+   },
+   {
+    "canonical": "Mongolian",
+    "tier": 3
+   },
+   {
+    "canonical": "Kazakh",
+    "tier": 3
+   },
+   {
+    "canonical": "Uzbek",
+    "tier": 3
+   },
+   {
+    "canonical": "Georgian",
+    "tier": 3
+   },
+   {
+    "canonical": "Armenian",
+    "tier": 3
+   },
+   {
+    "canonical": "Albanian",
+    "tier": 3
+   },
+   {
+    "canonical": "Estonian",
+    "tier": 3
+   },
+   {
+    "canonical": "Latvian",
+    "tier": 3
+   },
+   {
+    "canonical": "Lithuanian",
+    "tier": 3
+   },
+   {
+    "canonical": "Hungarian",
+    "tier": 3
+   },
+   {
+    "canonical": "Romanian",
+    "tier": 3
+   },
+   {
+    "canonical": "Bulgarian",
+    "tier": 3
+   },
+   {
+    "canonical": "Serbian",
+    "tier": 3
+   },
+   {
+    "canonical": "Croatian",
+    "tier": 3
+   },
+   {
+    "canonical": "Slovak",
+    "tier": 3
+   },
+   {
+    "canonical": "Slovenian",
+    "tier": 3
+   },
+   {
+    "canonical": "Czech",
+    "tier": 3
+   },
+   {
+    "canonical": "Ukrainian",
+    "tier": 3
+   },
+   {
+    "canonical": "Belarusian",
+    "tier": 3
+   },
+   {
+    "canonical": "Yiddish",
+    "tier": 3
+   },
+   {
+    "canonical": "Hawaiian",
+    "tier": 3
+   },
+   {
+    "canonical": "Maori",
+    "tier": 3
+   },
+   {
+    "canonical": "Samoan",
+    "tier": 3
+   },
+   {
+    "canonical": "Tongan",
+    "tier": 3
+   },
+   {
+    "canonical": "Fijian",
+    "tier": 3
+   },
+   {
+    "canonical": "Malagasy",
+    "tier": 3
+   },
+   {
+    "canonical": "Somali",
+    "tier": 3
+   },
+   {
+    "canonical": "Tigrinya",
+    "tier": 3
+   },
+   {
+    "canonical": "Kurdish",
+    "tier": 3
+   },
+   {
+    "canonical": "Pashto",
+    "tier": 3
+   },
+   {
+    "canonical": "Tibetan",
+    "tier": 3
+   },
+   {
+    "canonical": "Uyghur",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a moon in our solar system",
+  "category": "science",
+  "difficulty": 2,
+  "answers": [
+   {
+    "canonical": "Moon",
+    "tier": 0,
+    "aliases": [
+     "Luna"
+    ]
+   },
+   {
+    "canonical": "Titan",
+    "tier": 1
+   },
+   {
+    "canonical": "Europa",
+    "tier": 1
+   },
+   {
+    "canonical": "Io",
+    "tier": 1
+   },
+   {
+    "canonical": "Ganymede",
+    "tier": 1
+   },
+   {
+    "canonical": "Phobos",
+    "tier": 1
+   },
+   {
+    "canonical": "Callisto",
+    "tier": 2
+   },
+   {
+    "canonical": "Deimos",
+    "tier": 2
+   },
+   {
+    "canonical": "Enceladus",
+    "tier": 2
+   },
+   {
+    "canonical": "Triton",
+    "tier": 2
+   },
+   {
+    "canonical": "Charon",
+    "tier": 2
+   },
+   {
+    "canonical": "Miranda",
+    "tier": 3
+   },
+   {
+    "canonical": "Oberon",
+    "tier": 3
+   },
+   {
+    "canonical": "Titania",
+    "tier": 3
+   },
+   {
+    "canonical": "Umbriel",
+    "tier": 3
+   },
+   {
+    "canonical": "Ariel",
+    "tier": 3
+   },
+   {
+    "canonical": "Rhea",
+    "tier": 3
+   },
+   {
+    "canonical": "Iapetus",
+    "tier": 3
+   },
+   {
+    "canonical": "Dione",
+    "tier": 3
+   },
+   {
+    "canonical": "Tethys",
+    "tier": 3
+   },
+   {
+    "canonical": "Mimas",
+    "tier": 3
+   },
+   {
+    "canonical": "Hyperion",
+    "tier": 3
+   },
+   {
+    "canonical": "Phoebe",
+    "tier": 3
+   },
+   {
+    "canonical": "Nereid",
+    "tier": 3
+   },
+   {
+    "canonical": "Proteus",
+    "tier": 3
+   },
+   {
+    "canonical": "Amalthea",
+    "tier": 3
+   },
+   {
+    "canonical": "Himalia",
+    "tier": 3
+   },
+   {
+    "canonical": "Thebe",
+    "tier": 3
+   },
+   {
+    "canonical": "Metis",
+    "tier": 3
+   },
+   {
+    "canonical": "Pandora",
+    "tier": 3
+   },
+   {
+    "canonical": "Prometheus",
+    "tier": 3
+   },
+   {
+    "canonical": "Janus",
+    "tier": 3
+   },
+   {
+    "canonical": "Epimetheus",
+    "tier": 3
+   },
+   {
+    "canonical": "Puck",
+    "tier": 3
+   },
+   {
+    "canonical": "Nix",
+    "tier": 3
+   },
+   {
+    "canonical": "Hydra",
+    "tier": 3
+   },
+   {
+    "canonical": "Dysnomia",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a stage musical",
+  "category": "entertainment",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "Hamilton",
+    "tier": 0
+   },
+   {
+    "canonical": "Cats",
+    "tier": 0
+   },
+   {
+    "canonical": "The Lion King",
+    "tier": 0
+   },
+   {
+    "canonical": "Wicked",
+    "tier": 0
+   },
+   {
+    "canonical": "Les Miserables",
+    "tier": 0,
+    "aliases": [
+     "Les Mis"
+    ]
+   },
+   {
+    "canonical": "The Phantom of the Opera",
+    "tier": 0
+   },
+   {
+    "canonical": "Mamma Mia",
+    "tier": 1
+   },
+   {
+    "canonical": "Chicago",
+    "tier": 1
+   },
+   {
+    "canonical": "Grease",
+    "tier": 1
+   },
+   {
+    "canonical": "Rent",
+    "tier": 1
+   },
+   {
+    "canonical": "Hairspray",
+    "tier": 1
+   },
+   {
+    "canonical": "Mary Poppins",
+    "tier": 1
+   },
+   {
+    "canonical": "Matilda",
+    "tier": 1
+   },
+   {
+    "canonical": "Frozen",
+    "tier": 1
+   },
+   {
+    "canonical": "The Sound of Music",
+    "tier": 1
+   },
+   {
+    "canonical": "West Side Story",
+    "tier": 1
+   },
+   {
+    "canonical": "Cabaret",
+    "tier": 1
+   },
+   {
+    "canonical": "Annie",
+    "tier": 1
+   },
+   {
+    "canonical": "Oliver",
+    "tier": 1
+   },
+   {
+    "canonical": "Evita",
+    "tier": 1
+   },
+   {
+    "canonical": "Dear Evan Hansen",
+    "tier": 2
+   },
+   {
+    "canonical": "The Book of Mormon",
+    "tier": 2
+   },
+   {
+    "canonical": "Jersey Boys",
+    "tier": 2
+   },
+   {
+    "canonical": "Kinky Boots",
+    "tier": 2
+   },
+   {
+    "canonical": "Hadestown",
+    "tier": 2
+   },
+   {
+    "canonical": "Six",
+    "tier": 2
+   },
+   {
+    "canonical": "Moulin Rouge",
+    "tier": 2
+   },
+   {
+    "canonical": "Avenue Q",
+    "tier": 2
+   },
+   {
+    "canonical": "Aladdin",
+    "tier": 2
+   },
+   {
+    "canonical": "Beauty and the Beast",
+    "tier": 2
+   },
+   {
+    "canonical": "Fiddler on the Roof",
+    "tier": 2
+   },
+   {
+    "canonical": "My Fair Lady",
+    "tier": 2
+   },
+   {
+    "canonical": "The King and I",
+    "tier": 2
+   },
+   {
+    "canonical": "Oklahoma",
+    "tier": 2
+   },
+   {
+    "canonical": "South Pacific",
+    "tier": 2
+   },
+   {
+    "canonical": "Guys and Dolls",
+    "tier": 2
+   },
+   {
+    "canonical": "Hello Dolly",
+    "tier": 2
+   },
+   {
+    "canonical": "Miss Saigon",
+    "tier": 2
+   },
+   {
+    "canonical": "Jesus Christ Superstar",
+    "tier": 2
+   },
+   {
+    "canonical": "Joseph and the Amazing Technicolor Dreamcoat",
+    "tier": 2,
+    "aliases": [
+     "Joseph"
+    ]
+   },
+   {
+    "canonical": "Sweeney Todd",
+    "tier": 3
+   },
+   {
+    "canonical": "Into the Woods",
+    "tier": 3
+   },
+   {
+    "canonical": "Sunday in the Park with George",
+    "tier": 3
+   },
+   {
+    "canonical": "Company",
+    "tier": 3
+   },
+   {
+    "canonical": "Follies",
+    "tier": 3
+   },
+   {
+    "canonical": "A Chorus Line",
+    "tier": 3
+   },
+   {
+    "canonical": "Pippin",
+    "tier": 3
+   },
+   {
+    "canonical": "Godspell",
+    "tier": 3
+   },
+   {
+    "canonical": "Spring Awakening",
+    "tier": 3
+   },
+   {
+    "canonical": "Next to Normal",
+    "tier": 3
+   },
+   {
+    "canonical": "Come From Away",
+    "tier": 3
+   },
+   {
+    "canonical": "Waitress",
+    "tier": 3
+   },
+   {
+    "canonical": "The Color Purple",
+    "tier": 3
+   },
+   {
+    "canonical": "In the Heights",
+    "tier": 3
+   },
+   {
+    "canonical": "Dreamgirls",
+    "tier": 3
+   },
+   {
+    "canonical": "Little Shop of Horrors",
+    "tier": 3
+   },
+   {
+    "canonical": "The Producers",
+    "tier": 3
+   },
+   {
+    "canonical": "Spamalot",
+    "tier": 3
+   },
+   {
+    "canonical": "Urinetown",
+    "tier": 3
+   },
+   {
+    "canonical": "Fun Home",
+    "tier": 3
+   },
+   {
+    "canonical": "The Band's Visit",
+    "tier": 3
+   },
+   {
+    "canonical": "Once",
+    "tier": 3
+   },
+   {
+    "canonical": "Newsies",
+    "tier": 3
+   },
+   {
+    "canonical": "Anything Goes",
+    "tier": 3
+   },
+   {
+    "canonical": "Kiss Me Kate",
+    "tier": 3
+   },
+   {
+    "canonical": "Carousel",
+    "tier": 3
+   },
+   {
+    "canonical": "Show Boat",
+    "tier": 3
+   },
+   {
+    "canonical": "42nd Street",
+    "tier": 3
+   },
+   {
+    "canonical": "Sunset Boulevard",
+    "tier": 3
+   },
+   {
+    "canonical": "The Rocky Horror Show",
+    "tier": 3
+   },
+   {
+    "canonical": "Hair",
+    "tier": 3
+   },
+   {
+    "canonical": "Blood Brothers",
+    "tier": 3
+   },
+   {
+    "canonical": "Starlight Express",
+    "tier": 3
+   },
+   {
+    "canonical": "Chess",
+    "tier": 3
+   },
+   {
+    "canonical": "Aspects of Love",
+    "tier": 3
+   },
+   {
+    "canonical": "Heathers",
+    "tier": 3
+   },
+   {
+    "canonical": "Be More Chill",
+    "tier": 3
+   },
+   {
+    "canonical": "Mean Girls",
+    "tier": 3
+   },
+   {
+    "canonical": "School of Rock",
+    "tier": 3
+   },
+   {
+    "canonical": "Legally Blonde",
+    "tier": 3
+   },
+   {
+    "canonical": "Tick Tick Boom",
+    "tier": 3
+   },
+   {
+    "canonical": "Ragtime",
+    "tier": 3
+   },
+   {
+    "canonical": "The Last Five Years",
+    "tier": 3
+   },
+   {
+    "canonical": "Parade",
+    "tier": 3
+   },
+   {
+    "canonical": "Assassins",
+    "tier": 3
+   },
+   {
+    "canonical": "Passion",
+    "tier": 3
+   },
+   {
+    "canonical": "La Cage Aux Folles",
+    "tier": 3
+   },
+   {
+    "canonical": "Man of la Mancha",
+    "tier": 3
+   },
+   {
+    "canonical": "Camelot",
+    "tier": 3
+   },
+   {
+    "canonical": "Brigadoon",
+    "tier": 3
+   },
+   {
+    "canonical": "The Music Man",
+    "tier": 3
+   },
+   {
+    "canonical": "Funny Girl",
+    "tier": 3
+   },
+   {
+    "canonical": "Gypsy",
+    "tier": 3
+   },
+   {
+    "canonical": "Sweet Charity",
+    "tier": 3
+   },
+   {
+    "canonical": "Mame",
+    "tier": 3
+   },
+   {
+    "canonical": "Bye Bye Birdie",
+    "tier": 3
+   },
+   {
+    "canonical": "Grand Hotel",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name an animal that lives in the ocean",
+  "category": "nature",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "Shark",
+    "tier": 0
+   },
+   {
+    "canonical": "Whale",
+    "tier": 0
+   },
+   {
+    "canonical": "Dolphin",
+    "tier": 0
+   },
+   {
+    "canonical": "Octopus",
+    "tier": 0
+   },
+   {
+    "canonical": "Jellyfish",
+    "tier": 0
+   },
+   {
+    "canonical": "Seal",
+    "tier": 1
+   },
+   {
+    "canonical": "Crab",
+    "tier": 1
+   },
+   {
+    "canonical": "Sea Turtle",
+    "tier": 1,
+    "aliases": [
+     "Turtle"
+    ]
+   },
+   {
+    "canonical": "Starfish",
+    "tier": 1,
+    "aliases": [
+     "Sea Star"
+    ]
+   },
+   {
+    "canonical": "Squid",
+    "tier": 1
+   },
+   {
+    "canonical": "Lobster",
+    "tier": 1
+   },
+   {
+    "canonical": "Orca",
+    "tier": 1,
+    "aliases": [
+     "Killer Whale"
+    ]
+   },
+   {
+    "canonical": "Stingray",
+    "tier": 1
+   },
+   {
+    "canonical": "Clownfish",
+    "tier": 1
+   },
+   {
+    "canonical": "Seahorse",
+    "tier": 1,
+    "aliases": [
+     "Sea Horse"
+    ]
+   },
+   {
+    "canonical": "Walrus",
+    "tier": 2
+   },
+   {
+    "canonical": "Manatee",
+    "tier": 2
+   },
+   {
+    "canonical": "Sea Urchin",
+    "tier": 2
+   },
+   {
+    "canonical": "Eel",
+    "tier": 2
+   },
+   {
+    "canonical": "Swordfish",
+    "tier": 2
+   },
+   {
+    "canonical": "Barracuda",
+    "tier": 2
+   },
+   {
+    "canonical": "Narwhal",
+    "tier": 2
+   },
+   {
+    "canonical": "Tuna",
+    "tier": 2
+   },
+   {
+    "canonical": "Shrimp",
+    "tier": 2
+   },
+   {
+    "canonical": "Oyster",
+    "tier": 2
+   },
+   {
+    "canonical": "Coral",
+    "tier": 2
+   },
+   {
+    "canonical": "Sea Anemone",
+    "tier": 2,
+    "aliases": [
+     "Anemone"
+    ]
+   },
+   {
+    "canonical": "Sea Lion",
+    "tier": 2
+   },
+   {
+    "canonical": "Sea Otter",
+    "tier": 2,
+    "aliases": [
+     "Otter"
+    ]
+   },
+   {
+    "canonical": "Pufferfish",
+    "tier": 2
+   },
+   {
+    "canonical": "Manta Ray",
+    "tier": 2
+   },
+   {
+    "canonical": "Blue Whale",
+    "tier": 2
+   },
+   {
+    "canonical": "Hammerhead",
+    "tier": 2
+   },
+   {
+    "canonical": "Nudibranch",
+    "tier": 3
+   },
+   {
+    "canonical": "Sea Cucumber",
+    "tier": 3
+   },
+   {
+    "canonical": "Cuttlefish",
+    "tier": 3
+   },
+   {
+    "canonical": "Nautilus",
+    "tier": 3
+   },
+   {
+    "canonical": "Dugong",
+    "tier": 3
+   },
+   {
+    "canonical": "Anglerfish",
+    "tier": 3
+   },
+   {
+    "canonical": "Oarfish",
+    "tier": 3
+   },
+   {
+    "canonical": "Sunfish",
+    "tier": 3,
+    "aliases": [
+     "Mola Mola"
+    ]
+   },
+   {
+    "canonical": "Blobfish",
+    "tier": 3
+   },
+   {
+    "canonical": "Krill",
+    "tier": 3
+   },
+   {
+    "canonical": "Barnacle",
+    "tier": 3
+   },
+   {
+    "canonical": "Coelacanth",
+    "tier": 3
+   },
+   {
+    "canonical": "Beluga",
+    "tier": 3
+   },
+   {
+    "canonical": "Vaquita",
+    "tier": 3
+   },
+   {
+    "canonical": "Sea Pen",
+    "tier": 3
+   },
+   {
+    "canonical": "Siphonophore",
+    "tier": 3
+   },
+   {
+    "canonical": "Gulper Eel",
+    "tier": 3
+   },
+   {
+    "canonical": "Frogfish",
+    "tier": 3
+   },
+   {
+    "canonical": "Sea Spider",
+    "tier": 3
+   },
+   {
+    "canonical": "Isopod",
+    "tier": 3
+   },
+   {
+    "canonical": "Lamprey",
+    "tier": 3
+   },
+   {
+    "canonical": "Hagfish",
+    "tier": 3
+   },
+   {
+    "canonical": "Remora",
+    "tier": 3
+   },
+   {
+    "canonical": "Triggerfish",
+    "tier": 3
+   },
+   {
+    "canonical": "Wrasse",
+    "tier": 3
+   },
+   {
+    "canonical": "Grouper",
+    "tier": 3
+   },
+   {
+    "canonical": "Sea Slug",
+    "tier": 3
+   },
+   {
+    "canonical": "Sea Butterfly",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a city that has hosted the Summer Olympics",
+  "category": "sport",
+  "difficulty": 2,
+  "answers": [
+   {
+    "canonical": "London",
+    "tier": 0
+   },
+   {
+    "canonical": "Paris",
+    "tier": 0
+   },
+   {
+    "canonical": "Beijing",
+    "tier": 0
+   },
+   {
+    "canonical": "Tokyo",
+    "tier": 0
+   },
+   {
+    "canonical": "Los Angeles",
+    "tier": 0,
+    "aliases": [
+     "La"
+    ]
+   },
+   {
+    "canonical": "Rio de Janeiro",
+    "tier": 0,
+    "aliases": [
+     "Rio"
+    ]
+   },
+   {
+    "canonical": "Sydney",
+    "tier": 1
+   },
+   {
+    "canonical": "Athens",
+    "tier": 1
+   },
+   {
+    "canonical": "Barcelona",
+    "tier": 1
+   },
+   {
+    "canonical": "Atlanta",
+    "tier": 1
+   },
+   {
+    "canonical": "Moscow",
+    "tier": 1
+   },
+   {
+    "canonical": "Berlin",
+    "tier": 1
+   },
+   {
+    "canonical": "Seoul",
+    "tier": 1
+   },
+   {
+    "canonical": "Mexico City",
+    "tier": 1
+   },
+   {
+    "canonical": "Montreal",
+    "tier": 2
+   },
+   {
+    "canonical": "Munich",
+    "tier": 2
+   },
+   {
+    "canonical": "Rome",
+    "tier": 2
+   },
+   {
+    "canonical": "Amsterdam",
+    "tier": 2
+   },
+   {
+    "canonical": "Stockholm",
+    "tier": 2
+   },
+   {
+    "canonical": "Helsinki",
+    "tier": 2
+   },
+   {
+    "canonical": "Melbourne",
+    "tier": 2
+   },
+   {
+    "canonical": "St Louis",
+    "tier": 3
+   },
+   {
+    "canonical": "Antwerp",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name an organ in the human body",
+  "category": "science",
+  "difficulty": 2,
+  "answers": [
+   {
+    "canonical": "Heart",
+    "tier": 0
+   },
+   {
+    "canonical": "Brain",
+    "tier": 0
+   },
+   {
+    "canonical": "Lung",
+    "tier": 0,
+    "aliases": [
+     "Lungs"
+    ]
+   },
+   {
+    "canonical": "Liver",
+    "tier": 0
+   },
+   {
+    "canonical": "Stomach",
+    "tier": 0
+   },
+   {
+    "canonical": "Skin",
+    "tier": 0
+   },
+   {
+    "canonical": "Kidney",
+    "tier": 1,
+    "aliases": [
+     "Kidneys"
+    ]
+   },
+   {
+    "canonical": "Intestine",
+    "tier": 1,
+    "aliases": [
+     "Intestines",
+     "Small Intestine",
+     "Large Intestine",
+     "Bowel"
+    ]
+   },
+   {
+    "canonical": "Bladder",
+    "tier": 1
+   },
+   {
+    "canonical": "Pancreas",
+    "tier": 1
+   },
+   {
+    "canonical": "Eye",
+    "tier": 1,
+    "aliases": [
+     "Eyes"
+    ]
+   },
+   {
+    "canonical": "Spleen",
+    "tier": 2
+   },
+   {
+    "canonical": "Gallbladder",
+    "tier": 2
+   },
+   {
+    "canonical": "Appendix",
+    "tier": 2
+   },
+   {
+    "canonical": "Thyroid",
+    "tier": 2
+   },
+   {
+    "canonical": "Oesophagus",
+    "tier": 2,
+    "aliases": [
+     "Esophagus"
+    ]
+   },
+   {
+    "canonical": "Colon",
+    "tier": 2
+   },
+   {
+    "canonical": "Uterus",
+    "tier": 2,
+    "aliases": [
+     "Womb"
+    ]
+   },
+   {
+    "canonical": "Prostate",
+    "tier": 2
+   },
+   {
+    "canonical": "Tongue",
+    "tier": 2
+   },
+   {
+    "canonical": "Thymus",
+    "tier": 3
+   },
+   {
+    "canonical": "Pituitary Gland",
+    "tier": 3,
+    "aliases": [
+     "Pituitary"
+    ]
+   },
+   {
+    "canonical": "Pineal Gland",
+    "tier": 3,
+    "aliases": [
+     "Pineal"
+    ]
+   },
+   {
+    "canonical": "Adrenal Gland",
+    "tier": 3,
+    "aliases": [
+     "Adrenal",
+     "Adrenals"
+    ]
+   },
+   {
+    "canonical": "Hypothalamus",
+    "tier": 3
+   },
+   {
+    "canonical": "Duodenum",
+    "tier": 3
+   },
+   {
+    "canonical": "Larynx",
+    "tier": 3
+   },
+   {
+    "canonical": "Pharynx",
+    "tier": 3
+   },
+   {
+    "canonical": "Trachea",
+    "tier": 3,
+    "aliases": [
+     "Windpipe"
+    ]
+   },
+   {
+    "canonical": "Ovary",
+    "tier": 3,
+    "aliases": [
+     "Ovaries"
+    ]
+   },
+   {
+    "canonical": "Testis",
+    "tier": 3,
+    "aliases": [
+     "Testes",
+     "Testicle",
+     "Testicles"
+    ]
+   },
+   {
+    "canonical": "Caecum",
+    "tier": 3,
+    "aliases": [
+     "Cecum"
+    ]
+   },
+   {
+    "canonical": "Rectum",
+    "tier": 3
+   },
+   {
+    "canonical": "Diaphragm",
+    "tier": 3
+   },
+   {
+    "canonical": "Tonsil",
+    "tier": 3,
+    "aliases": [
+     "Tonsils"
+    ]
+   },
+   {
+    "canonical": "Adenoids",
+    "tier": 3
+   },
+   {
+    "canonical": "Parathyroid",
+    "tier": 3
+   },
+   {
+    "canonical": "Mesentery",
+    "tier": 3
+   },
+   {
+    "canonical": "Cochlea",
+    "tier": 3
+   },
+   {
+    "canonical": "Epiglottis",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a famous painter",
+  "category": "general-knowledge",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "Pablo Picasso",
+    "tier": 0,
+    "aliases": [
+     "Picasso"
+    ]
+   },
+   {
+    "canonical": "Vincent van Gogh",
+    "tier": 0,
+    "aliases": [
+     "Van Gogh"
+    ]
+   },
+   {
+    "canonical": "Leonardo Da Vinci",
+    "tier": 0,
+    "aliases": [
+     "Da Vinci",
+     "Leonardo"
+    ]
+   },
+   {
+    "canonical": "Claude Monet",
+    "tier": 0,
+    "aliases": [
+     "Monet"
+    ]
+   },
+   {
+    "canonical": "Michelangelo",
+    "tier": 0,
+    "aliases": [
+     "Michelangelo Buonarroti"
+    ]
+   },
+   {
+    "canonical": "Rembrandt",
+    "tier": 1,
+    "aliases": [
+     "Rembrandt van Rijn"
+    ]
+   },
+   {
+    "canonical": "Salvador Dali",
+    "tier": 1,
+    "aliases": [
+     "Dali"
+    ]
+   },
+   {
+    "canonical": "Frida Kahlo",
+    "tier": 1,
+    "aliases": [
+     "Kahlo"
+    ]
+   },
+   {
+    "canonical": "Andy Warhol",
+    "tier": 1,
+    "aliases": [
+     "Warhol"
+    ]
+   },
+   {
+    "canonical": "Raphael",
+    "tier": 1,
+    "aliases": [
+     "Raffaello Sanzio"
+    ]
+   },
+   {
+    "canonical": "Henri Matisse",
+    "tier": 1,
+    "aliases": [
+     "Matisse"
+    ]
+   },
+   {
+    "canonical": "Paul Cezanne",
+    "tier": 1,
+    "aliases": [
+     "Cezanne"
+    ]
+   },
+   {
+    "canonical": "Renoir",
+    "tier": 1,
+    "aliases": [
+     "Pierre-Auguste Renoir"
+    ]
+   },
+   {
+    "canonical": "Edgar Degas",
+    "tier": 1,
+    "aliases": [
+     "Degas"
+    ]
+   },
+   {
+    "canonical": "Botticelli",
+    "tier": 1,
+    "aliases": [
+     "Sandro Botticelli"
+    ]
+   },
+   {
+    "canonical": "Johannes Vermeer",
+    "tier": 1,
+    "aliases": [
+     "Vermeer"
+    ]
+   },
+   {
+    "canonical": "Gustav Klimt",
+    "tier": 2,
+    "aliases": [
+     "Klimt"
+    ]
+   },
+   {
+    "canonical": "Edvard Munch",
+    "tier": 2,
+    "aliases": [
+     "Munch"
+    ]
+   },
+   {
+    "canonical": "Jackson Pollock",
+    "tier": 2,
+    "aliases": [
+     "Pollock"
+    ]
+   },
+   {
+    "canonical": "Mark Rothko",
+    "tier": 2,
+    "aliases": [
+     "Rothko"
+    ]
+   },
+   {
+    "canonical": "Rene Magritte",
+    "tier": 2,
+    "aliases": [
+     "Magritte"
+    ]
+   },
+   {
+    "canonical": "Francisco Goya",
+    "tier": 2,
+    "aliases": [
+     "Goya"
+    ]
+   },
+   {
+    "canonical": "Caravaggio",
+    "tier": 2,
+    "aliases": [
+     "Michelangelo Merisi Da Caravaggio"
+    ]
+   },
+   {
+    "canonical": "Titian",
+    "tier": 2,
+    "aliases": [
+     "Tiziano Vecellio"
+    ]
+   },
+   {
+    "canonical": "Turner",
+    "tier": 2,
+    "aliases": [
+     "J M W Turner",
+     "Joseph Mallord William Turner",
+     "William Turner"
+    ]
+   },
+   {
+    "canonical": "John Constable",
+    "tier": 2,
+    "aliases": [
+     "Constable"
+    ]
+   },
+   {
+    "canonical": "Edward Hopper",
+    "tier": 2,
+    "aliases": [
+     "Hopper"
+    ]
+   },
+   {
+    "canonical": "Georgia Okeeffe",
+    "tier": 2,
+    "aliases": [
+     "Okeeffe"
+    ]
+   },
+   {
+    "canonical": "Paul Gauguin",
+    "tier": 2,
+    "aliases": [
+     "Gauguin"
+    ]
+   },
+   {
+    "canonical": "Wassily Kandinsky",
+    "tier": 2,
+    "aliases": [
+     "Kandinsky"
+    ]
+   },
+   {
+    "canonical": "Edouard Manet",
+    "tier": 2,
+    "aliases": [
+     "Manet"
+    ]
+   },
+   {
+    "canonical": "Basquiat",
+    "tier": 2,
+    "aliases": [
+     "Jean-Michel Basquiat"
+    ]
+   },
+   {
+    "canonical": "Hokusai",
+    "tier": 2,
+    "aliases": [
+     "Katsushika Hokusai"
+    ]
+   },
+   {
+    "canonical": "Velazquez",
+    "tier": 2,
+    "aliases": [
+     "Diego Velazquez"
+    ]
+   },
+   {
+    "canonical": "El Greco",
+    "tier": 2,
+    "aliases": [
+     "Domenikos Theotokopoulos"
+    ]
+   },
+   {
+    "canonical": "Rubens",
+    "tier": 2,
+    "aliases": [
+     "Peter Paul Rubens"
+    ]
+   },
+   {
+    "canonical": "Hieronymus Bosch",
+    "tier": 2,
+    "aliases": [
+     "Bosch"
+    ]
+   },
+   {
+    "canonical": "Georges Seurat",
+    "tier": 2,
+    "aliases": [
+     "Seurat"
+    ]
+   },
+   {
+    "canonical": "Marc Chagall",
+    "tier": 2,
+    "aliases": [
+     "Chagall"
+    ]
+   },
+   {
+    "canonical": "Piet Mondrian",
+    "tier": 2,
+    "aliases": [
+     "Mondrian"
+    ]
+   },
+   {
+    "canonical": "Artemisia Gentileschi",
+    "tier": 3,
+    "aliases": [
+     "Gentileschi"
+    ]
+   },
+   {
+    "canonical": "Hilma af Klint",
+    "tier": 3
+   },
+   {
+    "canonical": "Egon Schiele",
+    "tier": 3,
+    "aliases": [
+     "Schiele"
+    ]
+   },
+   {
+    "canonical": "Caspar David Friedrich",
+    "tier": 3,
+    "aliases": [
+     "Friedrich"
+    ]
+   },
+   {
+    "canonical": "Bruegel",
+    "tier": 3,
+    "aliases": [
+     "Brueghel",
+     "Pieter Bruegel",
+     "Pieter Bruegel the Elder"
+    ]
+   },
+   {
+    "canonical": "Albrecht Durer",
+    "tier": 3,
+    "aliases": [
+     "Durer"
+    ]
+   },
+   {
+    "canonical": "Jan van Eyck",
+    "tier": 3,
+    "aliases": [
+     "Van Eyck"
+    ]
+   },
+   {
+    "canonical": "Ingres",
+    "tier": 3,
+    "aliases": [
+     "Jean-Auguste-Dominique Ingres"
+    ]
+   },
+   {
+    "canonical": "Eugene Delacroix",
+    "tier": 3,
+    "aliases": [
+     "Delacroix"
+    ]
+   },
+   {
+    "canonical": "Gericault",
+    "tier": 3,
+    "aliases": [
+     "Theodore Gericault"
+    ]
+   },
+   {
+    "canonical": "Gustave Courbet",
+    "tier": 3,
+    "aliases": [
+     "Courbet"
+    ]
+   },
+   {
+    "canonical": "Millet",
+    "tier": 3,
+    "aliases": [
+     "Jean-Francois Millet"
+    ]
+   },
+   {
+    "canonical": "Toulouse-Lautrec",
+    "tier": 3,
+    "aliases": [
+     "Henri de Toulouse-Lautrec"
+    ]
+   },
+   {
+    "canonical": "Amedeo Modigliani",
+    "tier": 3,
+    "aliases": [
+     "Modigliani"
+    ]
+   },
+   {
+    "canonical": "Berthe Morisot",
+    "tier": 3,
+    "aliases": [
+     "Morisot"
+    ]
+   },
+   {
+    "canonical": "Mary Cassatt",
+    "tier": 3,
+    "aliases": [
+     "Cassatt"
+    ]
+   },
+   {
+    "canonical": "Camille Pissarro",
+    "tier": 3,
+    "aliases": [
+     "Pissarro"
+    ]
+   },
+   {
+    "canonical": "Alfred Sisley",
+    "tier": 3,
+    "aliases": [
+     "Sisley"
+    ]
+   },
+   {
+    "canonical": "Pierre Bonnard",
+    "tier": 3,
+    "aliases": [
+     "Bonnard"
+    ]
+   },
+   {
+    "canonical": "Kirchner",
+    "tier": 3,
+    "aliases": [
+     "Ernst Ludwig Kirchner"
+    ]
+   },
+   {
+    "canonical": "Kazimir Malevich",
+    "tier": 3,
+    "aliases": [
+     "Malevich"
+    ]
+   },
+   {
+    "canonical": "Henri Rousseau",
+    "tier": 3,
+    "aliases": [
+     "Rousseau"
+    ]
+   },
+   {
+    "canonical": "Whistler",
+    "tier": 3,
+    "aliases": [
+     "James Mcneill Whistler",
+     "James Abbott Mcneill Whistler"
+    ]
+   },
+   {
+    "canonical": "John Singer Sargent",
+    "tier": 3,
+    "aliases": [
+     "Sargent"
+    ]
+   },
+   {
+    "canonical": "Andrew Wyeth",
+    "tier": 3,
+    "aliases": [
+     "Wyeth"
+    ]
+   },
+   {
+    "canonical": "Norman Rockwell",
+    "tier": 3,
+    "aliases": [
+     "Rockwell"
+    ]
+   },
+   {
+    "canonical": "David Hockney",
+    "tier": 3,
+    "aliases": [
+     "Hockney"
+    ]
+   },
+   {
+    "canonical": "Francis Bacon",
+    "tier": 3
+   },
+   {
+    "canonical": "Lucian Freud",
+    "tier": 3
+   },
+   {
+    "canonical": "Yayoi Kusama",
+    "tier": 3,
+    "aliases": [
+     "Kusama"
+    ]
+   },
+   {
+    "canonical": "Hiroshige",
+    "tier": 3,
+    "aliases": [
+     "Utagawa Hiroshige"
+    ]
+   },
+   {
+    "canonical": "Joaquin Sorolla",
+    "tier": 3,
+    "aliases": [
+     "Sorolla"
+    ]
+   },
+   {
+    "canonical": "Ilya Repin",
+    "tier": 3,
+    "aliases": [
+     "Repin"
+    ]
+   },
+   {
+    "canonical": "Aivazovsky",
+    "tier": 3,
+    "aliases": [
+     "Ivan Aivazovsky"
+    ]
+   },
+   {
+    "canonical": "Zurbaran",
+    "tier": 3,
+    "aliases": [
+     "Francisco de Zurbaran"
+    ]
+   },
+   {
+    "canonical": "Murillo",
+    "tier": 3,
+    "aliases": [
+     "Bartolome Esteban Murillo"
+    ]
+   },
+   {
+    "canonical": "Tintoretto",
+    "tier": 3,
+    "aliases": [
+     "Jacopo Tintoretto"
+    ]
+   },
+   {
+    "canonical": "Giotto",
+    "tier": 3,
+    "aliases": [
+     "Giotto di Bondone"
+    ]
+   },
+   {
+    "canonical": "Fra Angelico",
+    "tier": 3
+   },
+   {
+    "canonical": "Mantegna",
+    "tier": 3,
+    "aliases": [
+     "Andrea Mantegna"
+    ]
+   },
+   {
+    "canonical": "Holbein",
+    "tier": 3,
+    "aliases": [
+     "Hans Holbein",
+     "Hans Holbein the Younger"
+    ]
+   },
+   {
+    "canonical": "Canaletto",
+    "tier": 3,
+    "aliases": [
+     "Giovanni Antonio Canal"
+    ]
+   },
+   {
+    "canonical": "Fragonard",
+    "tier": 3,
+    "aliases": [
+     "Jean-Honore Fragonard"
+    ]
+   },
+   {
+    "canonical": "Watteau",
+    "tier": 3,
+    "aliases": [
+     "Antoine Watteau"
+    ]
+   },
+   {
+    "canonical": "William Blake",
+    "tier": 3
+   },
+   {
+    "canonical": "Waterhouse",
+    "tier": 3,
+    "aliases": [
+     "John William Waterhouse"
+    ]
+   },
+   {
+    "canonical": "Rossetti",
+    "tier": 3,
+    "aliases": [
+     "Dante Gabriel Rossetti"
+    ]
+   },
+   {
+    "canonical": "Millais",
+    "tier": 3,
+    "aliases": [
+     "John Everett Millais"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "Name a word that rhymes with \"cat\"",
+  "category": "general-knowledge",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "Hat",
+    "tier": 0
+   },
+   {
+    "canonical": "Bat",
+    "tier": 0
+   },
+   {
+    "canonical": "Rat",
+    "tier": 0
+   },
+   {
+    "canonical": "Mat",
+    "tier": 0
+   },
+   {
+    "canonical": "Sat",
+    "tier": 0
+   },
+   {
+    "canonical": "Fat",
+    "tier": 0
+   },
+   {
+    "canonical": "That",
+    "tier": 0
+   },
+   {
+    "canonical": "Pat",
+    "tier": 1
+   },
+   {
+    "canonical": "Flat",
+    "tier": 1
+   },
+   {
+    "canonical": "Chat",
+    "tier": 1
+   },
+   {
+    "canonical": "Splat",
+    "tier": 1
+   },
+   {
+    "canonical": "Vat",
+    "tier": 1
+   },
+   {
+    "canonical": "Brat",
+    "tier": 1
+   },
+   {
+    "canonical": "Spat",
+    "tier": 1
+   },
+   {
+    "canonical": "Gnat",
+    "tier": 1
+   },
+   {
+    "canonical": "Tat",
+    "tier": 1
+   },
+   {
+    "canonical": "Acrobat",
+    "tier": 2
+   },
+   {
+    "canonical": "Diplomat",
+    "tier": 2
+   },
+   {
+    "canonical": "Format",
+    "tier": 2
+   },
+   {
+    "canonical": "Habitat",
+    "tier": 2
+   },
+   {
+    "canonical": "Thermostat",
+    "tier": 2
+   },
+   {
+    "canonical": "Aristocrat",
+    "tier": 2
+   },
+   {
+    "canonical": "Combat",
+    "tier": 2
+   },
+   {
+    "canonical": "Democrat",
+    "tier": 2
+   },
+   {
+    "canonical": "Doormat",
+    "tier": 2
+   },
+   {
+    "canonical": "Laundromat",
+    "tier": 2
+   },
+   {
+    "canonical": "Wombat",
+    "tier": 2
+   },
+   {
+    "canonical": "Bureaucrat",
+    "tier": 2
+   },
+   {
+    "canonical": "Autocrat",
+    "tier": 2
+   },
+   {
+    "canonical": "Copycat",
+    "tier": 2
+   },
+   {
+    "canonical": "Nonfat",
+    "tier": 2
+   },
+   {
+    "canonical": "Ziggurat",
+    "tier": 3
+   },
+   {
+    "canonical": "Technocrat",
+    "tier": 3
+   },
+   {
+    "canonical": "Cravat",
+    "tier": 3
+   },
+   {
+    "canonical": "Plutocrat",
+    "tier": 3
+   },
+   {
+    "canonical": "Rheostat",
+    "tier": 3
+   },
+   {
+    "canonical": "Photostat",
+    "tier": 3
+   },
+   {
+    "canonical": "Tomcat",
+    "tier": 3
+   },
+   {
+    "canonical": "Polecat",
+    "tier": 3
+   },
+   {
+    "canonical": "Bobcat",
+    "tier": 3
+   },
+   {
+    "canonical": "Wildcat",
+    "tier": 3
+   },
+   {
+    "canonical": "Muskrat",
+    "tier": 3
+   },
+   {
+    "canonical": "Chitchat",
+    "tier": 3
+   },
+   {
+    "canonical": "Dingbat",
+    "tier": 3
+   },
+   {
+    "canonical": "Meritocrat",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a play by William Shakespeare",
+  "category": "entertainment",
+  "difficulty": 2,
+  "answers": [
+   {
+    "canonical": "Romeo and Juliet",
+    "tier": 0
+   },
+   {
+    "canonical": "Hamlet",
+    "tier": 0
+   },
+   {
+    "canonical": "Macbeth",
+    "tier": 0
+   },
+   {
+    "canonical": "Othello",
+    "tier": 1
+   },
+   {
+    "canonical": "King Lear",
+    "tier": 1
+   },
+   {
+    "canonical": "A Midsummer Night's Dream",
+    "tier": 1
+   },
+   {
+    "canonical": "The Tempest",
+    "tier": 1
+   },
+   {
+    "canonical": "Julius Caesar",
+    "tier": 1
+   },
+   {
+    "canonical": "Twelfth Night",
+    "tier": 1
+   },
+   {
+    "canonical": "Much Ado About Nothing",
+    "tier": 1
+   },
+   {
+    "canonical": "The Merchant of Venice",
+    "tier": 1
+   },
+   {
+    "canonical": "As You Like It",
+    "tier": 2
+   },
+   {
+    "canonical": "The Taming of the Shrew",
+    "tier": 2
+   },
+   {
+    "canonical": "Richard III",
+    "tier": 2,
+    "aliases": [
+     "Richard the Third",
+     "Richard 3"
+    ]
+   },
+   {
+    "canonical": "Antony and Cleopatra",
+    "tier": 2
+   },
+   {
+    "canonical": "Henry V",
+    "tier": 2,
+    "aliases": [
+     "Henry the Fifth",
+     "Henry 5"
+    ]
+   },
+   {
+    "canonical": "The Winter's Tale",
+    "tier": 2
+   },
+   {
+    "canonical": "Coriolanus",
+    "tier": 2
+   },
+   {
+    "canonical": "Titus Andronicus",
+    "tier": 2
+   },
+   {
+    "canonical": "Measure for Measure",
+    "tier": 2
+   },
+   {
+    "canonical": "The Comedy of Errors",
+    "tier": 2
+   },
+   {
+    "canonical": "All's Well That Ends Well",
+    "tier": 2
+   },
+   {
+    "canonical": "Timon of Athens",
+    "tier": 3
+   },
+   {
+    "canonical": "Pericles",
+    "tier": 3
+   },
+   {
+    "canonical": "Cymbeline",
+    "tier": 3
+   },
+   {
+    "canonical": "Troilus and Cressida",
+    "tier": 3
+   },
+   {
+    "canonical": "Love's Labour's Lost",
+    "tier": 3,
+    "aliases": [
+     "Loves Labors Lost"
+    ]
+   },
+   {
+    "canonical": "The Two Gentlemen of Verona",
+    "tier": 3
+   },
+   {
+    "canonical": "The Merry Wives of Windsor",
+    "tier": 3
+   },
+   {
+    "canonical": "King John",
+    "tier": 3
+   },
+   {
+    "canonical": "Henry VIII",
+    "tier": 3,
+    "aliases": [
+     "Henry the Eighth",
+     "Henry 8"
+    ]
+   },
+   {
+    "canonical": "Richard II",
+    "tier": 3,
+    "aliases": [
+     "Richard the Second",
+     "Richard 2"
+    ]
+   },
+   {
+    "canonical": "Henry VI",
+    "tier": 3,
+    "aliases": [
+     "Henry the Sixth",
+     "Henry 6"
+    ]
+   },
+   {
+    "canonical": "Henry IV",
+    "tier": 3,
+    "aliases": [
+     "Henry the Fourth",
+     "Henry 4"
+    ]
+   },
+   {
+    "canonical": "The Two Noble Kinsmen",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a country in South America",
+  "category": "geography",
+  "difficulty": 2,
+  "answers": [
+   {
+    "canonical": "Brazil",
+    "tier": 0
+   },
+   {
+    "canonical": "Argentina",
+    "tier": 0
+   },
+   {
+    "canonical": "Colombia",
+    "tier": 1
+   },
+   {
+    "canonical": "Peru",
+    "tier": 1
+   },
+   {
+    "canonical": "Chile",
+    "tier": 1
+   },
+   {
+    "canonical": "Venezuela",
+    "tier": 1
+   },
+   {
+    "canonical": "Ecuador",
+    "tier": 2
+   },
+   {
+    "canonical": "Bolivia",
+    "tier": 2
+   },
+   {
+    "canonical": "Uruguay",
+    "tier": 2
+   },
+   {
+    "canonical": "Paraguay",
+    "tier": 2
+   },
+   {
+    "canonical": "Guyana",
+    "tier": 3
+   },
+   {
+    "canonical": "Suriname",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a US state",
+  "category": "geography",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "California",
+    "tier": 0
+   },
+   {
+    "canonical": "Texas",
+    "tier": 0
+   },
+   {
+    "canonical": "Florida",
+    "tier": 0
+   },
+   {
+    "canonical": "New York",
+    "tier": 0
+   },
+   {
+    "canonical": "Washington",
+    "tier": 1
+   },
+   {
+    "canonical": "Hawaii",
+    "tier": 1
+   },
+   {
+    "canonical": "Alaska",
+    "tier": 1
+   },
+   {
+    "canonical": "Nevada",
+    "tier": 1
+   },
+   {
+    "canonical": "Arizona",
+    "tier": 1
+   },
+   {
+    "canonical": "Colorado",
+    "tier": 1
+   },
+   {
+    "canonical": "Ohio",
+    "tier": 1
+   },
+   {
+    "canonical": "Georgia",
+    "tier": 1
+   },
+   {
+    "canonical": "Illinois",
+    "tier": 1
+   },
+   {
+    "canonical": "Michigan",
+    "tier": 1
+   },
+   {
+    "canonical": "Massachusetts",
+    "tier": 1
+   },
+   {
+    "canonical": "Oregon",
+    "tier": 2
+   },
+   {
+    "canonical": "Utah",
+    "tier": 2
+   },
+   {
+    "canonical": "Virginia",
+    "tier": 2
+   },
+   {
+    "canonical": "North Carolina",
+    "tier": 2
+   },
+   {
+    "canonical": "South Carolina",
+    "tier": 2
+   },
+   {
+    "canonical": "Pennsylvania",
+    "tier": 2
+   },
+   {
+    "canonical": "New Jersey",
+    "tier": 2
+   },
+   {
+    "canonical": "Tennessee",
+    "tier": 2
+   },
+   {
+    "canonical": "Louisiana",
+    "tier": 2
+   },
+   {
+    "canonical": "Kentucky",
+    "tier": 2
+   },
+   {
+    "canonical": "Minnesota",
+    "tier": 2
+   },
+   {
+    "canonical": "Wisconsin",
+    "tier": 2
+   },
+   {
+    "canonical": "Missouri",
+    "tier": 2
+   },
+   {
+    "canonical": "Indiana",
+    "tier": 2
+   },
+   {
+    "canonical": "Alabama",
+    "tier": 2
+   },
+   {
+    "canonical": "Maryland",
+    "tier": 2
+   },
+   {
+    "canonical": "Delaware",
+    "tier": 3
+   },
+   {
+    "canonical": "Rhode Island",
+    "tier": 3
+   },
+   {
+    "canonical": "Vermont",
+    "tier": 3
+   },
+   {
+    "canonical": "New Hampshire",
+    "tier": 3
+   },
+   {
+    "canonical": "Maine",
+    "tier": 3
+   },
+   {
+    "canonical": "Wyoming",
+    "tier": 3
+   },
+   {
+    "canonical": "Montana",
+    "tier": 3
+   },
+   {
+    "canonical": "Idaho",
+    "tier": 3
+   },
+   {
+    "canonical": "North Dakota",
+    "tier": 3
+   },
+   {
+    "canonical": "South Dakota",
+    "tier": 3
+   },
+   {
+    "canonical": "Nebraska",
+    "tier": 3
+   },
+   {
+    "canonical": "Kansas",
+    "tier": 3
+   },
+   {
+    "canonical": "Oklahoma",
+    "tier": 3
+   },
+   {
+    "canonical": "Arkansas",
+    "tier": 3
+   },
+   {
+    "canonical": "Iowa",
+    "tier": 3
+   },
+   {
+    "canonical": "Mississippi",
+    "tier": 3
+   },
+   {
+    "canonical": "West Virginia",
+    "tier": 3
+   },
+   {
+    "canonical": "Connecticut",
+    "tier": 3
+   },
+   {
+    "canonical": "New Mexico",
+    "tier": 3
+   }
+  ]
+ },
+ {
+  "text": "Name a vegetable",
+  "category": "nature",
+  "difficulty": 1,
+  "answers": [
+   {
+    "canonical": "Carrot",
+    "tier": 0
+   },
+   {
+    "canonical": "Potato",
+    "tier": 0
+   },
+   {
+    "canonical": "Broccoli",
+    "tier": 0
+   },
+   {
+    "canonical": "Onion",
+    "tier": 0
+   },
+   {
+    "canonical": "Lettuce",
+    "tier": 0
+   },
+   {
+    "canonical": "Cucumber",
+    "tier": 0
+   },
+   {
+    "canonical": "Spinach",
+    "tier": 1
+   },
+   {
+    "canonical": "Cabbage",
+    "tier": 1
+   },
+   {
+    "canonical": "Pea",
+    "tier": 1,
+    "aliases": [
+     "Peas"
+    ]
+   },
+   {
+    "canonical": "Corn",
+    "tier": 1,
+    "aliases": [
+     "Sweetcorn"
+    ]
+   },
+   {
+    "canonical": "Bell Pepper",
+    "tier": 1,
+    "aliases": [
+     "Pepper"
+    ]
+   },
+   {
+    "canonical": "Cauliflower",
+    "tier": 1
+   },
+   {
+    "canonical": "Celery",
+    "tier": 1
+   },
+   {
+    "canonical": "Garlic",
+    "tier": 1
+   },
+   {
+    "canonical": "Mushroom",
+    "tier": 1
+   },
+   {
+    "canonical": "Pumpkin",
+    "tier": 1
+   },
+   {
+    "canonical": "Sweet Potato",
+    "tier": 1
+   },
+   {
+    "canonical": "Green Bean",
+    "tier": 1,
+    "aliases": [
+     "Green Beans"
+    ]
+   },
+   {
+    "canonical": "Asparagus",
+    "tier": 2
+   },
+   {
+    "canonical": "Courgette",
+    "tier": 2,
+    "aliases": [
+     "Zucchini"
+    ]
+   },
+   {
+    "canonical": "Aubergine",
+    "tier": 2,
+    "aliases": [
+     "Eggplant"
+    ]
+   },
+   {
+    "canonical": "Kale",
+    "tier": 2
+   },
+   {
+    "canonical": "Beetroot",
+    "tier": 2,
+    "aliases": [
+     "Beet"
+    ]
+   },
+   {
+    "canonical": "Radish",
+    "tier": 2
+   },
+   {
+    "canonical": "Leek",
+    "tier": 2
+   },
+   {
+    "canonical": "Artichoke",
+    "tier": 2
+   },
+   {
+    "canonical": "Brussels Sprout",
+    "tier": 2,
+    "aliases": [
+     "Brussels Sprouts"
+    ]
+   },
+   {
+    "canonical": "Squash",
+    "tier": 2
+   },
+   {
+    "canonical": "Turnip",
+    "tier": 2
+   },
+   {
+    "canonical": "Parsnip",
+    "tier": 2
+   },
+   {
+    "canonical": "Okra",
+    "tier": 2
+   },
+   {
+    "canonical": "Kohlrabi",
+    "tier": 3
+   },
+   {
+    "canonical": "Celeriac",
+    "tier": 3
+   },
+   {
+    "canonical": "Swede",
+    "tier": 3,
+    "aliases": [
+     "Rutabaga"
+    ]
+   },
+   {
+    "canonical": "Jicama",
+    "tier": 3
+   },
+   {
+    "canonical": "Salsify",
+    "tier": 3
+   },
+   {
+    "canonical": "Bok Choy",
+    "tier": 3,
+    "aliases": [
+     "Pak Choi"
+    ]
+   },
+   {
+    "canonical": "Chard",
+    "tier": 3,
+    "aliases": [
+     "Swiss Chard"
+    ]
+   },
+   {
+    "canonical": "Endive",
+    "tier": 3
+   },
+   {
+    "canonical": "Fennel",
+    "tier": 3
+   },
+   {
+    "canonical": "Watercress",
+    "tier": 3
+   },
+   {
+    "canonical": "Rocket",
+    "tier": 3,
+    "aliases": [
+     "Arugula"
+    ]
+   },
+   {
+    "canonical": "Daikon",
+    "tier": 3
+   },
+   {
+    "canonical": "Taro",
+    "tier": 3
+   },
+   {
+    "canonical": "Yam",
+    "tier": 3
+   },
+   {
+    "canonical": "Cassava",
+    "tier": 3
+   },
+   {
+    "canonical": "Burdock",
+    "tier": 3
+   },
+   {
+    "canonical": "Romanesco",
+    "tier": 3
+   },
+   {
+    "canonical": "Jerusalem Artichoke",
+    "tier": 3,
+    "aliases": [
+     "Sunchoke"
+    ]
+   },
+   {
+    "canonical": "Fiddlehead",
+    "tier": 3
+   },
+   {
+    "canonical": "Samphire",
+    "tier": 3
+   },
+   {
+    "canonical": "Mangetout",
+    "tier": 3,
+    "aliases": [
+     "Snow Pea"
+    ]
+   },
+   {
+    "canonical": "Collard Greens",
+    "tier": 3
+   },
+   {
+    "canonical": "Mustard Greens",
+    "tier": 3
+   },
+   {
+    "canonical": "Radicchio",
+    "tier": 3
+   },
+   {
+    "canonical": "Shallot",
+    "tier": 3
+   },
+   {
+    "canonical": "Scallion",
+    "tier": 3,
+    "aliases": [
+     "Spring Onion"
+    ]
+   },
+   {
+    "canonical": "Broccolini",
+    "tier": 3
+   },
+   {
+    "canonical": "Lotus Root",
+    "tier": 3
+   },
+   {
+    "canonical": "Water Chestnut",
+    "tier": 3
+   },
+   {
+    "canonical": "Bamboo Shoot",
+    "tier": 3
+   },
+   {
+    "canonical": "Chayote",
+    "tier": 3
+   }
+  ]
+ }
+]

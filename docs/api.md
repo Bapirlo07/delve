@@ -1,0 +1,121 @@
+# Delve API
+
+Two Supabase Edge Functions serve the game and the admin dashboard. Both take a `POST` with a JSON body naming an `action`, and answer JSON. The engine modules they call are listed at the end, for tools and tests.
+
+## Calling a function
+
+```
+POST https://<project>.supabase.co/functions/v1/<function>
+Authorization: Bearer <the signed-in user's access token>
+apikey: <the project's anon key>
+Content-Type: application/json
+
+{ "action": "...", ...fields }
+```
+
+- **Sign-in:** every request needs a Supabase session. Players may sign in anonymously; the user id is all the server uses. Nothing in the body can name another user.
+- **Success:** `200` with the action's result. Raid answers its fields directly; admin wraps them as `{ "result": ... }`.
+- **Errors:** a status from the table below with `{ "error": { "code": "...", "message": "..." } }`. The message is written for people and can be shown as it is.
+- **Limits:** request bodies of at most 4 KB (Raid) or 5 MB (admin, for dataset imports). Per user, at most `limits.raid_per_window` (240) Raid requests and `limits.admin_per_window` (300) admin requests per `limits.window_seconds` (60). Over the limit: `429` with code `rate_limited`, `retryAfter` (seconds) in the error, and a `Retry-After` header.
+
+| Status | Meaning | Codes |
+|---|---|---|
+| 400 | The request is wrong | `bad_request`, `bad_json`, `unknown_action`, `invalid_*`, `missing_*`, `too_long`, … |
+| 401 | Not signed in | `signed_out` |
+| 403 | Not allowed | `forbidden` (players, admin function), `admin_only`, `not_in_room`, `not_host` |
+| 404 | Not found | `room_not_found`, `unknown_round`, `not_found` |
+| 405 | Not a POST | `method` |
+| 409 | Conflicts with the current state | `room_full`, `name_taken`, `already_started`, `round_closed`, `invalid_transition`, `duplicate`, `already_resolved`, `already_live`, `alias_conflict`, `answer_exists`, `slug_taken`, `in_use` |
+| 413 | Body too large | `too_large` |
+| 429 | Too many requests | `rate_limited` |
+| 500 | Server error (logged; no details returned) | `server` |
+
+## Raid function (`raid`)
+
+Code: `supabase/functions/raid` → `engine/raid-api.js` → `engine/raid.js`. How Raids work: [architecture.md](architecture.md#raid-mode-milestone-7).
+
+| Action | Fields | Returns |
+|---|---|---|
+| `create` | `name` (1–24 characters), `hero` (optional, e.g. `knight`) | `roomId`, `code` (four letters), `state` |
+| `join` | `code`, `name`, `hero` | `roomId`, `code`, `rejoined` (true when coming back to a room), `state` |
+| `leave` | `roomId` | `left` |
+| `start` | `roomId` (host only) | `state` |
+| `tick` | `roomId` | `state`. Send every second or two while in a Raid: it moves the Raid on and keeps the player connected. |
+| `submit` | `roomId`, `roundId`, `answer` | `result` (`outcome`, `tier`, `points`, `answer`), `state` |
+
+`state` is what one player sees:
+
+```json
+{
+  "roomId": "…", "code": "KQTR", "status": "lobby | playing | finished | abandoned", "version": 12,
+  "hostId": "…", "you": "…", "serverNow": "2026-12-04T18:00:00.000Z",
+  "rules": { "rounds": 7, "seconds": 25, "loneFindBonus": 15, "revealSeconds": 8 },
+  "players": [{ "playerId": "…", "name": "Ann", "hero": "knight", "connected": true, "left": false, "points": 90, "bonus": 15, "host": true }],
+  "round": {
+    "roundId": 41, "position": 2, "of": 7, "questionId": "…", "text": "Name a gemstone",
+    "startsAt": "…", "endsAt": "…", "revealedAt": null, "phase": "countdown | open | closed | revealed",
+    "answered": ["<player ids>"], "yourAnswer": { "answer": "Sapphire", "outcome": "correct", "tier": 2, "points": 60, "bonus": 0 }
+  },
+  "results": [{ "playerId": "…", "name": "Ann", "answer": "Sapphire", "outcome": "correct", "tier": 2, "points": 60, "bonus": 15, "loneFind": true, "sharedWith": 0 }]
+}
+```
+
+- Times are the server's. Use `serverNow` to correct the device clock before counting down to `startsAt` and `endsAt`.
+- `results` is filled once the round is revealed. Other players' wrong answers come back as `answer: null`.
+- Answers are never sent before a round is revealed.
+
+## Admin function (`admin`)
+
+Code: `supabase/functions/admin` → `engine/admin-api.js` → `engine/admin.js`, `engine/question-bank.js`, `engine/review.js`. The role comes from `profiles.role` on every request: players get `403 forbidden` for everything; actions marked *admin* need the admin role (`403 admin_only` for editors). Every change is written to `admin_actions` with the user who made it.
+
+| Action | Role | Fields | Returns |
+|---|---|---|---|
+| `me` | editor | – | `id`, `role`, `name` |
+| `overview` | editor | – | counts by status and category, open review items, upcoming days, recent AI jobs |
+| `categories` | editor | – | `[{ slug, name }]` |
+| `listQuestions` | editor | `search`, `category`, `difficulty` (1–3), `status`, `limit` (≤200), `offset` | `{ total, questions }` |
+| `getQuestion` | editor | `id` | the question with `answers` (tiers, spellings, active), `sources`, `related` |
+| `questionStats` | editor | `id`, `days` (default 90) | usage, outcomes, `answered`, `correctRate`, answer popularity, common unmatched answers |
+| `questionHistory` | editor | `id` | the question's change log |
+| `createQuestion` | editor | `text`, `category`, `difficulty`, `answers`, `notes`, `sourceReference` | `id`, added and merged answer counts, `related` (similar questions) |
+| `updateQuestion` | editor | `id`, `text`, `category`, `difficulty`, `notes` | `changed`, `status` (wording or category changes on a live question send it back to `reviewing`) |
+| `setStatus` | editor | `id`, `status`, `note` | `{ from, to }` |
+| `deleteQuestion` | admin | `id` | `deleted` (refused with `in_use` once played or scheduled) |
+| `addAnswers` | editor | `id`, `answers` | added, merged, conflicts |
+| `addAlias` | editor | `answerId`, `text`, `kind` | `added` |
+| `setAnswerActive` | editor | `answerId`, `active` | – |
+| `listReview` | editor | `kind` (`generated_question`, `unrecognised_answer`, `imported_answers`), `status`, `limit`, `offset` | review items |
+| `acceptAsAlias` | editor | `itemId`, `answerId` | `answerId`, `regraded` (earlier answers now counted) |
+| `acceptAsNewAnswer` | editor | `itemId`, `canonical`, `tier` | `answerId`, `regraded` |
+| `rejectAnswer` | editor | `itemId`, `note` | `rejected` |
+| `resolveGenerated` | editor | `itemId`, `decision` (`approve` or `reject`) | `questionId`, `decision` |
+| `resolveImported` | editor | `itemId`, `activate` (answer ids), `aliases` (indexes), `tiers` (`[{ answerId, to }]`) | counts, `conflicts`, `changedMeanwhile` |
+| `repetitive` | editor | `days` | most used questions, live related pairs |
+| `lowQuality` | editor | `minSubmissions` | questions with `reasons` |
+| `listJobs` | editor | – | AI batches |
+| `queueBatch` | admin | `category`, `count` (1–20) | `jobId` |
+| `importDataset` | admin | `questions`, `reference` (required), `license`, `attribution` | `created`, `failed` (per question, with reasons) |
+| `exportQuestions` | editor | `status` (default: approved and published) | questions in the dataset format |
+| `listActions` | editor | `limit` | the activity log |
+
+Answers in `createQuestion`, `addAnswers` and datasets are either a string or `{ "canonical": "Sapphire", "tier": 2, "aliases": ["Saphire"] }` (`tier` 0 Copper, 1 Silver, 2 Gold, 3 Relic; `createQuestion` and `addAnswers` call it `provisionalTier`). [examples/approved-questions.json](../examples/approved-questions.json) is a full dataset in this format.
+
+## Engine modules
+
+Plain ES modules in `engine/`, used by the functions, the tools in `tools/` and the tests. Each takes a database object with `query(sql, params)` and `transaction(fn)`: PGlite has that shape, and `engine/db.js` adapts postgres.js.
+
+| Module | What it does |
+|---|---|
+| `normalize.js` | `normalizeAnswer`, `displayName`, question-text tokens and similarity |
+| `match.js` | In-browser answer matching for offline play (exact forms and plurals, never fuzzy) |
+| `question-bank.js` | Create, edit, status workflow, answers and spellings, duplicate detection, list, export |
+| `validate.js` | `submitAnswer` (daily, practice, Raid), `raidRoundAnswers` |
+| `review.js` | Accept or reject unrecognised player answers |
+| `rarity.js` | Rarity from distinct players, smoothing, snapshots, locked scoring for days and Raid rounds |
+| `scheduler.js` | Daily challenges: selection, scheduling ahead, locking, daily files, practice picks |
+| `wikidata.js`, `wikidata-categories.js`, `wikidata-import.js` | Wikidata client, category list and import into the bank |
+| `gemini.js`, `ai-generation.js` | Gemini client and AI batches |
+| `raid.js`, `raid-api.js` | Raid rooms and rounds, and the Raid function's request handling |
+| `admin.js`, `admin-api.js` | Dashboard reads and review decisions, and the admin function's request handling |
+| `rate-limit.js` | Per-user request limits |
+| `backup.js` | Back up and restore the question bank |

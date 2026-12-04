@@ -1,0 +1,73 @@
+# Running Delve: performance, reliability and backups
+
+## Performance
+
+`deno task bench` fills an in-memory Postgres (PGlite) with a generated bank and times the main operations. PGlite is Postgres compiled to WebAssembly on a single thread, so a Supabase database is faster; read these as upper bounds for one connection. Measured with the defaults (500 questions × 150 answers = 75,000 answers and 150,000 written forms):
+
+| What | Time | Notes |
+|---|---|---|
+| Validate a correct answer | p50 1.1 ms · p95 1.8 ms · p99 2.8 ms | 667 answers |
+| Validate an alternative spelling | p50 1.1 ms · p95 1.5 ms · p99 2.5 ms | 667 answers |
+| Validate a wrong answer | p50 3.2 ms · p95 5.0 ms · p99 6.8 ms | 666 answers; also checks near misses and other players' typing |
+| Schedule a day | 12 ms | choosing 7 of 500 |
+| Lock its scoring | 150 ms | 7 rarity snapshots |
+| Refresh rarity | 1.2 s | 50 questions, 30,000 players' answers |
+| Raid: create a room and seat 8 players | 14 ms | |
+| Raid: start (choose 7 questions, open round 1) | 29 ms | |
+| Raid: one player's check-in | p50 2.1 ms · max 3.0 ms | |
+| Raid: 8 answers at once | 14 ms | |
+| Raid: close the round and reveal | 7 ms | with 8 Lone Finds |
+
+What keeps it fast:
+
+- **One indexed lookup per answer.** Every written form of every answer is a row in `answer_aliases`, unique on `(question_id, alias_norm)`. `tests/performance.test.js` checks that this lookup and the other per-answer lookups use indexes: daily and Raid duplicates, other players' unknown answers, rarity counts, Raid rooms, players and questions, and rate-limit counters.
+- **Nothing external during play.** Validation, scoring and Raids read only local tables. Wikidata, Wikipedia and Gemini are called by background jobs (GitHub Actions), never while a timer runs.
+- **Scoring is computed ahead.** Daily challenges are scheduled and locked the day before, and Raid rounds lock their scoring as they open, so answering never waits on a rarity calculation.
+- **Daily files are cached.** The game reads `data/daily/<day>.json` from the site and the service worker, and plays offline with the built-in bank.
+
+## Reliability
+
+| Concern | How it's handled |
+|---|---|
+| Timeouts | Database connections 10 s and statements 15 s in the server functions; sign-in checks 5 s; Wikidata 60 s per request; Gemini 120 s per call (60 s in the daily generator, whose AI step has a 4-minute deadline); each Action has a job time limit. |
+| Retries | Wikidata and Gemini retry with back-off and honour `Retry-After`; Gemini falls back to the next model when one is overloaded. A Raid client just sends its next check-in. |
+| Transactions | Every multi-row change runs in one transaction. Row locks guard what players race on: the last place in a room, the round closing while answers arrive, two check-ins moving a Raid on at once. Rooms are locked in a fixed order to avoid deadlocks. |
+| Duplicates | Unique indexes make one answer per player per daily prompt and per Raid round; a second one, even at the same moment, is reported as a duplicate. One written form can never belong to two answers. Review items merge repeats. |
+| Input | Every field is checked before use (ids, lengths, enums, numbers); question ids always come from the server's own records, never the request. Answers are cleaned and length-limited before they are stored. |
+| Rate limits | Per user and per function, in one database statement so simultaneous requests are all counted: 240 Raid and 300 admin requests a minute by default (`scoring_config` `limits`). |
+| Errors | Server functions return a plain message to the caller and log one JSON line per failed or slow (over 2 s) request: function, action, status, code and duration, never the body. See **Edge Functions → Logs** in Supabase. Background jobs log to their Action run and record failures on the job (`ai_content_jobs`). |
+| Secrets | `GEMINI_API_KEY`, `SUPABASE_DB_URL` and the service-role key live only in GitHub Actions secrets and Supabase function secrets. The site has only the public URL and anon key; row-level security and the functions decide what that key can do. Gemini errors are redacted before they reach the public Action logs. |
+| Fairness | AI never judges a live answer; generated questions wait for an admin. Near misses are never accepted automatically. Scoring is locked per day and per Raid round. |
+
+## Backups
+
+**Question bank (automatic).** The **Question bank backup** Action runs every Sunday and keeps a JSON file of the bank as a workflow artifact for 90 days. It covers categories, settings, questions, related-question links, sources, answers, spellings, past daily challenges and their usage history.
+
+It leaves out player data, and challenges that haven't happened yet (they would show upcoming prompts and answers). On a public repository, workflow artifacts can be downloaded by anyone signed in to GitHub. That's why the backup leaves both of those out. It does include questions still waiting for review.
+
+```bash
+deno task backup                          # back up now (needs SUPABASE_DB_URL)
+deno task backup --restore delve-content.json
+deno task backup --local                  # a dry run on the starting questions
+```
+
+To restore, create a fresh project, run `npx supabase db push`, then `deno task backup --restore <file>`. Restoring twice adds nothing; settings take the backed-up values.
+
+**Everything else (by hand, kept private).** Player profiles, answers, statistics, Raids, review items and the admin log aren't in that backup. On a paid Supabase plan the daily backups cover them. On the free plan, take a full dump now and then and keep it somewhere private, never in the repository:
+
+```bash
+pg_dump "<connection string>" --format=custom --no-owner --file delve-full-$(date +%F).dump
+pg_restore --no-owner --dbname "<new connection string>" delve-full-<date>.dump
+```
+
+## Scheduled jobs
+
+| Action | When | What |
+|---|---|---|
+| Daily questions | every day | schedules and locks upcoming days, writes the daily files (or uses Wikidata and Gemini directly without a database) |
+| Rarity refresh | every night | recomputes rarity from players' answers |
+| Wikidata import | every Monday | refreshes Wikidata questions; changes to live questions wait for review |
+| AI question batches | Wednesdays, and hourly for batches queued from the dashboard | asks Gemini for new questions, which wait for review |
+| Question bank backup | every Sunday | the backup above |
+
+Each does nothing until its secrets are set, and can be started by hand from the **Actions** tab.

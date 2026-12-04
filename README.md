@@ -53,24 +53,49 @@ Flags: `--days N` (how many days ahead), `--no-ai`, `--dry` (print, don't write)
 
 ## Question engine
 
-A Supabase (Postgres) backend for the question bank, real-player rarity, Raid mode and an admin dashboard is being built in milestones. See [docs/architecture.md](docs/architecture.md) for the design and [docs/setup.md](docs/setup.md) to set it up. Tests run with `deno task test`.
+A Supabase (Postgres) backend holds the question bank and does the rest:
+- validates answers on the server and scores rarity from real players;
+- schedules the daily challenge;
+- runs Raid mode for 2 to 8 players;
+- runs the admin dashboard (`admin.html`).
+
+Questions come from the built-in bank, Wikidata and Gemini, and nothing goes live without an admin's approval.
+
+- [docs/setup.md](docs/setup.md): setting it up, and every environment variable
+- [docs/architecture.md](docs/architecture.md): how it fits together, milestone by milestone
+- [docs/api.md](docs/api.md): the Raid and admin functions, and the engine modules
+- [docs/operations.md](docs/operations.md): performance, reliability, backups and scheduled jobs
+- [docs/testing.md](docs/testing.md): what the tests cover
+- [examples/approved-questions.json](examples/approved-questions.json): the 28 approved starting questions as a dataset
+
+```bash
+deno task test        # all tests
+deno task admin-dev   # the admin dashboard locally, no Supabase needed
+deno task bench       # load test
+deno task backup      # back up the question bank
+```
 
 ## Project layout
 
 ```
-index.html            page
+index.html            the game
+admin.html            admin dashboard (js/admin.js, css/admin.css)
 css/style.css         styles
 js/scene.js           pixel dungeon renderer and lighting
 js/game.js            game flow, answer matching, results
 js/questions.js       built-in question bank
 js/audio.js           synthesized sound effects
 js/pixel.js           pixel-art icons
+js/viewport.js        keeps the game on screen when the phone keyboard opens
+js/config.js          the Supabase project's public URL and anon key
 sw.js                 offline support
-tools/                daily question generator, seed builder, local database
+tools/                daily generator, seed builder, imports, AI batches, backups, load test, local dashboard
 data/                 generated question files
 engine/               question engine logic shared by server, tools and tests
 supabase/migrations/  database schema
 supabase/seed.sql     starting questions for the database
+supabase/functions/   Edge Functions: raid, admin
+examples/             example question dataset
 tests/                automated tests (deno task test)
-docs/                 architecture and setup
+docs/                 setup, architecture, API, operations, testing
 ```
