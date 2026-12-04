@@ -356,7 +356,8 @@ Deno.test('sending a reported question back for review takes it out of play', as
   const inRaid = await handleAdmin(db, editor, { action: 'resolveReported', itemId: report.id, decision: 'review' });
   assertEquals([inRaid.status, inRaid.body.error.code], [409, 'scheduled']);
   assertStringIncludes(inRaid.body.error.message, 'Raid');
-  await db.query(`update raid_rooms set status = 'finished' where id = $1`, [room.id]);
+  // A Raid everyone walked away from doesn't count, even before anything marks it closed.
+  await db.query(`update raid_rooms set updated_at = now() - interval '1 hour' where id = $1`, [room.id]);
   const res = await handleAdmin(db, editor, { action: 'resolveReported', itemId: report.id, decision: 'review' });
   assertEquals(res.status, 200);
   assertEquals((await getQuestion(db, q)).status, 'reviewing');
@@ -367,6 +368,43 @@ Deno.test('sending a reported question back for review takes it out of play', as
   const r = await runChecker(db, {}, { only: 'health' });
   assertEquals(r.health.cleared, 0);
   assertEquals(await check(db, 'health', q), undefined);
+});
+
+Deno.test('a report on a new problem remembers the one the editor dismissed before', async () => {
+  const db = await createTestDb();
+  const editor = await makeUser(db, 'editor');
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  await typedBy(db, q, 'Lesotho', 5);
+  await runChecker(db, {}, { only: 'health' });
+  const [first] = await listReviewItems(db, { kind: 'reported_question' });
+  await handleAdmin(db, editor, { action: 'resolveReported', itemId: first.id, decision: 'dismiss' });
+
+  await typedBy(db, q, 'Eswatini', 5);
+  assertEquals((await runChecker(db, {}, { only: 'health' })).health.reported, 1);
+  assertEquals((await check(db, 'health', q)).details.dismissed, 'missed_answer:lesotho');
+
+  // Eswatini gets dealt with; the bot closes that report. Lesotho alone was dismissed already.
+  await db.query(`update question_review_queue set status = 'accepted' where kind = 'unrecognised_answer' and question_id = $1 and sample_text = 'Eswatini'`, [q]);
+  await db.query(`update player_submissions set outcome = 'correct' where question_id = $1 and normalized = 'eswatini'`, [q]);
+  await runChecker(db, {}, { only: 'health' });
+  assertEquals((await listReviewItems(db, { kind: 'reported_question' })).length, 0);
+  assertEquals((await runChecker(db, {}, { only: 'health' })).health.reported, 0, 'the dismissed report is not raised again');
+});
+
+Deno.test('a backlog of checked answers nobody resolved doesn\'t hide new ones', async () => {
+  const db = await createTestDb();
+  await db.query(`update scoring_config set value = value || '{"max_items": 1}' where key = 'checker'`);
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  // 500 answers already given a final verdict, each typed more often than the new one.
+  await db.query(
+    `insert into question_review_queue (kind, question_id, normalized, sample_text, occurrences)
+     select 'unrecognised_answer', $1, 'old answer ' || n, 'Old answer ' || n, 9 from generate_series(1, 500) n`, [q]);
+  await db.query(
+    `insert into bot_checks (target_type, target_id, fingerprint, verdict, summary)
+     select 'answer', id::text, 'old|final', 'wrong', '' from question_review_queue where kind = 'unrecognised_answer'`);
+  const fresh = await typed(db, q, 'Lesotho', 1);
+  await runChecker(db, {}, { only: 'answers' });
+  assert(await check(db, 'answer', fresh), 'the new answer is read first and checked');
 });
 
 // ---------------------------------------------------------------- the run

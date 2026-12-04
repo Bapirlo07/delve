@@ -15,6 +15,7 @@
 // Every change is written to admin_actions with who made it.
 
 import { PLAYABLE, QuestionBankError, createQuestion, setStatus, addAnswersTx } from './question-bank.js';
+import { raidConfig } from './raid.js';
 
 const one = async (q, sql, params) => (await q.query(sql, params)).rows[0];
 const int = (v, d, lo, hi) => Math.min(hi, Math.max(lo, Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : d));
@@ -307,11 +308,14 @@ export async function resolveReported(db, itemId, decision, { actor, note } = {}
         throw new QuestionBankError('scheduled', `This question is in the daily challenge for ${day.day}, so it has to stay in play until that day is over. Fix its answers now, or send it back for review after ${day.day}.`);
       }
       // Likewise a Raid in progress that hasn't played it yet: that round would fail for everyone.
+      // A Raid idle longer than raid.idle_minutes is abandoned (expireRooms would close it), so it
+      // doesn't count even if nothing has marked it closed yet.
+      const idle = Math.max(1, Number((await raidConfig(db)).idle_minutes) || 15);
       const raid = await one(db,
         `select 1 from raid_room_questions rq join raid_rooms rm on rm.id = rq.room_id
-          where rq.question_id = $1 and rm.status in ('lobby', 'playing')
+          where rq.question_id = $1 and rm.status = 'playing' and rm.updated_at >= now() - make_interval(mins => $2)
             and not exists (select 1 from raid_rounds rr where rr.room_id = rq.room_id and rr.question_id = rq.question_id and rr.revealed_at is not null)
-          limit 1`, [item.question_id]);
+          limit 1`, [item.question_id, idle]);
       if (raid) {
         throw new QuestionBankError('scheduled', 'A Raid in progress is about to play this question, so it has to stay in play for a few minutes. Try again shortly.');
       }

@@ -84,6 +84,10 @@ function stateOf(p, base, aiAvailable) {
 }
 // After asking the AI: an AI failure (quota, outage) doesn't use up a try; an item it skipped in
 // a good reply does.
+// The order items are read in, before the limit: never checked, then rules-only, then final, so
+// a backlog of checked items nobody has resolved can't hide new ones.
+const UNCHECKED_FIRST = `case when b.target_id is null then 0 when b.fingerprint like '%|final' then 2 else 1 end`;
+
 function afterMiss(tries, aiError) {
   const n = aiError ? tries : tries + 1;
   return { tries: n, final: n >= MAX_TRIES };
@@ -209,8 +213,9 @@ async function checkAnswers(db, cfg, deps, out) {
   const { rows: items } = await db.query(
     `select r.id, r.question_id, r.normalized, r.sample_text, r.occurrences, q.text, c.slug as category, q.match_plurals
        from question_review_queue r join questions q on q.id = r.question_id join categories c on c.id = q.category_id
+       left join bot_checks b on b.target_type = 'answer' and b.target_id = r.id::text
       where r.kind = 'unrecognised_answer' and r.status = 'open'
-      order by r.occurrences desc, r.id limit 500`);
+      order by ${UNCHECKED_FIRST}, r.occurrences desc, r.id limit 500`);
   const prev = await previousChecks(db, 'answer', items.map(i => String(i.id)));
   // Every answer of every question with open items, in one query.
   const questionIds = [...new Set(items.map(i => i.question_id))];
@@ -329,7 +334,8 @@ async function checkAnswers(db, cfg, deps, out) {
 async function loadWaiting(db) {
   const { rows: qs } = await db.query(
     `select q.id, q.text, q.status, c.slug as category from questions q join categories c on c.id = q.category_id
-      where q.status in ('pending', 'reviewing') order by q.created_at, q.id limit 500`);
+       left join bot_checks b on b.target_type = 'question' and b.target_id = q.id::text
+      where q.status in ('pending', 'reviewing') order by ${UNCHECKED_FIRST}, q.created_at, q.id limit 500`);
   if (!qs.length) return [];
   const ids = `{${qs.map(q => q.id).join(',')}}`;
   const { rows: answers } = await db.query(
@@ -392,17 +398,18 @@ async function checkQuestions(db, cfg, deps, out) {
     const rules = questionRules(t.q, minAnswers);
     t.rules = rules;
     if (rules.duplicate) {
-      let acted = null;
+      let acted = null, failed = false;
       if (cfg.auto_duplicates) {
         try {
           await setStatus(db, t.q.id, 'rejected', { actor: null, note: `Question checker: duplicates the live question "${rules.duplicate.text}"` });
           acted = 'rejected'; out.questions.autoRejected++;
         } catch (e) {
           rules.reasons.push(`Couldn't reject automatically: ${e.message}`);
+          failed = true; // tried again next run
         }
       }
       await saveCheck(db, {
-        type: 'question', id: t.q.id, fingerprint: `${t.base}|final`, verdict: 'reject', confidence: 'high',
+        type: 'question', id: t.q.id, fingerprint: failed ? `${t.base}|retry` : `${t.base}|final`, verdict: 'reject', confidence: 'high',
         summary: `Duplicates the live question “${rules.duplicate.text}” and adds no answers to it.`, details: { rules: rules.reasons, duplicateOf: rules.duplicate.id }, acted,
       });
       out.questions.checked++;
@@ -504,13 +511,19 @@ async function checkHealth(db, cfg, out) {
       `select id from question_review_queue where kind = 'reported_question' and question_id = $1 and status = 'open' and payload->>'source' = 'bot' limit 1`, [id]);
     const payload = JSON.stringify({ source: 'bot', reasons: f.reasons });
     let acted = prev.get(id)?.acted || null;
-    if (open) {
+    if (open && dismissed.get(id) === fingerprint) {
+      // What's left is exactly what an editor dismissed before: close the report.
+      await db.query(`update question_review_queue set status = 'accepted', resolved_at = now() where id = $1`, [open.id]);
+      acted = null;
+    } else if (open) {
       await db.query('update question_review_queue set payload = $2 where id = $1', [open.id, payload]);
     } else if (prev.get(id)?.fingerprint === fingerprint || dismissed.get(id) === fingerprint) {
       continue; // an editor already dealt with this same report; don't raise it again
     } else {
       await db.query(`insert into question_review_queue (kind, question_id, payload) values ('reported_question', $1, $2)`, [id, payload]);
       acted = 'reported'; out.health.reported++;
+      // The last report had no open item, so an editor dismissed it: remember what they dismissed.
+      if (prev.get(id)?.fingerprint) dismissed.set(id, prev.get(id).fingerprint);
     }
     await saveCheck(db, {
       type: 'health', id, fingerprint, verdict: 'needs_work', confidence: 'high',
