@@ -1,5 +1,5 @@
 // Offline support: the app shell is cached; question files are fetched fresh when online.
-const CACHE = 'delve-v15';
+const CACHE = 'delve-v16';
 const SHELL = [
   './',
   './index.html',
@@ -34,6 +34,8 @@ self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+  // The admin dashboard always loads fresh from the network and is never cached for offline use.
+  if (url.origin === location.origin && /\/(admin(\.html)?|js\/admin\.js|css\/admin\.css|js\/config\.js)$/.test(url.pathname)) return;
 
   // Question data: network first so the daily delve is always current.
   if (url.origin === location.origin && url.pathname.includes('/data/')) {

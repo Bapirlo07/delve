@@ -75,7 +75,7 @@ Row-level security is on for every table. Anonymous users can read categories an
 5. **Done.** Daily scheduler: 7 approved questions per UTC day, 30-day cooldown, category rotation, difficulty balance, answer-overlap checks, generated ahead and locked.
 6. **Done.** Gemini batches through a server function: JSON schema, validation, duplicate checks, review queue.
 7. **Done.** Raid Mode: rooms, synchronised rounds, server timer, Lone Find bonus on canonical answers, reconnects. The game's Raid screens come once a Supabase project exists.
-8. Admin dashboard (`admin.html`): browse, edit, approve, review unrecognised answers, trigger jobs, import and export.
+8. **Done.** Admin dashboard (`admin.html`): browse, edit, approve, review unrecognised answers, trigger jobs, import and export.
 9. Load tests, backups, rate limits and full documentation.
 
 ## Testing
@@ -165,4 +165,26 @@ With the starting bank (28 approved questions, none marked hard), the difficulty
 8. **Disconnects:** a player whose game stops ticking for `stale_seconds` (15) shows as disconnected but stays in the Raid: rounds wait for their timer, and their missed rounds are timeouts. Rejoining with the code puts them back with their points. A player who leaves mid-Raid stays in the results; the host role passes on; a room everyone leaves is closed. Lobbies none of their players has checked in on for `lobby_minutes` (10) and Raids idle for `idle_minutes` (15) are closed, freeing their codes.
 9. **Access:** players can read their own room and its players, and nothing else; the room table is in Supabase Realtime, so games can watch its `version` and fetch the new state when it changes. The Raid's question list is in its own table players can't read, so no prompt is seen before its round. Prompts, answers and scoring only come through the function.
 10. **Daily challenges:** a question played in a Raid isn't put in a daily challenge for `daily.raid_cooldown_days` (7), since the Raid showed its answers. It is the last rule to give way if the bank can't fill a day otherwise, after the 30-day cooldown. Raids and the scheduler take the same lock while choosing, so they never pick at the same moment.
+
+## Admin dashboard (Milestone 8)
+
+`admin.html` (with `js/admin.js` and `css/admin.css`) is a separate page on the same site; the game never links to it. It signs in with a Supabase email link and talks only to `supabase/functions/admin`, which hands each request to `engine/admin-api.js`. The role comes from `profiles.role` in the database on every request, never from the page.
+
+| Role | Can |
+|---|---|
+| player | Nothing. Every request is refused the same way, so the dashboard reveals nothing. |
+| editor | Browse, search and filter questions; see answers, sources, usage and answer popularity; add and edit questions, answers and spellings; move questions through pending → reviewing → approved → published (or reject, archive); review AI questions, unrecognised player answers and Wikidata changes; see insights, AI batches and the activity log; export. |
+| admin | Everything an editor can, plus delete questions (only ones never played), import datasets and queue AI batches. |
+
+What each section does:
+
+- **Overview:** questions by status and category, open review items, the next daily challenges and the latest AI batches.
+- **Questions:** search by text, filter by category, difficulty and status. A question's page shows its status buttons (only the moves the database allows), usage (daily, Raid, answers typed, correct rate), every answer with its tier, spellings and how many players gave it, the commonest answers that didn't match, its sources, similar questions and its history. Editing the wording or category of a live question sends it back for review.
+- **Review:** AI questions (approve or reject, with the checks' warnings and the Wikidata confirmation rate), unrecognised player answers (accept as a spelling of a close answer, as a new answer with a tier, or reject for good), and Wikidata changes to live questions (tick which new answers, spellings and tier changes to apply).
+- **Insights:** questions that need work, with reasons (few answers, answers in only one or two tiers, mostly wrong answers, many unmatched answers, most players giving the same answer, AI warnings); the most played questions; live questions that repeat each other.
+- **AI batches:** queue a batch for a category. The **AI question batches** Action now also runs hourly for queued batches only, so a queued batch runs within the hour.
+- **Import & export:** export questions as JSON (the same format imports). Import a verified dataset (up to 500 questions, with where it comes from, licence and attribution); every imported question is created in reviewing.
+- **Activity:** every change made from the dashboard, with who made it (`admin_actions`).
+
+Everything the page shows is built from text nodes, never HTML strings, since answers, players' typing and AI output are untrusted. `deno task admin-dev` runs the dashboard locally against an in-memory copy of the starting questions, signed in as an admin (or `--editor`), with no Supabase project.
 

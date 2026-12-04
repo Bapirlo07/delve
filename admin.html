@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Delve admin</title>
+  <meta name="theme-color" content="#14101c">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@500;700&family=Silkscreen&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/admin.css?v=1">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="./">Delve <span>admin</span></a>
+    <div class="who" id="who" hidden>
+      <span id="whoName"></span>
+      <span class="chip" id="whoRole"></span>
+      <button class="btn btn-quiet btn-small" id="btnSignOut" type="button">Sign out</button>
+    </div>
+  </header>
+
+  <main id="signin" class="signin" hidden>
+    <h1>Sign in</h1>
+    <p class="muted">Admins and editors only. You'll get a sign-in link by email.</p>
+    <form id="signinForm" class="stack">
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="email" required>
+      <button class="btn btn-main" type="submit">Send sign-in link</button>
+      <p class="note" id="signinNote" role="status"></p>
+    </form>
+  </main>
+
+  <div id="setup" class="signin" hidden>
+    <h1>Not connected yet</h1>
+    <p>The dashboard needs the Supabase project's URL and anon key in <code>js/config.js</code>. See <code>docs/setup.md</code>.</p>
+  </div>
+
+  <div id="denied" class="signin" hidden>
+    <h1>No access</h1>
+    <p>This account isn't an admin or editor. Ask an admin to give it a role.</p>
+  </div>
+
+  <div class="shell" id="shell" hidden>
+    <nav class="nav" aria-label="Dashboard sections">
+      <button type="button" data-view="overview">Overview</button>
+      <button type="button" data-view="questions">Questions</button>
+      <button type="button" data-view="review">Review <span class="count" id="reviewCount"></span></button>
+      <button type="button" data-view="insights">Insights</button>
+      <button type="button" data-view="ai">AI batches</button>
+      <button type="button" data-view="data">Import &amp; export</button>
+      <button type="button" data-view="activity">Activity</button>
+    </nav>
+    <main class="main" id="main" tabindex="-1"></main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="js/config.js"></script>
+  <script type="module" src="js/admin.js?v=1"></script>
+</body>
+</html>

@@ -80,7 +80,27 @@ Sign in to the game once (or create a user in **Authentication → Users**). The
 update profiles set role = 'admin' where id = '<your user id>';
 ```
 
-Only admins and editors can manage questions. Players can never change their own role; the database blocks it.
+Only admins and editors can manage questions. Players can never change their own role; the database blocks it. Use `'editor'` instead of `'admin'` for someone who should review and edit questions but not delete them, import datasets or start AI batches.
+
+## 7. Open the admin dashboard
+
+1. Put the project URL and the `anon` key from step 1 in `js/config.js` and push. Both are meant to be public.
+2. Deploy the admin function:
+
+   ```bash
+   npx supabase@latest functions deploy admin --use-api
+   ```
+
+3. In **Authentication → URL Configuration**, add the dashboard's address (for example `https://<your-username>.github.io/delve/admin.html`) to **Redirect URLs**, so sign-in links can return to it.
+4. Open `admin.html` on the site, enter the email of the account you made an admin in step 6, and follow the link you're sent.
+
+To try the dashboard without a Supabase project:
+
+```bash
+deno task admin-dev
+```
+
+Then open http://127.0.0.1:8787/admin.html. It uses an in-memory copy of the starting questions and you're signed in as an admin (`deno task admin-dev --editor` for an editor). Nothing is saved.
 
 ## Environment variables
 
