@@ -309,7 +309,7 @@ async function viewQuestion(id) {
       h('div', { class: 'card' }, h('b', {}, stats.answered), h('span', {}, 'Answers typed')),
       h('div', { class: 'card' }, h('b', {}, stats.correctRate == null ? '–' : `${stats.correctRate}%`), h('span', {}, 'Correct')),
       h('div', { class: 'card' }, h('b', {}, `${stats.answersUsed}/${q.answer_diversity}`), h('span', {}, 'Answers anyone found'))),
-    h('p', { class: 'muted' }, `Outcomes: ${['correct', 'incorrect', 'unrecognised', 'duplicate', 'timeout'].map(k => `${o[k] || 0} ${k}`).join(' · ')}${stats.lastUsedOn ? ` · last daily ${stats.lastUsedOn}` : ''}`),
+    h('p', { class: 'muted' }, `Outcomes: ${['correct', 'incorrect', 'unrecognised', 'timeout'].map(k => `${o[k] || 0} ${k}`).join(' · ')}${stats.lastUsedOn ? ` · last daily ${stats.lastUsedOn}` : ''}`),
     h('h2', {}, `Answers (${q.answers.length})`),
     table(['Answer', 'Tier', { label: 'Players', num: true }, 'Popularity', ''], answerRows),
     addForm,

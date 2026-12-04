@@ -71,7 +71,8 @@ export async function questionStats(db, id, { days = 90 } = {}) {
   const total = outcomes.reduce((a, o) => a + o.n, 0);
   const n = k => outcomes.find(o => o.outcome === k)?.n || 0;
   const correct = n('correct');
-  // Out of the answers actually typed and judged: timeouts and repeat attempts don't count.
+  // Out of the answers actually typed and judged: timeouts don't count. (A second try at a
+  // daily or Raid prompt is never stored, so there are no duplicates to leave out.)
   const judged = correct + n('incorrect') + n('unrecognised');
   const answered = popularity.reduce((a, p) => a + p.players, 0);
   return {
