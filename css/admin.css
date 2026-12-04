@@ -146,6 +146,9 @@ tr.clickable:hover td { background: var(--stone-2); }
 .checks { display: flex; flex-direction: column; gap: 6px; }
 .checks label { display: flex; gap: 8px; align-items: center; color: var(--text); font-size: 14px; min-height: 32px; }
 .checks input { min-height: 0; width: 18px; height: 18px; box-shadow: none; accent-color: var(--amber); }
+.bot { padding: 8px 12px; background: var(--stone-2); box-shadow: inset 3px 0 0 var(--amber); display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.bot-good { box-shadow: inset 3px 0 0 var(--good); }
+.bot-bad { box-shadow: inset 3px 0 0 var(--danger); }
 .warn { color: var(--amber-hi); }
 .bad { color: var(--danger); }
 .good { color: var(--good); }

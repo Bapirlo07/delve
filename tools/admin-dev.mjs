@@ -4,12 +4,14 @@
 //
 //   deno task admin-dev            then open http://127.0.0.1:8787/admin.html
 //   deno task admin-dev --editor   the same, signed in as an editor instead
+//   deno task admin-dev --checker  also run the question checker's rule checks first
 //
 // It only listens on 127.0.0.1, so nobody else on the network can reach it.
 
 import { createLocalDb, makeUser } from './local-db.js';
 import { handleAdmin } from '../engine/admin-api.js';
 import { submitAnswer } from '../engine/validate.js';
+import { runChecker } from '../engine/checker.js';
 
 const PORT = 8787;
 const ROOT = new URL('../', import.meta.url);
@@ -25,6 +27,12 @@ const { rows: [q] } = await db.query(`select id from questions where status in (
 const { rows: [a] } = q ? await db.query('select canonical from accepted_answers where question_id = $1 and active order by id limit 1', [q.id]) : { rows: [] };
 if (a) {
   for (let i = 0; i < 3; i++) await submitAnswer(db, { questionId: q.id, playerId: crypto.randomUUID(), context: 'practice', raw: a.canonical.slice(0, -1) });
+  await submitAnswer(db, { questionId: q.id, playerId: crypto.randomUUID(), context: 'practice', raw: 'asdfgh' });
+}
+// The question checker's rule checks (no AI here), so verdicts show up in Review.
+if (Deno.args.includes('--checker')) {
+  const r = await runChecker(db, {});
+  console.log(`Question checker: ${r.answers.checked} answers and ${r.questions.checked} questions checked`);
 }
 
 // Only this computer's own pages may use it: other sites (including ones pointed at 127.0.0.1

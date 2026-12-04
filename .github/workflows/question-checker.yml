@@ -1,0 +1,56 @@
+name: Question checker
+
+# Goes through what waits for review and leaves a verdict with reasons on each item: unrecognised
+# player answers, questions waiting for approval, and live questions players struggle with. It
+# acts by itself only in clear-cut cases (obvious spellings, keyboard mashing, duplicates of a
+# live question); it never approves a question. Runs every day after the AI batches and the
+# rarity refresh; can also be run by hand.
+on:
+  schedule:
+    - cron: '30 5 * * *'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Check just one part (answers, questions or health); empty checks everything
+        required: false
+        default: ''
+      dry_run:
+        description: Dry run (check a throwaway copy of the seed and print the results; works without a database)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: question-checker
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Check questions and answers
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          ONLY: ${{ inputs.only }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          ONLY="$(echo "$ONLY" | xargs)"
+          if [ -n "$ONLY" ] && ! [[ "$ONLY" =~ ^(answers|questions|health)$ ]]; then
+            echo "Only must be answers, questions or health (got \"$ONLY\")."
+            exit 1
+          fi
+          ARGS=()
+          if [ "$DRY_RUN" = "true" ]; then ARGS+=(--local); fi
+          if [ -n "$ONLY" ]; then ARGS+=(--only "$ONLY"); fi
+          deno task check-questions "${ARGS[@]}"

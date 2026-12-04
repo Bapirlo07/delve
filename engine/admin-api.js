@@ -17,8 +17,9 @@ import {
 import { listReviewItems, acceptAsAlias, acceptAsNewAnswer, rejectItem } from './review.js';
 import { queueBatch } from './ai-generation.js';
 import {
-  overview, questionStats, repetitive, lowQuality, resolveGenerated, resolveImported, importDataset, listJobs, listActions,
+  overview, questionStats, repetitive, lowQuality, resolveGenerated, resolveImported, resolveReported, importDataset, listJobs, listActions,
 } from './admin.js';
+import { botChecks } from './checker.js';
 import { checkRateLimit, RateLimitError } from './rate-limit.js';
 
 export class AdminError extends Error {
@@ -56,7 +57,9 @@ const ACTIONS = {
   getQuestion: ['editor', async (db, b) => {
     const q = await getQuestion(db, uuid(b.id));
     if (!q) throw new AdminError('not_found', 'Question not found');
-    return q;
+    // The question checker's latest verdicts: its fact-check, and how the live question is doing.
+    const [check, health] = await Promise.all([botChecks(db, 'question', [q.id]), botChecks(db, 'health', [q.id])]);
+    return { ...q, bot: { check: check[q.id] || null, health: health[q.id] || null } };
   }],
   questionStats: ['editor', (db, b) => questionStats(db, uuid(b.id), { days: b.days })],
   questionHistory: ['editor', (db, b) => listActions(db, { targetType: 'question', targetId: uuid(b.id), limit: 50 })],
@@ -85,6 +88,7 @@ const ACTIONS = {
   })],
   rejectAnswer: ['editor', (db, b, { actor }) => rejectItem(db, num(b.itemId, 'review item'), { actor, note: text(b.note, 500) })],
   resolveGenerated: ['editor', (db, b, { actor }) => resolveGenerated(db, num(b.itemId, 'review item'), b.decision, { actor, note: text(b.note, 500) })],
+  resolveReported: ['editor', (db, b, { actor }) => resolveReported(db, num(b.itemId, 'review item'), b.decision, { actor, note: text(b.note, 500) })],
   resolveImported: ['editor', (db, b, { actor }) => resolveImported(db, num(b.itemId, 'review item'), {
     activate: ids(b.activate, 'answer'), aliases: (Array.isArray(b.aliases) ? b.aliases : []).slice(0, 1000).map(Number).filter(Number.isInteger),
     tiers: (Array.isArray(b.tiers) ? b.tiers : []).slice(0, 1000)
@@ -116,7 +120,7 @@ const ACTIONS = {
 
 const STATUS = {
   forbidden: 403, admin_only: 403, signed_out: 401, not_found: 404, already_live: 409,
-  invalid_transition: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
+  invalid_transition: 409, scheduled: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
 };
 
 export async function handleAdmin(db, userId, body) {

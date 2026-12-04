@@ -8,12 +8,14 @@
 //   lowQuality       questions with signs of trouble, each with the reasons
 //   resolveGenerated approve or reject an AI-generated question from its review item
 //   resolveImported  switch on new Wikidata answers, add proposed spellings, apply tier changes
+//   resolveReported  send a reported live question back for review, or dismiss the report
 //   importDataset    add questions from a verified dataset file; each waits for review
 //   listJobs, listActions
 //
 // Every change is written to admin_actions with who made it.
 
 import { PLAYABLE, QuestionBankError, createQuestion, setStatus, addAnswersTx } from './question-bank.js';
+import { raidConfig } from './raid.js';
 
 const one = async (q, sql, params) => (await q.query(sql, params)).rows[0];
 const int = (v, d, lo, hi) => Math.min(hi, Math.max(lo, Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : d));
@@ -283,6 +285,50 @@ export async function importDataset(db, items, { source = {}, actor } = {}) {
   }
   await logAction(db, actor, 'import_dataset', 'dataset', null, { reference: src.reference, created: created.length, failed: failed.length });
   return { created, failed };
+}
+
+// A report on a live question (raised by the question checker): send the question back for
+// review, which takes it out of play until it's approved again, or dismiss the report. The
+// checker doesn't raise the same report again; a different problem raises a new one.
+export async function resolveReported(db, itemId, decision, { actor, note } = {}) {
+  if (!['review', 'dismiss'].includes(decision)) throw new QuestionBankError('invalid_decision', 'Choose review or dismiss');
+  const item = await db.transaction(tx => openItem(tx, itemId, 'reported_question'));
+  if (decision === 'review') {
+    const { status } = await one(db, 'select status from questions where id = $1', [item.question_id]) || {};
+    if (!status) throw new QuestionBankError('not_found', 'That question no longer exists');
+    if (PLAYABLE.includes(status)) {
+      // A question in today's or an upcoming daily challenge must stay in play, or players get an
+      // error when they reach it. The report stays open for after that day.
+      const reset = Math.min(23, Math.max(0, Math.trunc(Number((await one(db, `select value from scoring_config where key = 'daily'`))?.value?.reset_utc_hour)) || 0));
+      const day = await one(db,
+        `select to_char(c.day, 'YYYY-MM-DD') as day from daily_challenges c join daily_challenge_questions dq on dq.challenge_id = c.id
+          where dq.question_id = $1 and c.status <> 'closed' and c.day >= ((now() at time zone 'utc') - make_interval(hours => $2))::date
+          order by c.day desc limit 1`, [item.question_id, reset]);
+      if (day) {
+        throw new QuestionBankError('scheduled', `This question is in the daily challenge for ${day.day}, so it has to stay in play until that day is over. Fix its answers now, or send it back for review after ${day.day}.`);
+      }
+      // Likewise a Raid in progress that hasn't played it yet: that round would fail for everyone.
+      // A Raid idle longer than raid.idle_minutes is abandoned (expireRooms would close it), so it
+      // doesn't count even if nothing has marked it closed yet.
+      const idle = Math.max(1, Number((await raidConfig(db)).idle_minutes) || 15);
+      const raid = await one(db,
+        `select 1 from raid_room_questions rq join raid_rooms rm on rm.id = rq.room_id
+          where rq.question_id = $1 and rm.status = 'playing' and rm.updated_at >= now() - make_interval(mins => $2)
+            and not exists (select 1 from raid_rounds rr where rr.room_id = rq.room_id and rr.question_id = rq.question_id and rr.revealed_at is not null)
+          limit 1`, [item.question_id, idle]);
+      if (raid) {
+        throw new QuestionBankError('scheduled', 'A Raid in progress is about to play this question, so it has to stay in play for a few minutes. Try again shortly.');
+      }
+      await setStatus(db, item.question_id, 'reviewing', { actor, note: note || 'Reported by the question checker' });
+    }
+  }
+  return db.transaction(async tx => {
+    await tx.query(
+      `update question_review_queue set status = $2::review_status, resolved_at = now(), resolved_by = $3 where id = $1 and status = 'open'`,
+      [itemId, decision === 'review' ? 'accepted' : 'rejected', actor || null]);
+    await logAction(tx, actor, decision === 'review' ? 'review_reported' : 'dismiss_reported', 'question', item.question_id, { itemId, note: note || null });
+    return { questionId: item.question_id, decision };
+  });
 }
 
 // ---------------------------------------------------------------- lists
