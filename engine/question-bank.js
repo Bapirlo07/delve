@@ -286,6 +286,13 @@ export async function setStatus(db, id, status, { actor, note, force = false } =
       if (/invalid status change/.test(e.message)) throw new QuestionBankError('invalid_transition', `Can't move a ${cur.status} question to ${status}`);
       throw e;
     }
+    // An AI question decided from its own page no longer waits in Review.
+    if (['approved', 'published', 'rejected', 'archived'].includes(status)) {
+      await tx.query(
+        `update question_review_queue set status = $2::review_status, resolved_at = now(), resolved_by = $3
+          where question_id = $1 and kind = 'generated_question' and status = 'open'`,
+        [id, ['approved', 'published'].includes(status) ? 'accepted' : 'rejected', actor || null]);
+    }
     await logAction(tx, actor, 'set_status', 'question', id, { from: cur.status, to: status, note: note || null, force });
     return { from: cur.status, to: status };
   });

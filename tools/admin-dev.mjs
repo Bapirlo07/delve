@@ -27,10 +27,18 @@ if (a) {
   for (let i = 0; i < 3; i++) await submitAnswer(db, { questionId: q.id, playerId: crypto.randomUUID(), context: 'practice', raw: a.canonical.slice(0, -1) });
 }
 
+// Only this computer's own pages may use it: other sites (including ones pointed at 127.0.0.1
+// through DNS tricks) are refused, and only the files the dashboard needs are served.
+const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+const SERVED = /^\/(admin\.html|js\/(admin|config)\.js|css\/admin\.css|icons\/[\w.-]+\.(svg|png))$/;
+
 const config = `window.DELVE_CONFIG = { supabaseUrl: 'http://127.0.0.1:${PORT}', supabaseAnonKey: 'local', dev: true };\n`;
 
 Deno.serve({ hostname: '127.0.0.1', port: PORT, onListen: () => console.log(`Admin dashboard: http://127.0.0.1:${PORT}/admin.html (signed in as ${Deno.args.includes('--editor') ? 'an editor' : 'an admin'})`) }, async req => {
   const url = new URL(req.url);
+  if (!HOSTS.has(req.headers.get('host') || '')) return new Response('Forbidden', { status: 403 });
+  const origin = req.headers.get('origin');
+  if (origin && !HOSTS.has(origin.replace(/^https?:\/\//, ''))) return new Response('Forbidden', { status: 403 });
   if (url.pathname === '/functions/v1/admin' && req.method === 'POST') {
     try {
       const r = await handleAdmin(db, user, await req.json());
@@ -41,8 +49,8 @@ Deno.serve({ hostname: '127.0.0.1', port: PORT, onListen: () => console.log(`Adm
     }
   }
   if (url.pathname === '/js/config.js') return new Response(config, { headers: { 'Content-Type': 'text/javascript' } });
-  const path = decodeURIComponent(url.pathname === '/' ? '/admin.html' : url.pathname);
-  if (path.includes('..')) return new Response('Not found', { status: 404 });
+  const path = url.pathname === '/' ? '/admin.html' : url.pathname;
+  if (!SERVED.test(path)) return new Response('Not found', { status: 404 });
   try {
     const body = await Deno.readFile(new URL('.' + path, ROOT));
     return new Response(body, { headers: { 'Content-Type': TYPES[path.split('.').pop()] || 'application/octet-stream', 'Cache-Control': 'no-store' } });

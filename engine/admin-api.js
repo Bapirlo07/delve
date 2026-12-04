@@ -62,7 +62,7 @@ const ACTIONS = {
   createQuestion: ['editor', (db, b, { actor }) => createQuestion(db, {
     text: b.text, category: b.category, difficulty: b.difficulty == null ? undefined : Number(b.difficulty),
     answers: Array.isArray(b.answers) ? b.answers.slice(0, 2000) : [], notes: text(b.notes, 1000),
-    source: { kind: 'manual', reference: text(b.sourceReference, 500) || null },
+    source: text(b.sourceReference, 500)?.trim() ? { kind: 'manual', reference: text(b.sourceReference, 500).trim() } : undefined,
   }, { actor })],
   updateQuestion: ['editor', (db, b, { actor }) => updateQuestion(db, uuid(b.id), {
     text: b.text, category: b.category, difficulty: b.difficulty == null ? undefined : Number(b.difficulty),
@@ -86,7 +86,8 @@ const ACTIONS = {
   resolveGenerated: ['editor', (db, b, { actor }) => resolveGenerated(db, num(b.itemId, 'review item'), b.decision, { actor, note: text(b.note, 500) })],
   resolveImported: ['editor', (db, b, { actor }) => resolveImported(db, num(b.itemId, 'review item'), {
     activate: ids(b.activate, 'answer'), aliases: (Array.isArray(b.aliases) ? b.aliases : []).slice(0, 1000).map(Number).filter(Number.isInteger),
-    tiers: ids(b.tiers, 'answer'), actor,
+    tiers: (Array.isArray(b.tiers) ? b.tiers : []).slice(0, 1000)
+      .map(t => ({ answerId: num(t?.answerId, 'answer'), to: Number(t?.to) })).filter(t => [0, 1, 2, 3].includes(t.to)), actor,
   })],
 
   repetitive: ['editor', (db, b) => repetitive(db, { days: b.days })],
@@ -113,7 +114,7 @@ const ACTIONS = {
 };
 
 const STATUS = {
-  forbidden: 403, signed_out: 401, not_found: 404,
+  forbidden: 403, admin_only: 403, signed_out: 401, not_found: 404, already_live: 409,
   invalid_transition: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
 };
 
@@ -128,7 +129,7 @@ export async function handleAdmin(db, userId, body) {
     const role = p?.role || 'player';
     // Players get the same answer for every action, so the dashboard reveals nothing to them.
     if (role === 'player') throw new AdminError('forbidden', 'This account has no access to the admin dashboard');
-    if (action[0] === 'admin' && role !== 'admin') throw new AdminError('forbidden', 'Only full admins can do this');
+    if (action[0] === 'admin' && role !== 'admin') throw new AdminError('admin_only', 'Only full admins can do this');
     const result = await action[1](db, body, { actor, role, name: p?.display_name || null });
     return { status: 200, body: { result: result ?? null } };
   } catch (e) {

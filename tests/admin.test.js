@@ -48,7 +48,7 @@ Deno.test('editors can\'t delete, import or start AI batches; admins can', async
   const q = await createQuestion(s.db, { text: 'Name a test thing', category: 'science', answers: answers(3, 'x') });
   for (const [action, fields] of [['deleteQuestion', { id: q.id }], ['importDataset', { questions: [] }], ['queueBatch', {}]]) {
     const r = await s.call(s.editor, action, fields);
-    assertEquals([action, r.status, r.body.error.code], [action, 403, 'forbidden']);
+    assertEquals([action, r.status, r.body.error.code], [action, 403, 'admin_only']);
   }
   assertEquals((await s.ok(s.admin, 'deleteQuestion', { id: q.id })).deleted, true);
   const job = await s.ok(s.admin, 'queueBatch', { category: 'science', count: 5 });
@@ -170,8 +170,8 @@ Deno.test('imported answers: only what the editor ticks goes live', async () => 
     proposed_tiers: [{ answer_id: Number(first.id), canonical: first.canonical, from: first.provisional_tier, to: 2 }],
   };
   const { rows: [it] } = await s.db.query(`insert into question_review_queue (kind, question_id, payload) values ('imported_answers', $1, $2) returning id`, [id, JSON.stringify(payload)]);
-  const r = await s.ok(s.editor, 'resolveImported', { itemId: Number(it.id), activate: [Number(added[0].id)], aliases: [0], tiers: [Number(first.id)] });
-  assertEquals([r.activated, r.aliases, r.tiers], [1, 1, 1]);
+  const r = await s.ok(s.editor, 'resolveImported', { itemId: Number(it.id), activate: [Number(added[0].id)], aliases: [0], tiers: [{ answerId: Number(first.id), to: 2 }] });
+  assertEquals([r.activated, r.aliases, r.tiers, r.changedMeanwhile], [1, 1, 1, []]);
   const q = await s.ok(s.editor, 'getQuestion', { id });
   assertEquals(q.answers.find(a => a.canonical === 'Vulcan').active, true);
   assertEquals(q.answers.find(a => a.canonical === 'Nibiru').active, false);
@@ -232,4 +232,77 @@ Deno.test('overview and activity log', async () => {
   await s.ok(s.admin, 'queueBatch', {});
   const log = await s.ok(s.editor, 'listActions');
   assert(log.length >= 3);
+});
+
+Deno.test('an AI question decided on its own page leaves Review; a live one can\'t be rejected from there', async () => {
+  const s = await setup();
+  const q = await createQuestion(s.db, { text: 'Name a sea creature', category: 'nature', answers: answers(12, 'sea') });
+  const { rows: [it] } = await s.db.query(`insert into question_review_queue (kind, question_id, payload) values ('generated_question', $1, '{}') returning id`, [q.id]);
+  await s.ok(s.editor, 'setStatus', { id: q.id, status: 'reviewing' });
+  assertEquals((await s.ok(s.editor, 'listReview', { kind: 'generated_question' })).length, 1, 'still waiting while in review');
+  await s.ok(s.editor, 'setStatus', { id: q.id, status: 'approved' });
+  assertEquals((await s.ok(s.editor, 'listReview', { kind: 'generated_question' })).length, 0);
+  const { rows: [closed] } = await s.db.query('select status, resolved_by from question_review_queue where id = $1', [it.id]);
+  assertEquals([closed.status, closed.resolved_by], ['accepted', s.editor]);
+
+  // An item left open on a question that went live some other way: Reject refuses.
+  const q2 = await createQuestion(s.db, { text: 'Name a kind of bridge', category: 'general-knowledge', answers: answers(12, 'bridge') });
+  await s.db.query(`update questions set status = 'reviewing' where id = $1`, [q2.id]);
+  await s.db.query(`update questions set status = 'approved' where id = $1`, [q2.id]);
+  const { rows: [it2] } = await s.db.query(`insert into question_review_queue (kind, question_id, payload) values ('generated_question', $1, '{}') returning id`, [q2.id]);
+  const r = await s.call(s.editor, 'resolveGenerated', { itemId: Number(it2.id), decision: 'reject' });
+  assertEquals([r.status, r.body.error.code], [409, 'already_live']);
+  assertEquals((await s.ok(s.editor, 'getQuestion', { id: q2.id })).status, 'approved');
+  // Approving it just closes the item.
+  await s.ok(s.editor, 'resolveGenerated', { itemId: Number(it2.id), decision: 'approve' });
+  assertEquals((await s.ok(s.editor, 'listReview', { kind: 'generated_question' })).length, 0);
+});
+
+Deno.test('the correct rate leaves out timeouts and repeat attempts; practice doesn\'t count as "same answer"', async () => {
+  const s = await setup();
+  const id = await live(s.db, 'Name a planet');
+  const { rows: [c] } = await s.db.query(`insert into daily_challenges (day) values ((now() at time zone 'utc')::date) returning id`);
+  await s.db.query(`insert into daily_challenge_questions (challenge_id, position, question_id, scoring) values ($1, 1, $2, '{}')`, [c.id, id]);
+  const { lockDailyScoring } = await import('../engine/rarity.js');
+  await lockDailyScoring(s.db, Number(c.id));
+  const daily = (raw, p = crypto.randomUUID()) => submitAnswer(s.db, { questionId: id, playerId: p, context: 'daily', challengeId: Number(c.id), raw });
+  const p = crypto.randomUUID();
+  await daily('planet 0', p); await daily('planet 1', p); // the second is a duplicate
+  await daily(''); await daily(''); // timeouts
+  await daily('planet 2');
+  const st = await s.ok(s.editor, 'questionStats', { id });
+  assertEquals(st.correctRate, 100);
+  for (let i = 0; i < 30; i++) await submitAnswer(s.db, { questionId: id, playerId: crypto.randomUUID(), context: 'practice', raw: 'planet 0' });
+  const low = await s.ok(s.editor, 'lowQuality', { minSubmissions: 2 });
+  assert(!(low.find(q => q.id === id)?.reasons || []).some(r => r.code === 'one_answer'));
+});
+
+Deno.test('a question added without a source records none; spellings already there aren\'t counted as added', async () => {
+  const s = await setup();
+  const q = await s.ok(s.editor, 'createQuestion', { text: 'Name a type of cloud', category: 'science', answers: ['Cirrus', 'Cumulus'] });
+  assertEquals((await s.ok(s.editor, 'getQuestion', { id: q.id })).sources, []);
+  const withSource = await s.ok(s.editor, 'createQuestion', { text: 'Name a kind of rain', category: 'science', answers: ['Drizzle'], sourceReference: 'Met Office glossary' });
+  assertEquals((await s.ok(s.editor, 'getQuestion', { id: withSource.id })).sources[0].reference, 'Met Office glossary');
+
+  const id = await live(s.db, 'Name a planet');
+  const { rows: [first] } = await s.db.query('select id, canonical from accepted_answers where question_id = $1 order by id limit 1', [id]);
+  await s.ok(s.editor, 'addAlias', { answerId: Number(first.id), text: 'Old spelling' });
+  const payload = { proposed_aliases: [{ answer_id: Number(first.id), alias: 'Old spelling' }, { answer_id: Number(first.id), alias: 'New spelling' }] };
+  const { rows: [it] } = await s.db.query(`insert into question_review_queue (kind, question_id, payload) values ('imported_answers', $1, $2) returning id`, [id, JSON.stringify(payload)]);
+  const r = await s.ok(s.editor, 'resolveImported', { itemId: Number(it.id), aliases: [0, 1] });
+  assertEquals(r.aliases, 1);
+});
+
+Deno.test('a tier change a newer import replaced is not applied, and the item stays open', async () => {
+  const s = await setup();
+  const id = await live(s.db, 'Name a planet');
+  const { rows: [first] } = await s.db.query('select id, canonical, provisional_tier from accepted_answers where question_id = $1 order by id limit 1', [id]);
+  const payload = { proposed_tiers: [{ answer_id: Number(first.id), canonical: first.canonical, from: first.provisional_tier, to: 3 }] };
+  const { rows: [it] } = await s.db.query(`insert into question_review_queue (kind, question_id, payload) values ('imported_answers', $1, $2) returning id`, [id, JSON.stringify(payload)]);
+  // The editor saw "→ Gold" (2), but the latest import now proposes Relic (3).
+  const r = await s.ok(s.editor, 'resolveImported', { itemId: Number(it.id), tiers: [{ answerId: Number(first.id), to: 2 }] });
+  assertEquals([r.tiers, r.changedMeanwhile.length], [0, 1]);
+  const { rows: [a] } = await s.db.query('select provisional_tier from accepted_answers where id = $1', [first.id]);
+  assertEquals(a.provisional_tier, first.provisional_tier);
+  assertEquals((await s.ok(s.editor, 'listReview', { kind: 'imported_answers' })).length, 1);
 });

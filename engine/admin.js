@@ -69,7 +69,10 @@ export async function questionStats(db, id, { days = 90 } = {}) {
       where question_id = $1 and outcome in ('incorrect', 'unrecognised') and normalized <> '' and submitted_at > now() - make_interval(days => $2)
       group by normalized order by players desc, normalized limit 20`, [id, window]);
   const total = outcomes.reduce((a, o) => a + o.n, 0);
-  const correct = outcomes.find(o => o.outcome === 'correct')?.n || 0;
+  const n = k => outcomes.find(o => o.outcome === k)?.n || 0;
+  const correct = n('correct');
+  // Out of the answers actually typed and judged: timeouts and repeat attempts don't count.
+  const judged = correct + n('incorrect') + n('unrecognised');
   const answered = popularity.reduce((a, p) => a + p.players, 0);
   return {
     windowDays: window,
@@ -78,7 +81,7 @@ export async function questionStats(db, id, { days = 90 } = {}) {
     usage,
     outcomes: Object.fromEntries(outcomes.map(o => [o.outcome, o.n])),
     submissions: total,
-    correctRate: total ? Math.round((correct / total) * 1000) / 10 : null,
+    correctRate: judged ? Math.round((correct / judged) * 1000) / 10 : null,
     answersUsed: popularity.filter(p => p.players > 0).length,
     answers: popularity.map(p => ({ ...p, id: Number(p.id), share: answered ? Math.round((p.players / answered) * 1000) / 10 : 0 })),
     unrecognised: missed,
@@ -122,7 +125,8 @@ export async function lowQuality(db, { minSubmissions = 20, limit = 50 } = {}) {
      top as (
        select question_id, max(n)::int as top_n, sum(n)::int as all_n from (
          select question_id, answer_id, count(distinct player_id) as n from player_submissions
-          where outcome = 'correct' and submitted_at > now() - interval '90 days' group by question_id, answer_id) t
+          where outcome = 'correct' and context in ('daily', 'raid') and submitted_at > now() - interval '90 days'
+          group by question_id, answer_id) t
         group by question_id),
      tiers as (
        select question_id, count(distinct provisional_tier)::int as tiers from accepted_answers where active group by question_id)
@@ -166,24 +170,28 @@ async function closeItem(tx, id, status, actor) {
 }
 
 // An AI-generated question: approve (pending -> reviewing -> approved) or reject. Approval uses
-// the same checks as any question (enough answers, no live duplicate).
+// the same checks as any question (enough answers, no live duplicate). Moving the question to
+// approved or rejected closes its review item (setStatus does that), so the item is only closed
+// here when the question was already in that state. A question that is already live is never
+// rejected from here: taking a live question out of play is done from its own page.
 export async function resolveGenerated(db, itemId, decision, { actor, note } = {}) {
   if (!['approve', 'reject'].includes(decision)) throw new QuestionBankError('invalid_decision', 'Choose approve or reject');
   const item = await db.transaction(tx => openItem(tx, itemId, 'generated_question'));
+  const { status } = await one(db, 'select status from questions where id = $1', [item.question_id]) || {};
   if (decision === 'approve') {
-    const { status } = await one(db, 'select status from questions where id = $1', [item.question_id]) || {};
     if (!status) throw new QuestionBankError('not_found', 'That question no longer exists');
     if (status === 'pending') await setStatus(db, item.question_id, 'reviewing', { actor, note });
     if (!PLAYABLE.includes(status)) await setStatus(db, item.question_id, 'approved', { actor, note });
   } else {
-    const { status } = await one(db, 'select status from questions where id = $1', [item.question_id]) || {};
-    if (status && !['rejected', 'archived'].includes(status)) {
-      await setStatus(db, item.question_id, PLAYABLE.includes(status) ? 'archived' : 'rejected', { actor, note });
+    if (PLAYABLE.includes(status)) {
+      throw new QuestionBankError('already_live', 'This question is already live. To take it out of play, archive it from its page.');
     }
+    if (status && !['rejected', 'archived'].includes(status)) await setStatus(db, item.question_id, 'rejected', { actor, note });
   }
   return db.transaction(async tx => {
-    await openItem(tx, itemId, 'generated_question');
-    await closeItem(tx, itemId, decision === 'approve' ? 'accepted' : 'rejected', actor);
+    await tx.query(
+      `update question_review_queue set status = $2::review_status, resolved_at = now(), resolved_by = $3 where id = $1 and status = 'open'`,
+      [itemId, decision === 'approve' ? 'accepted' : 'rejected', actor || null]);
     await logAction(tx, actor, decision === 'approve' ? 'approve_generated' : 'reject_generated', 'review_item', itemId, { questionId: item.question_id, note: note || null });
     return { questionId: item.question_id, decision };
   });
@@ -192,7 +200,9 @@ export async function resolveGenerated(db, itemId, decision, { actor, note } = {
 // New answers, spellings and tier changes a Wikidata re-import proposed for a live question.
 // Only what the editor ticks is applied; the item is then closed (later imports only raise
 // things not seen before).
-//   activate: answer ids to switch on   aliases: indexes into proposed_aliases   tiers: answer ids
+//   activate: answer ids to switch on   aliases: indexes into proposed_aliases
+//   tiers: [{ answerId, to }] as shown to the editor; a change a newer import replaced since is
+//          not applied and comes back in `changedMeanwhile`
 export async function resolveImported(db, itemId, { activate = [], aliases = [], tiers = [], actor } = {}) {
   return db.transaction(async tx => {
     const item = await openItem(tx, itemId, 'imported_answers');
@@ -205,20 +215,31 @@ export async function resolveImported(db, itemId, { activate = [], aliases = [],
     const proposals = p.proposed_aliases || [];
     const chosen = [...new Set(aliases.map(Number))].filter(i => Number.isInteger(i) && proposals[i]).map(i => proposals[i]);
     const conflicts = [];
+    let aliasesAdded = 0;
     for (const a of chosen) {
       const ans = await one(tx, 'select canonical from accepted_answers where id = $1 and question_id = $2', [a.answer_id, item.question_id]);
       if (!ans) continue;
       const r = await addAnswersTx(tx, item.question_id, [{ canonical: ans.canonical, aliases: [{ text: a.alias, kind: a.kind || 'alias' }] }], { sourceKind: 'wikidata' });
+      aliasesAdded += r.aliasesAdded;
       conflicts.push(...r.conflicts.map(c => c.form || a.alias));
     }
-    const tierChanges = (p.proposed_tiers || []).filter(t => tiers.map(Number).includes(Number(t.answer_id)));
+    const proposed = new Map((p.proposed_tiers || []).map(t => [Number(t.answer_id), t]));
+    const tierChanges = [];
+    const changedMeanwhile = [];
+    for (const want of tiers) {
+      const t = proposed.get(Number(want?.answerId));
+      if (!t) continue;
+      if (Number(want.to) === Number(t.to)) tierChanges.push(t);
+      else changedMeanwhile.push({ answerId: Number(t.answer_id), canonical: t.canonical, shown: Number(want.to), now: t.to });
+    }
     for (const t of tierChanges) {
       await tx.query('update accepted_answers set provisional_tier = $3 where id = $1 and question_id = $2', [t.answer_id, item.question_id, t.to]);
     }
-    await closeItem(tx, itemId, 'accepted', actor);
+    // If a newer import changed a proposal the editor ticked, the item stays open so they can see it.
+    if (!changedMeanwhile.length) await closeItem(tx, itemId, 'accepted', actor);
     await logAction(tx, actor, 'resolve_import', 'review_item', itemId,
-      { questionId: item.question_id, activated: on.length, aliases: chosen.length - conflicts.length, tiers: tierChanges.length });
-    return { activated: on.length, aliases: chosen.length - conflicts.length, conflicts, tiers: tierChanges.length };
+      { questionId: item.question_id, activated: on.length, aliases: aliasesAdded, tiers: tierChanges.length });
+    return { activated: on.length, aliases: aliasesAdded, conflicts, tiers: tierChanges.length, changedMeanwhile };
   });
 }
 

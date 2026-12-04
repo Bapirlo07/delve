@@ -63,6 +63,12 @@ async function api(action, fields = {}) {
     const err = new Error(body?.error?.message || `Request failed (${res.status})`);
     err.code = body?.error?.code;
     err.status = res.status;
+    // Signed out (an expired sign-in) or no longer staff: go to the right screen instead of
+    // showing the same error on every click.
+    if (me && (err.code === 'signed_out' || err.code === 'forbidden')) {
+      me = null;
+      show(err.code === 'signed_out' ? '#signin' : '#denied');
+    }
     throw err;
   }
   return body.result;
@@ -392,13 +398,16 @@ function importedItem(it, done) {
   const box = (name, value, label) => h('label', {}, h('input', { type: 'checkbox', name, value, checked: true }), label);
   const form = h('form', { class: 'stack', onsubmit: e => {
     e.preventDefault();
-    const picked = n => [...form.querySelectorAll(`input[name="${n}"]:checked`)].map(i => Number(i.value));
-    act(e.submitter, () => api('resolveImported', { itemId: it.id, activate: picked('a'), aliases: picked('s'), tiers: picked('t') }),
-      r => `Switched on ${r.activated}, added ${r.aliases} spellings, changed ${r.tiers} tiers`).then(r => r && done());
+    const picked = n => [...form.querySelectorAll(`input[name="${n}"]:checked`)].map(i => i.value);
+    const tiers = picked('t').map(v => { const [answerId, to] = v.split(':').map(Number); return { answerId, to }; });
+    act(e.submitter, () => api('resolveImported', { itemId: it.id, activate: picked('a').map(Number), aliases: picked('s').map(Number), tiers }),
+      r => `Switched on ${r.activated}, added ${r.aliases} spellings, changed ${r.tiers} tiers` +
+        (r.changedMeanwhile.length ? `. ${r.changedMeanwhile.length} tier change(s) were updated by a newer import; check them and apply again.` : ''))
+      .then(r => r && done());
   } },
     (p.new_answers || []).length ? [h('h3', {}, 'New answers (switched off until you tick them)'), h('div', { class: 'checks' }, p.new_answers.map(a => box('a', a.id, a.canonical || `Answer ${a.id}`)))] : null,
     (p.proposed_aliases || []).length ? [h('h3', {}, 'New spellings'), h('div', { class: 'checks' }, p.proposed_aliases.map((a, i) => box('s', i, `${a.alias} (for answer ${a.canonical || a.answer_id})`)))] : null,
-    (p.proposed_tiers || []).length ? [h('h3', {}, 'Tier changes'), h('div', { class: 'checks' }, p.proposed_tiers.map(t => box('t', t.answer_id, `${t.canonical}: ${TIERS[t.from] ?? 'none'} → ${TIERS[t.to]}`)))] : null,
+    (p.proposed_tiers || []).length ? [h('h3', {}, 'Tier changes'), h('div', { class: 'checks' }, p.proposed_tiers.map(t => box('t', `${t.answer_id}:${t.to}`, `${t.canonical}: ${TIERS[t.from] ?? 'none'} → ${TIERS[t.to]}`)))] : null,
     (p.no_longer_returned || []).length ? [h('h3', {}, 'No longer listed by Wikidata (not changed)'), h('p', { class: 'muted', style: 'margin:0' }, p.no_longer_returned.map(m => m.canonical).join(', '))] : null,
     h('div', {}, h('button', { class: 'btn btn-main btn-small', type: 'submit' }, 'Apply ticked changes')));
   return h('article', { class: 'item' }, h('div', { class: 'item-head' }, h('a', { href: `#question/${it.question_id}` }, h('b', {}, it.question || 'Question')), h('span', { class: 'muted' }, when(it.created_at))), form);
