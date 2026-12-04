@@ -26,6 +26,7 @@ function h(tag, props = {}, ...kids) {
 }
 const STATUS_LABEL = { pending: 'Pending', reviewing: 'Reviewing', approved: 'Approved', published: 'Published', rejected: 'Rejected', archived: 'Archived' };
 const TIERS = ['Copper', 'Silver', 'Gold', 'Relic'];
+const PLAYABLE_STATUS = ['approved', 'published'];
 const DIFF = { 1: 'Easy', 2: 'Medium', 3: 'Hard' };
 const statusChip = s => h('span', { class: `chip s-${s}` }, STATUS_LABEL[s] || s);
 const tierChip = (t, active = true) => h('span', { class: `chip ${active ? 't' + t : 'off'}` }, t == null ? 'No tier' : TIERS[t]);
@@ -185,7 +186,7 @@ async function viewOverview() {
       h('section', {},
         h('h2', {}, 'To review'),
         table(['Kind', { label: 'Open', num: true }], [
-          ['generated_question', 'AI-generated questions'], ['unrecognised_answer', 'Unrecognised player answers'], ['imported_answers', 'Wikidata import changes'],
+          ['generated_question', 'AI-generated questions'], ['unrecognised_answer', 'Unrecognised player answers'], ['imported_answers', 'Wikidata import changes'], ['reported_question', 'Live questions with problems'],
         ].map(([k, label]) => h('tr', { class: 'clickable', onclick: () => { location.hash = `review/${k}`; } }, h('td', {}, h('button', { class: 'row-link', type: 'button' }, label)), h('td', { class: 'num' }, o.review[k] || 0))))),
       h('section', {},
         h('h2', {}, 'Daily challenges'),
@@ -302,6 +303,8 @@ async function viewQuestion(id) {
     h('div', { class: 'item-head' }, h('h1', {}, q.text), statusChip(q.status)),
     h('p', { class: 'muted' }, `${q.category} · ${DIFF[q.difficulty]} · ${q.answer_diversity} active answers · created ${when(q.created_at)}`),
     h('div', { class: 'actions' }, statusBtns),
+    q.bot?.check && !PLAYABLE_STATUS.includes(q.status) ? botNote(q.bot.check) : null,
+    q.bot?.health && q.bot.health.verdict === 'needs_work' ? botNote(q.bot.health) : null,
     h('h2', {}, `Usage (last ${stats.windowDays} days)`),
     h('div', { class: 'cards' },
       h('div', { class: 'card' }, h('b', {}, stats.timesUsed), h('span', {}, 'Daily challenges')),
@@ -350,7 +353,33 @@ async function viewNew() {
 }
 
 // ---------------------------------------------------------------- review
-const REVIEW_KINDS = [['generated_question', 'AI-generated'], ['unrecognised_answer', 'Player answers'], ['imported_answers', 'Wikidata changes']];
+const REVIEW_KINDS = [['generated_question', 'AI-generated'], ['unrecognised_answer', 'Player answers'], ['imported_answers', 'Wikidata changes'], ['reported_question', 'Live problems']];
+
+// The question checker's verdict on an item, with its reasons.
+const BOT_VERDICT = {
+  spelling: 'a spelling of a known answer', new_answer: 'a correct answer that\'s missing', wrong: 'not correct', nonsense: 'not a real attempt',
+  approve: 'ready to approve', fix: 'needs fixing first', reject: 'should be rejected', healthy: 'fine', needs_work: 'needs work', unsure: 'not sure',
+};
+const BOT_ACTED = { accepted_spelling: 'It accepted this as a spelling by itself.', rejected: 'It rejected this by itself.', reported: 'It reported this question.' };
+function botNote(bot) {
+  if (!bot) return null;
+  const d = bot.details || {};
+  const ai = d.ai || {};
+  const list = (label, xs) => xs && xs.length ? h('li', {}, `${label}: ${xs.join(', ')}`) : null;
+  const points = [
+    ...(d.rules || []).map(r => h('li', {}, r)),
+    list('Wrong answers', ai.wrong), list('Doubtful answers', ai.doubtful), list('Missing answers', ai.missing),
+    ai.tiers ? h('li', {}, `Tiers: ${ai.tiers}`) : null, ai.wording ? h('li', {}, `Wording: ${ai.wording}`) : null,
+  ].filter(Boolean);
+  const tone = ['approve', 'healthy', 'spelling', 'new_answer'].includes(bot.verdict) ? 'good' : ['reject', 'wrong', 'nonsense', 'needs_work'].includes(bot.verdict) ? 'bad' : 'warn';
+  return h('div', { class: `bot bot-${tone}` },
+    h('p', { style: 'margin:0' }, h('b', {}, 'Checker: '), `${BOT_VERDICT[bot.verdict] || bot.verdict}`,
+      bot.confidence ? h('span', { class: 'muted' }, ` · ${bot.confidence} confidence`) : null,
+      h('span', { class: 'muted' }, ` · ${bot.model || 'rules only'} · ${when(bot.checked_at)}`)),
+    bot.summary ? h('p', { style: 'margin:0' }, bot.summary) : null,
+    points.length ? h('ul', { class: 'reasons' }, points) : null,
+    bot.acted && BOT_ACTED[bot.acted] ? h('p', { class: 'muted', style: 'margin:0' }, BOT_ACTED[bot.acted]) : null);
+}
 
 async function viewReview(kind = 'generated_question') {
   if (!REVIEW_KINDS.some(([k]) => k === kind)) kind = 'generated_question';
@@ -361,6 +390,7 @@ async function viewReview(kind = 'generated_question') {
   let list;
   if (kind === 'generated_question') list = items.map(it => generatedItem(it, done));
   else if (kind === 'unrecognised_answer') list = await Promise.all(items.map(it => unrecognisedItem(it, done)));
+  else if (kind === 'reported_question') list = items.map(it => reportedItem(it, done));
   else list = items.map(it => importedItem(it, done));
   return [h('h1', {}, 'Review'), tabs, list.length ? list : h('p', { class: 'empty' }, 'Nothing waiting. Nice.')];
 }
@@ -370,6 +400,7 @@ function generatedItem(it, done) {
   const v = p.verification;
   return h('article', { class: 'item' },
     h('div', { class: 'item-head' }, h('b', {}, it.question || '(deleted question)'), h('span', { class: 'muted' }, `${p.model || 'AI'} · ${when(it.created_at)}`)),
+    botNote(it.bot),
     (p.warnings || []).length ? h('ul', { class: 'reasons warn' }, p.warnings.map(w => h('li', {}, w))) : h('p', { class: 'muted', style: 'margin:0' }, 'No warnings from the checks.'),
     v ? h('p', { class: v.share < 0.5 ? 'warn' : 'muted', style: 'margin:0' }, `Wikidata confirmed ${Math.round((v.share || 0) * 100)}% of the answers.`) : null,
     (p.related || []).length ? h('p', { class: 'warn', style: 'margin:0' }, `Similar to: ${p.related.map(r => r.text).join('; ')}`) : null,
@@ -381,16 +412,33 @@ function generatedItem(it, done) {
 
 async function unrecognisedItem(it, done) {
   const p = it.payload || {};
-  const closest = p.closest || [];
+  const closest = [...(p.closest || [])];
+  const suggested = it.bot?.details?.suggestedAnswerId;
+  if (suggested && it.bot.details.suggestedAnswer && !closest.some(c => c.answerId === suggested)) {
+    closest.unshift({ answerId: suggested, answer: it.bot.details.suggestedAnswer });
+  }
   const tier = h('select', { 'aria-label': 'Tier for the new answer' }, TIERS.map((t, i) => h('option', { value: i, selected: i === 3 }, t)));
   return h('article', { class: 'item' },
     h('div', { class: 'item-head' }, h('b', {}, `“${it.sample_text}”`), h('span', { class: 'muted' }, `${it.occurrences} time${it.occurrences === 1 ? '' : 's'}`)),
     h('p', { class: 'muted', style: 'margin:0' }, 'For ', h('a', { href: `#question/${it.question_id}` }, it.question || 'a deleted question'),
       p.reason ? ` · ${{ close_to_known_answer: 'close to a known answer', answer_pending_review: 'matches an answer waiting for review', given_by_several_players: 'given by several players' }[p.reason] || p.reason}` : ''),
+    botNote(it.bot),
     h('div', { class: 'actions' },
-      closest.map(c => h('button', { class: 'btn btn-small', type: 'button', onclick: e => act(e.currentTarget, () => api('acceptAsAlias', { itemId: it.id, answerId: c.answerId }), r => `Added as a spelling of ${c.answer}. ${r.regraded} past answer(s) now count.`).then(r => r && done()) }, `Spelling of “${c.answer}”`)),
+      closest.map(c => h('button', { class: `btn btn-small ${c.answerId === suggested ? 'btn-main' : ''}`, type: 'button', onclick: e => act(e.currentTarget, () => api('acceptAsAlias', { itemId: it.id, answerId: c.answerId }), r => `Added as a spelling of ${c.answer}. ${r.regraded} past answer(s) now count.`).then(r => r && done()) }, `Spelling of “${c.answer}”`)),
       h('span', { class: 'actions' }, tier, h('button', { class: 'btn btn-small btn-good', type: 'button', onclick: e => act(e.currentTarget, () => api('acceptAsNewAnswer', { itemId: it.id, tier: Number(tier.value) }), 'Added as a new answer').then(r => r && done()) }, 'New answer')),
       h('button', { class: 'btn btn-small btn-danger', type: 'button', onclick: e => act(e.currentTarget, () => api('rejectAnswer', { itemId: it.id }), 'Rejected. It won\'t be raised again.').then(r => r && done()) }, 'Not correct')));
+}
+
+function reportedItem(it, done) {
+  const p = it.payload || {};
+  return h('article', { class: 'item' },
+    h('div', { class: 'item-head' }, h('a', { href: `#question/${it.question_id}` }, h('b', {}, it.question || 'Question')), h('span', { class: 'muted' }, `${p.source === 'bot' ? 'Question checker' : 'Reported'} · ${when(it.created_at)}`)),
+    (p.reasons || []).length ? h('ul', { class: 'reasons warn' }, p.reasons.map(r => h('li', {}, r.text || r))) : null,
+    h('p', { class: 'note', style: 'margin:0' }, 'Sending it back for review takes it out of play until it\'s approved again.'),
+    h('div', { class: 'actions' },
+      h('a', { class: 'btn btn-small btn-quiet', href: `#question/${it.question_id}` }, 'Open the question'),
+      h('button', { class: 'btn btn-small', type: 'button', onclick: e => act(e.currentTarget, () => api('resolveReported', { itemId: it.id, decision: 'review' }), 'Sent back for review').then(r => r && done()) }, 'Send back for review'),
+      h('button', { class: 'btn btn-small btn-quiet', type: 'button', onclick: e => act(e.currentTarget, () => api('resolveReported', { itemId: it.id, decision: 'dismiss' }), 'Dismissed').then(r => r && done()) }, 'Dismiss')));
 }
 
 function importedItem(it, done) {
@@ -512,6 +560,7 @@ const ACTION_LABEL = {
   accept_as_alias: 'Accepted as spelling', accept_as_answer: 'Accepted as answer', reject_answer: 'Rejected answer',
   approve_generated: 'Approved AI question', reject_generated: 'Rejected AI question', resolve_import: 'Applied import changes',
   import_dataset: 'Imported dataset', queue_ai_batch: 'Queued AI batch',
+  checker_run: 'Question checker ran', review_reported: 'Sent reported question back', dismiss_reported: 'Dismissed report',
 };
 function describe(a) {
   const d = a.details || {};
@@ -520,7 +569,12 @@ function describe(a) {
   if (a.action === 'import_dataset') return `${d.created} created, ${d.failed} skipped · ${d.reference}`;
   if (a.action === 'add_alias' || a.action === 'accept_as_alias') return d.alias || '';
   if (a.action === 'accept_as_answer') return d.canonical || '';
-  return '';
+  if (a.action === 'checker_run') {
+    const n = (k, word) => `${k ?? 0} ${word}${(k ?? 0) === 1 ? '' : 's'}`;
+    return `${n(d.answers?.checked, 'answer')} (${d.answers?.autoAccepted ?? 0} accepted, ${d.answers?.autoRejected ?? 0} rejected) · ` +
+      `${n(d.questions?.checked, 'question')} (${d.questions?.autoRejected ?? 0} rejected) · ${d.health?.reported ?? 0} reported${d.ai ? '' : ' · rules only'}` +
+      `${(d.errors || []).length ? ` · ${d.errors.length} error(s)` : ''}`;
+  }  return '';
 }
 function actionsTable(rows) {
   return table(['When', 'Who', 'What', 'Details'], rows.map(a => h('tr', {},

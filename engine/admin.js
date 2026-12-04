@@ -8,6 +8,7 @@
 //   lowQuality       questions with signs of trouble, each with the reasons
 //   resolveGenerated approve or reject an AI-generated question from its review item
 //   resolveImported  switch on new Wikidata answers, add proposed spellings, apply tier changes
+//   resolveReported  send a reported live question back for review, or dismiss the report
 //   importDataset    add questions from a verified dataset file; each waits for review
 //   listJobs, listActions
 //
@@ -283,6 +284,26 @@ export async function importDataset(db, items, { source = {}, actor } = {}) {
   }
   await logAction(db, actor, 'import_dataset', 'dataset', null, { reference: src.reference, created: created.length, failed: failed.length });
   return { created, failed };
+}
+
+// A report on a live question (raised by the question checker): send the question back for
+// review, which takes it out of play until it's approved again, or dismiss the report. The
+// checker doesn't raise the same report again; a different problem raises a new one.
+export async function resolveReported(db, itemId, decision, { actor, note } = {}) {
+  if (!['review', 'dismiss'].includes(decision)) throw new QuestionBankError('invalid_decision', 'Choose review or dismiss');
+  const item = await db.transaction(tx => openItem(tx, itemId, 'reported_question'));
+  if (decision === 'review') {
+    const { status } = await one(db, 'select status from questions where id = $1', [item.question_id]) || {};
+    if (!status) throw new QuestionBankError('not_found', 'That question no longer exists');
+    if (PLAYABLE.includes(status)) await setStatus(db, item.question_id, 'reviewing', { actor, note: note || 'Reported by the question checker' });
+  }
+  return db.transaction(async tx => {
+    await tx.query(
+      `update question_review_queue set status = $2::review_status, resolved_at = now(), resolved_by = $3 where id = $1 and status = 'open'`,
+      [itemId, decision === 'review' ? 'accepted' : 'rejected', actor || null]);
+    await logAction(tx, actor, decision === 'review' ? 'review_reported' : 'dismiss_reported', 'question', item.question_id, { itemId, note: note || null });
+    return { questionId: item.question_id, decision };
+  });
 }
 
 // ---------------------------------------------------------------- lists

@@ -1,0 +1,255 @@
+// The question checker bot, against a real (in-memory) Postgres with a fake AI.
+import { assert, assertEquals, assertStringIncludes } from '@std/assert';
+import { createTestDb, makeUser } from './helpers/db.js';
+import { createQuestion, setStatus, approveQuestion, getQuestion } from '../engine/question-bank.js';
+import { listReviewItems } from '../engine/review.js';
+import { handleAdmin } from '../engine/admin-api.js';
+import { createIndex } from '../engine/match.js';
+import { runChecker, looksLikeNonsense, spellingOf } from '../engine/checker.js';
+
+const tiered = (names) => names.map((canonical, k) => ({ canonical, provisionalTier: k % 4 }));
+const COUNTRIES = ['Australia', 'Austria', 'Brazil', 'Canada', 'Denmark', 'Egypt', 'France', 'Germany', 'Hungary', 'Iceland', 'Japan', 'Kenya'];
+
+async function live(db, text, names, category = 'geography') {
+  const q = await createQuestion(db, { text, category, answers: tiered(names) });
+  await setStatus(db, q.id, 'reviewing');
+  await approveQuestion(db, q.id);
+  return q.id;
+}
+async function answerId(db, questionId, canonical) {
+  const { rows: [r] } = await db.query('select id from accepted_answers where question_id = $1 and canonical = $2', [questionId, canonical]);
+  return Number(r.id);
+}
+async function typed(db, questionId, text, occurrences = 1) {
+  const norm = text.toLowerCase().trim();
+  const { rows: [r] } = await db.query(
+    `insert into question_review_queue (kind, question_id, normalized, sample_text, occurrences) values ('unrecognised_answer', $1, $2, $3, $4) returning id`,
+    [questionId, norm, text, occurrences]);
+  return Number(r.id);
+}
+async function item(db, id) {
+  const { rows: [r] } = await db.query('select status, resolved_by from question_review_queue where id = $1', [id]);
+  return r;
+}
+async function check(db, type, id) {
+  const { rows: [r] } = await db.query('select * from bot_checks where target_type = $1 and target_id = $2', [type, String(id)]);
+  return r;
+}
+// A fake AI: answers each call with reply(prompt), and records the calls.
+function fakeAi(reply) {
+  const calls = [];
+  return { calls, generateJson: async (prompt, schema) => { calls.push({ prompt, schema }); return { model: 'gemini-test', json: reply(prompt, calls.length) }; } };
+}
+
+// ---------------------------------------------------------------- rules
+Deno.test('only text that is clearly no attempt counts as nonsense', () => {
+  for (const s of ['asdf', 'qwerty', 'sdfghj', '!!!', '', 'aaaa', 'hahaha', 'lololol']) assert(looksLikeNonsense(s), s);
+  for (const s of ['paris', 'oslo', 'brno', 'nyc', 'x', 'rhythm', 'kyrgyzstan', 'são paulo', 'tbilisi', 'ufo', 'chad', '1234', '1066']) assert(!looksLikeNonsense(s), s);
+});
+
+Deno.test('a spelling must be close to exactly one known answer', () => {
+  const index = createIndex([{ id: 1, display: 'Australia' }, { id: 2, display: 'Austria' }, { id: 3, display: 'Chad', active: true }, { id: 4, display: 'Paraguay', active: false }]);
+  assertEquals(spellingOf(index, 'australa')?.id, 1);
+  assertEquals(spellingOf(index, 'austrlia'), null, 'one letter from both Australia and Austria');
+  assertEquals(spellingOf(index, 'chda'), null, 'too short to judge');
+  assertEquals(spellingOf(index, 'paraguy'), null, 'the answer is still waiting for review');
+  assertEquals(spellingOf(index, 'australia'), null, 'an exact match is not a misspelling');
+});
+
+// ---------------------------------------------------------------- unrecognised answers
+Deno.test('a spelling is accepted by itself only when the rule and a confident AI agree', async () => {
+  const db = await createTestDb();
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  const aus = await answerId(db, q, 'Australia');
+  const ger = await answerId(db, q, 'Germany');
+  const sure = await typed(db, q, 'Australa', 3);       // rule: Australia; AI: Australia, high
+  const unsure = await typed(db, q, 'Germny');          // rule: Germany;   AI: Germany, medium
+  const disagree = await typed(db, q, 'Brazl');          // rule: Brazil;    AI: Germany (!)
+  const fresh = await typed(db, q, 'Lesotho');           // AI: a missing answer
+  const ai = fakeAi(() => ({ results: [
+    { id: sure, verdict: 'spelling', answer_id: aus, confidence: 'high', reason: 'Missing i.' },
+    { id: unsure, verdict: 'spelling', answer_id: ger, confidence: 'medium', reason: 'Probably Germany.' },
+    { id: disagree, verdict: 'spelling', answer_id: ger, confidence: 'high', reason: 'Confused.' },
+    { id: fresh, verdict: 'new_answer', answer_id: 0, confidence: 'high', reason: 'Lesotho is a country.' },
+  ] }));
+  const r = await runChecker(db, { gemini: ai }, { only: 'answers' });
+  assertEquals([r.status, r.answers.checked, r.answers.autoAccepted], ['succeeded', 4, 1]);
+
+  assertEquals((await item(db, sure)).status, 'accepted');
+  const { rows: subs } = await db.query(`select 1 from answer_aliases where question_id = $1 and alias_norm = 'australa'`, [q]);
+  assertEquals(subs.length, 1, 'added as a spelling');
+  assertEquals((await check(db, 'answer', sure)).acted, 'accepted_spelling');
+
+  for (const id of [unsure, disagree, fresh]) assertEquals((await item(db, id)).status, 'open', 'left for an editor');
+  assertEquals((await check(db, 'answer', unsure)).verdict, 'spelling');
+  assertEquals((await check(db, 'answer', unsure)).details.suggestedAnswer, 'Germany');
+  assertEquals((await check(db, 'answer', fresh)).verdict, 'new_answer');
+  assertStringIncludes(ai.calls[0].prompt, 'Name a country in the world');
+  assertStringIncludes(ai.calls[0].prompt, '"Lesotho"');
+});
+
+Deno.test('keyboard mashing is rejected by itself; a confident AI can save a real answer from the rule', async () => {
+  const db = await createTestDb();
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  const mash = await typed(db, q, 'asdfgh');
+  const ai = fakeAi(() => ({ results: [{ id: mash, verdict: 'nonsense', answer_id: 0, confidence: 'high', reason: 'Random keys.' }] }));
+  const r = await runChecker(db, { gemini: ai }, { only: 'answers' });
+  assertEquals(r.answers.autoRejected, 1);
+  assertEquals((await item(db, mash)).status, 'rejected');
+
+  // Turned off: the verdict is still given, nothing is done.
+  await db.query(`update scoring_config set value = value || '{"auto_nonsense": false}' where key = 'checker'`);
+  const mash2 = await typed(db, q, 'qwerty');
+  await runChecker(db, {}, { only: 'answers' });
+  assertEquals((await item(db, mash2)).status, 'open');
+  assertEquals((await check(db, 'answer', mash2)).verdict, 'nonsense');
+});
+
+Deno.test('the AI\'s answers are not trusted: unknown items and answers are dropped and retried later', async () => {
+  const db = await createTestDb();
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  const other = await live(db, 'Name a planet of the solar system', ['Mercury', 'Venus', 'Earth', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune'], 'science');
+  const venus = await answerId(db, other, 'Venus');
+  const a = await typed(db, q, 'Australa');
+  const ai = fakeAi(() => ({ results: [
+    { id: a, verdict: 'spelling', answer_id: venus, confidence: 'high', reason: 'Another question\'s answer.' },
+    { id: 999999, verdict: 'wrong', confidence: 'high', reason: 'Not asked about.' },
+  ] }));
+  const r = await runChecker(db, { gemini: ai }, { only: 'answers' });
+  assertEquals(r.answers.checked, 0);
+  assertEquals(await check(db, 'answer', a), undefined, 'nothing usable, so it is tried again next run');
+  assertEquals((await item(db, a)).status, 'open');
+
+  // An AI failure is reported and changes nothing.
+  const broken = { generateJson: async () => { throw new Error('quota exceeded'); } };
+  const r2 = await runChecker(db, { gemini: broken }, { only: 'answers' });
+  assertEquals(r2.status, 'partial');
+  assertStringIncludes(r2.errors[0], 'quota exceeded');
+});
+
+Deno.test('without an AI key a near spelling is only suggested; nothing is checked twice', async () => {
+  const db = await createTestDb();
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  const a = await typed(db, q, 'Australa');
+  const r = await runChecker(db, {}, { only: 'answers' });
+  assertEquals([r.ai, r.answers.checked, r.answers.autoAccepted], [false, 1, 0]);
+  const c = await check(db, 'answer', a);
+  assertEquals([c.verdict, c.confidence, c.details.suggestedAnswer, c.model], ['spelling', 'medium', 'Australia', null]);
+  assertEquals((await item(db, a)).status, 'open');
+
+  const ai = fakeAi(() => ({ results: [] }));
+  assertEquals((await runChecker(db, {}, { only: 'answers' })).answers.checked, 0, 'same text, same answers: skipped');
+  // New answers on the question make it worth another look.
+  await db.query(`insert into accepted_answers (question_id, canonical, canonical_norm, provisional_tier) values ($1, 'Laos', 'laos', 3)`, [q]);
+  await db.query(`insert into answer_aliases (question_id, answer_id, alias, alias_norm, kind) select $1, id, 'Laos', 'laos', 'canonical' from accepted_answers where question_id = $1 and canonical = 'Laos'`, [q]);
+  await runChecker(db, { gemini: ai }, { only: 'answers' });
+  assertEquals(ai.calls.length, 1);
+});
+
+// ---------------------------------------------------------------- questions waiting for approval
+Deno.test('waiting questions get a verdict and are never approved; a duplicate of a live one is rejected', async () => {
+  const db = await createTestDb();
+  await live(db, 'Name a country in Europe', ['Austria', 'Belgium', 'Croatia', 'Denmark', 'Estonia', 'France', 'Germany', 'Hungary']);
+  const dup = await createQuestion(db, { text: 'Name a country in Europe', category: 'geography', answers: tiered(['Austria', 'Belgium', 'Croatia', 'Denmark', 'Estonia', 'France', 'Germany', 'Hungary']) });
+  const good = await createQuestion(db, { text: 'Name a planet of the solar system', category: 'science', answers: tiered(['Mercury', 'Venus', 'Earth', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune']) });
+  const thin = await createQuestion(db, { text: 'Name a primary colour of light', category: 'science', answers: [{ canonical: 'Red', provisionalTier: 0 }, { canonical: 'Green', provisionalTier: 0 }, { canonical: 'Blue', provisionalTier: 1 }] });
+  const ai = fakeAi(prompt => {
+    const key = name => (prompt.match(new RegExp(`Key (q\\d): "${name}`)) || [])[1];
+    return { results: [
+      { key: key('Name a planet'), verdict: 'fix', confidence: 'high', wrong_answers: ['Pluto', 'Earth'], doubtful_answers: [], missing_answers: ['Venus', 'Ceres'], tier_notes: 'Earth should be Copper', wording_notes: '', reason: 'Tiers are off.' },
+      { key: key('Name a primary colour'), verdict: 'approve', confidence: 'high', wrong_answers: [], missing_answers: [], reason: 'Fine.' },
+    ] };
+  });
+  const r = await runChecker(db, { gemini: ai }, { only: 'questions' });
+  assertEquals([r.questions.checked, r.questions.autoRejected], [3, 1]);
+
+  assertEquals((await getQuestion(db, dup.id)).status, 'rejected');
+  assertEquals((await check(db, 'question', dup.id)).acted, 'rejected');
+  assertEquals((await getQuestion(db, good.id)).status, 'pending', 'never approved by the bot');
+
+  const g = await check(db, 'question', good.id);
+  assertEquals(g.verdict, 'fix');
+  assertEquals(g.details.ai.wrong, ['Earth'], 'only answers really on the question count as wrong');
+  assertEquals(g.details.ai.missing, ['Ceres'], 'answers it already has are not missing');
+  const t = await check(db, 'question', thin.id);
+  assertEquals(t.verdict, 'fix', 'the AI said approve, but it has too few answers');
+  assert(t.details.rules.some(x => x.includes('Only 3 answers')));
+  assertEquals(ai.calls.length, 1, 'both questions in one AI call');
+
+  // A duplicate with more answers than the live question may be meant to replace it: an editor decides.
+  const richer = await createQuestion(db, { text: 'Name a country in Europe', category: 'geography', answers: tiered(['Austria', 'Belgium', 'Croatia', 'Denmark', 'Estonia', 'France', 'Germany', 'Hungary', 'Ireland', 'Latvia', 'Malta']) });
+  const ai2 = fakeAi(() => ({ results: [{ key: 'q1', verdict: 'approve', confidence: 'high', wrong_answers: [], missing_answers: [], reason: 'Fine.' }] }));
+  const r2 = await runChecker(db, { gemini: ai2 }, { only: 'questions' });
+  assertEquals(r2.questions.autoRejected, 0);
+  assertEquals((await getQuestion(db, richer.id)).status, 'pending');
+  const rc = await check(db, 'question', richer.id);
+  assertEquals([rc.verdict, rc.acted], ['fix', null]);
+  assert(rc.details.rules.some(x => x.includes('which has 8 answers; this one has 11')));
+
+  assertEquals((await runChecker(db, { gemini: ai }, { only: 'questions' })).questions.checked, 0, 'unchanged questions are skipped');
+});
+
+// ---------------------------------------------------------------- live question health
+Deno.test('a correct answer players keep typing is reported once; dismissing it keeps it quiet', async () => {
+  const db = await createTestDb();
+  const editor = await makeUser(db, 'editor');
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  await typed(db, q, 'Lesotho', 7);
+  await typed(db, q, 'Laos', 2);
+  const r = await runChecker(db, {}, { only: 'health' });
+  assertEquals([r.health.flagged, r.health.reported], [1, 1]);
+  const [report] = await listReviewItems(db, { kind: 'reported_question' });
+  assertEquals(report.question_id, q);
+  assertEquals(report.payload.reasons.length, 1);
+  assertStringIncludes(report.payload.reasons[0].text, 'Lesotho');
+  assertEquals(report.bot.verdict, 'needs_work');
+
+  assertEquals((await runChecker(db, {}, { only: 'health' })).health.reported, 0, 'not raised twice');
+  assertEquals((await listReviewItems(db, { kind: 'reported_question' })).length, 1);
+
+  const res = await handleAdmin(db, editor, { action: 'resolveReported', itemId: report.id, decision: 'dismiss' });
+  assertEquals(res.status, 200);
+  await runChecker(db, {}, { only: 'health' });
+  assertEquals((await listReviewItems(db, { kind: 'reported_question' })).length, 0, 'a dismissed report is not raised again');
+
+  // The answer gets dealt with: the question is fine again.
+  await db.query(`update question_review_queue set status = 'rejected' where kind = 'unrecognised_answer' and question_id = $1`, [q]);
+  const r2 = await runChecker(db, {}, { only: 'health' });
+  assertEquals(r2.health.cleared, 1);
+  assertEquals((await check(db, 'health', q)).verdict, 'healthy');
+});
+
+Deno.test('sending a reported question back for review takes it out of play', async () => {
+  const db = await createTestDb();
+  const editor = await makeUser(db, 'editor');
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  await typed(db, q, 'Lesotho', 9);
+  await runChecker(db, {}, { only: 'health' });
+  const [report] = await listReviewItems(db, { kind: 'reported_question' });
+  const res = await handleAdmin(db, editor, { action: 'resolveReported', itemId: report.id, decision: 'review' });
+  assertEquals(res.status, 200);
+  assertEquals((await getQuestion(db, q)).status, 'reviewing');
+  const again = await handleAdmin(db, editor, { action: 'resolveReported', itemId: report.id, decision: 'review' });
+  assertEquals(again.status, 409);
+  const page = await handleAdmin(db, editor, { action: 'getQuestion', id: q });
+  assertEquals(page.body.result.bot.health.verdict, 'needs_work');
+});
+
+// ---------------------------------------------------------------- the run
+Deno.test('turned off, the checker does nothing; every run is logged', async () => {
+  const db = await createTestDb();
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  const mash = await typed(db, q, 'asdf');
+  await db.query(`update scoring_config set value = value || '{"enabled": false}' where key = 'checker'`);
+  assertEquals((await runChecker(db, {})).status, 'skipped');
+  assertEquals((await item(db, mash)).status, 'open');
+
+  await db.query(`update scoring_config set value = value || '{"enabled": true}' where key = 'checker'`);
+  const r = await runChecker(db, {});
+  assertEquals(r.status, 'succeeded');
+  const { rows } = await db.query(`select details from admin_actions where action = 'checker_run'`);
+  assertEquals(rows.length, 1);
+  assertEquals(rows[0].details.answers.autoRejected, 1);
+  const [it] = await listReviewItems(db, { kind: 'unrecognised_answer', status: 'rejected' });
+  assertEquals(it.bot.acted, 'rejected');
+});

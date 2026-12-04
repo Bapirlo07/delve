@@ -26,8 +26,14 @@ export async function listReviewItems(db, { kind = null, status = 'open', questi
   const lim = Math.min(200, Math.max(1, Math.trunc(Number(limit)) || 50));
   const off = Math.max(0, Math.trunc(Number(offset)) || 0);
   const { rows } = await db.query(
-    `select r.id, r.kind, r.status, r.question_id, q.text as question, r.normalized, r.sample_text, r.occurrences, r.payload, r.created_at
+    `select r.id, r.kind, r.status, r.question_id, q.text as question, r.normalized, r.sample_text, r.occurrences, r.payload, r.created_at,
+            case when b.verdict is null then null else
+              json_build_object('verdict', b.verdict, 'confidence', b.confidence, 'summary', b.summary, 'details', b.details,
+                                'acted', b.acted, 'model', b.model, 'checked_at', b.checked_at) end as bot
        from question_review_queue r left join questions q on q.id = r.question_id
+       left join bot_checks b on (r.kind = 'unrecognised_answer' and b.target_type = 'answer' and b.target_id = r.id::text)
+                              or (r.kind = 'generated_question' and b.target_type = 'question' and b.target_id = r.question_id::text)
+                              or (r.kind = 'reported_question' and b.target_type = 'health' and b.target_id = r.question_id::text)
       ${where.length ? 'where ' + where.join(' and ') : ''}
       order by r.occurrences desc, r.created_at, r.id limit ${add(lim)} offset ${add(off)}`, params);
   return rows;
