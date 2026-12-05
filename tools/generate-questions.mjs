@@ -10,7 +10,7 @@
 // Needs GEMINI_API_KEY (and SUPABASE_DB_URL unless --local). GEMINI_MODEL pins a model.
 
 import postgres from 'npm:postgres@4.2.0';
-import { fromPostgresJs } from '../engine/db.js';
+import { fromPostgresJs, postgresOptions } from '../engine/db.js';
 import { createGemini } from '../engine/gemini.js';
 import { createClient } from '../engine/wikidata.js';
 import { runBatch, processQueuedJobs } from '../engine/ai-generation.js';
@@ -36,7 +36,7 @@ if (args.includes('--local')) {
     console.log('SUPABASE_DB_URL is not set; no AI batches run. Use --local for a dry run.');
     Deno.exit(0);
   }
-  db = fromPostgresJs(postgres(url, { max: 1, prepare: false, onnotice: () => {} }));
+  db = fromPostgresJs(postgres(url, postgresOptions({ max: 1, prepare: false, onnotice: () => {} })));
 }
 
 const repo = Deno.env.get('GITHUB_SERVER_URL') && Deno.env.get('GITHUB_REPOSITORY')

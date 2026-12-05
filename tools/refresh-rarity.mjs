@@ -10,7 +10,7 @@
 
 import postgres from 'npm:postgres@4.2.0';
 import { refreshRarity } from '../engine/rarity.js';
-import { fromPostgresJs } from '../engine/db.js';
+import { fromPostgresJs, postgresOptions } from '../engine/db.js';
 import { pruneRateLimits } from '../engine/rate-limit.js';
 
 const url = Deno.env.get('SUPABASE_DB_URL');
@@ -18,7 +18,7 @@ if (!url) {
   console.error('Set SUPABASE_DB_URL to your database connection string.');
   Deno.exit(2);
 }
-const db = fromPostgresJs(postgres(url, { max: 1, prepare: false, onnotice: () => {} }));
+const db = fromPostgresJs(postgres(url, postgresOptions({ max: 1, prepare: false, onnotice: () => {} })));
 try {
   const done = await refreshRarity(db, { log: m => console.log(m) });
   const observed = done.filter(d => d.method === 'observed').length;

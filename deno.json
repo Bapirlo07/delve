@@ -1,6 +1,6 @@
 {
   "tasks": {
-    "test": "deno test --allow-read --allow-env tests/",
+    "test": "deno test --allow-read --allow-env --allow-net=127.0.0.1 tests/",
     "seed": "deno run --allow-read --allow-write --allow-env tools/seed.mjs",
     "import-wikidata": "deno run --allow-net --allow-read --allow-write --allow-env tools/import-wikidata.mjs",
     "refresh-rarity": "deno run --allow-net --allow-read --allow-env tools/refresh-rarity.mjs",

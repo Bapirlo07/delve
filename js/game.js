@@ -413,9 +413,9 @@
       // be reached, the player can try again: resending is safe, because the server keeps the
       // first answer it received for a prompt and returns that.
       let r = await serverJudge(p, raw);
-      while (!r && !me.cancelled && await askRetry()) r = await serverJudge(p, raw);
+      while (r.error && !me.cancelled && await askRetry(r.error)) r = await serverJudge(p, raw);
       if (me.cancelled) return;
-      if (r) ({ hit, finds } = r); else lost = true;
+      if (r.error) lost = true; else ({ hit, finds } = r);
     } else {
       hit = raw ? judge(p, raw) : null;
     }
@@ -478,18 +478,28 @@
         hit: ok ? { display: r.result.display, tier: r.result.tier, pts: r.result.points } : null,
         finds: Array.isArray(r.finds) ? r.finds.map(f => ({ d: String(f.answer), tier: Math.min(3, Math.max(0, f.tier | 0)) })) : [],
       };
-    } catch {
-      return null;
+    } catch (e) {
+      return { error: e };
     } finally {
       ui.err.textContent = '';
     }
   }
 
+  // What went wrong, in words: only a failed request is "no connection"; the server's own
+  // refusals say what they are.
+  function problem(e) {
+    if (!e || e.code === 'network') return { title: 'No connection', text: 'Your answer couldn\'t reach the dungeon.' };
+    if (e.code === 'challenge_closed') return { title: 'Day is over', text: 'Today\'s delve ended at midnight (UTC) before this answer arrived.' };
+    if (e.status === 429) return { title: 'Too fast', text: 'The dungeon needs a moment. Try again in a few seconds.' };
+    return { title: 'Not checked', text: `The dungeon couldn't check this answer: ${e.message || 'server error'}.` };
+  }
+
   // Asks whether to try sending the answer again. Resolves true for Try again, false for Skip.
-  function askRetry() {
+  function askRetry(error) {
+    const why = problem(error);
     ui.play.classList.add('showing-reveal');
-    ui.reveal.innerHTML = `<div class="verdict"><span class="badge t-miss">${Pix.icon('miss')}No connection</span></div>
-      <p class="you muted">Your answer couldn't reach the dungeon.</p>`;
+    ui.reveal.innerHTML = `<div class="verdict"><span class="badge t-miss">${Pix.icon('miss')}${esc(why.title)}</span></div>
+      <p class="you muted">${esc(why.text)}</p>`;
     return new Promise(resolve => {
       const again = document.createElement('button');
       again.className = 'btn btn-main btn-continue';
@@ -508,7 +518,7 @@
     ui.play.classList.add('showing-reveal');
     let head;
     if (lost) {
-      head = `<div class="verdict"><span class="badge t-miss">${Pix.icon('miss')}No connection</span></div>
+      head = `<div class="verdict"><span class="badge t-miss">${Pix.icon('miss')}Not checked</span></div>
         <p class="you muted">This answer wasn't checked, so it scores nothing.</p>`;
       ui.reveal.innerHTML = head;
       return;

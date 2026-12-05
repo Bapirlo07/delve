@@ -11,7 +11,7 @@
 // Exits with an error if any day couldn't be filled, after doing everything else.
 
 import postgres from 'npm:postgres@4.2.0';
-import { fromPostgresJs } from '../engine/db.js';
+import { fromPostgresJs, postgresOptions } from '../engine/db.js';
 import { scheduleAhead, lockDue, syncDailyFiles } from '../engine/scheduler.js';
 
 const url = Deno.env.get('SUPABASE_DB_URL');
@@ -21,7 +21,7 @@ if (!url) {
 }
 const force = Deno.args.includes('--force');
 const DAILY = new URL('../data/daily/', import.meta.url);
-const db = fromPostgresJs(postgres(url, { max: 1, prepare: false, onnotice: () => {} }));
+const db = fromPostgresJs(postgres(url, postgresOptions({ max: 1, prepare: false, onnotice: () => {} })));
 let unfilled = [];
 try {
   for (const r of await scheduleAhead(db)) {
