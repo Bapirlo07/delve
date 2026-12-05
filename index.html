@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;700&family=Silkscreen&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=14">
+  <link rel="stylesheet" href="css/style.css?v=15">
 </head>
 <body>
   <div class="app home" id="app">
@@ -33,20 +33,20 @@
       <div class="screen" id="screenHome">
         <header class="brand">
           <h1 class="logo" id="logo" aria-label="Delve">Delve</h1>
-          <p class="tag">A daily trivia descent. Rarer answers take you deeper.</p>
+          <p class="tag">A daily trivia descent. <b>Rarer answers</b> take you deeper.</p>
         </header>
         <div class="menu">
           <button class="btn btn-main" id="btnDaily">
             <span class="btn-label">Today's delve</span>
             <small id="dailySub">7 prompts · 25 seconds each</small>
           </button>
-          <button class="btn" id="btnPractice">
+          <button class="btn btn-teal" id="btnPractice">
             <span class="btn-label">Practice delve</span>
             <small>Fresh prompts, any time</small>
           </button>
-          <button class="btn btn-quiet" id="btnRaid">
+          <button class="btn btn-raid" id="btnRaid">
             <span class="btn-label">Raid mode</span>
-            <span class="chip">Soon</span>
+            <small>Delve with friends · 2 to 8</small>
           </button>
         </div>
         <div class="stats">
@@ -100,6 +100,13 @@
           <button class="btn btn-quiet" id="btnHome">Back to the entrance</button>
         </div>
       </div>
+
+      <!-- Raid mode: the screens are filled in by js/raid.js -->
+      <div class="screen raid" id="screenRaid" hidden></div>
+      <div class="screen raid" id="screenRaidLobby" hidden></div>
+      <div class="screen raid" id="screenRaidRound" hidden></div>
+      <div class="screen raid" id="screenRaidReveal" hidden></div>
+      <div class="screen raid" id="screenRaidFinal" hidden></div>
     </section>
   </div>
 
@@ -128,10 +135,10 @@
   </dialog>
 
   <dialog id="dlgLeave">
-    <h2>Leave this delve?</h2>
-    <p class="muted">Your progress on this run will be lost.</p>
+    <h2 id="dlgLeaveTitle">Leave this delve?</h2>
+    <p class="muted" id="dlgLeaveText">Your progress on this run will be lost.</p>
     <form method="dialog" class="menu menu-row">
-      <button class="btn" value="stay">Keep delving</button>
+      <button class="btn" value="stay" id="dlgLeaveStay">Keep delving</button>
       <button class="btn btn-danger" value="leave">Leave</button>
     </form>
   </dialog>
@@ -146,7 +153,8 @@
   <script src="js/scene.js?v=4"></script>
   <script src="js/viewport.js"></script>
   <script src="js/config.js"></script>
-  <script src="js/online.js"></script>
-  <script src="js/game.js?v=8.1"></script>
+  <script src="js/online.js?v=2"></script>
+  <script src="js/game.js?v=9"></script>
+  <script src="js/raid.js?v=1"></script>
 </body>
 </html>

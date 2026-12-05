@@ -124,5 +124,14 @@
     available: () => enabled && navigator.onLine !== false,
     today: () => call('daily', { action: 'today' }, 6000),
     submit: ({ challengeId, questionId, answer }) => call('daily', { action: 'submit', challengeId, questionId, answer }, 8000),
+    // Raid: every call returns the room's state as this player may see it.
+    raid: {
+      create: ({ name, hero }) => call('raid', { action: 'create', name, hero }, 8000),
+      join: ({ code, name, hero }) => call('raid', { action: 'join', code, name, hero }, 8000),
+      leave: roomId => call('raid', { action: 'leave', roomId }, 6000),
+      start: roomId => call('raid', { action: 'start', roomId }, 10000),
+      tick: roomId => call('raid', { action: 'tick', roomId }, 5000),
+      submit: ({ roomId, roundId, answer }) => call('raid', { action: 'submit', roomId, roundId, answer }, 8000),
+    },
   };
 })();

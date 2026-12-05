@@ -81,7 +81,7 @@ npx supabase@latest functions deploy raid --use-api
    npx supabase@latest functions deploy daily --use-api --no-verify-jwt
    ```
 
-The game signs each device in anonymously the first time it's needed; players never see a sign-in. It plays the daily through the server once the daily Action has scheduled and locked today's challenge, and falls back to the offline daily otherwise. `deno task game-dev` runs the game locally against the real daily code, with no Supabase project.
+The game signs each device in anonymously the first time it's needed; players never see a sign-in. It plays the daily through the server once the daily Action has scheduled and locked today's challenge, and falls back to the offline daily otherwise. `deno task game-dev` runs the game locally against the real daily and Raid code, with no Supabase project.
 
 ## 6. Make yourself an admin
 
