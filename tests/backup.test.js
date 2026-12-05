@@ -87,3 +87,19 @@ Deno.test('restoring refuses a project whose categories are numbered differently
   await assertRejects(() => restoreBackup(dst, backup), Error, 'numbered differently');
   assertEquals(await count(dst, 'questions'), 0, 'nothing is restored');
 });
+
+Deno.test('a backup made after a Raid restores; the Raid room itself is left out', async () => {
+  const { createRoom, joinRoom, startRaid } = await import('../engine/raid.js');
+  const src = await seeded();
+  const host = crypto.randomUUID();
+  const { roomId, code } = await createRoom(src, { hostId: host, displayName: 'Host' });
+  await joinRoom(src, { code, playerId: crypto.randomUUID(), displayName: 'Guest' });
+  await startRaid(src, { roomId, playerId: host });
+  assertEquals((await src.query(`select count(*)::int as n from question_usage where raid_room_id = $1`, [roomId])).rows[0].n, 7);
+
+  const backup = JSON.parse(JSON.stringify(await createBackup(src)));
+  assert(backup.tables.question_usage.every(u => u.raid_room_id === null));
+  const dst = await createTestDb();
+  await restoreBackup(dst, backup);
+  assertEquals((await dst.query(`select count(*)::int as n from question_usage where context = 'raid'`)).rows[0].n, 7, 'the Raid uses still count for the cooldown');
+});
