@@ -5,7 +5,7 @@ import { createTestDb } from './helpers/db.js';
 import { createQuestion, setStatus, approveQuestion } from '../engine/question-bank.js';
 import { scheduleDay, currentDay, addDays } from '../engine/scheduler.js';
 import {
-  createRoom, joinRoom, leaveRoom, startRaid, advance, raidState, expireRooms, pickRaidQuestions, RaidError,
+  createRoom, joinRoom, leaveRoom, startRaid, setLives, advance, raidState, expireRooms, pickRaidQuestions, RaidError,
 } from '../engine/raid.js';
 import { handleRaid } from '../engine/raid-api.js';
 
@@ -80,7 +80,7 @@ Deno.test('two players get the same prompt, the same timer and the same rules', 
   assertEquals(a.round.text, b.round.text);
   assertEquals([a.round.startsAt, a.round.endsAt], [b.round.startsAt, b.round.endsAt]);
   assertEquals(a.rules, b.rules);
-  assertEquals(a.rules, { rounds: 7, seconds: 25, loneFindBonus: 15, revealSeconds: 8 });
+  assertEquals(a.rules, { rounds: 7, seconds: 25, loneFindBonus: 15, revealSeconds: 8, lives: 3 });
   assertEquals((Date.parse(a.round.endsAt) - Date.parse(a.round.startsAt)) / 1000, 25);
   assertEquals([a.round.position, a.round.of, a.round.phase], [1, 7, 'countdown']);
 });
@@ -307,7 +307,7 @@ Deno.test('scoring is locked from the whole population when a round opens, and r
   const { rows: [round] } = await db.query('select scoring from raid_rounds where id = $1', [s.round.roundId]);
   assert(round.scoring.tiers && Object.keys(round.scoring.tiers).length === 8, 'scoring not locked when the round opened');
   await db.query(`update scoring_config set value = value || '{"seconds": 60, "lone_find_bonus": 50}' where key = 'raid'`);
-  assertEquals((await tick(db, r, r.host)).rules, { rounds: 7, seconds: 25, loneFindBonus: 15, revealSeconds: 8 });
+  assertEquals((await tick(db, r, r.host)).rules, { rounds: 7, seconds: 25, loneFindBonus: 15, revealSeconds: 8, lives: 3 });
 });
 
 Deno.test('a player who drops out shows as disconnected, the round waits for the timer, and they can come back', async () => {
@@ -493,4 +493,75 @@ Deno.test('a round\'s clock starts once its scoring is locked', async () => {
     `select extract(epoch from r.started_at - clock_timestamp())::float as ahead from raid_rounds r
       join raid_rooms rm on rm.id = r.room_id where rm.id = $1`, [r.roomId]);
   assert(x.ahead > 1 && x.ahead <= 3, `the countdown should still be running (${x.ahead} s left)`);
+});
+
+// ---------------------------------------------------------------- lives
+// Plays the current round: each entry of `moves` is [playerId, answer] (answer null = no answer).
+// Returns the revealed state.
+async function playRound(db, r, moves) {
+  const s = await tick(db, r, r.host);
+  await wait(db, r.roomId, 4);
+  const answers = await answersOf(db, s.round.questionId);
+  for (const [p, a] of moves) if (a != null) await submit(db, r, p, s.round.roundId, a === 'right' ? answers[2] : a);
+  let st = await tick(db, r, r.host);
+  if (st.round.phase !== 'revealed') { await wait(db, r.roomId, 30); st = await tick(db, r, r.host); }
+  assertEquals(st.round.phase, 'revealed');
+  return st;
+}
+const nextRound = async (db, r) => { await wait(db, r.roomId, 9); return tick(db, r, r.host); };
+const livesOf = st => Object.fromEntries(st.players.map(p => [p.name, p.lives]));
+
+Deno.test('the host chooses 1 to 5 lives in the lobby; everyone starts with them', async () => {
+  const db = await setup();
+  const r = await room(db, 1);
+  assertEquals((await tick(db, r, r.host)).rules.lives, 3, 'three by default');
+  const notHost = await handleRaid(db, r.players[1], { action: 'lives', roomId: r.roomId, lives: 2 });
+  assertEquals([notHost.status, notHost.body.error.code], [403, 'not_host']);
+  for (const bad of [0, 6, 2.5, 'x']) {
+    assertEquals((await handleRaid(db, r.host, { action: 'lives', roomId: r.roomId, lives: bad })).body.error.code, 'invalid_lives');
+  }
+  const ok = await handleRaid(db, r.host, { action: 'lives', roomId: r.roomId, lives: 2 });
+  assertEquals([ok.status, ok.body.state.rules.lives], [200, 2]);
+  assertEquals((await tick(db, r, r.players[1])).rules.lives, 2, 'the others see it');
+  await startRaid(db, { roomId: r.roomId, playerId: r.host });
+  const st = await tick(db, r, r.host);
+  assertEquals(livesOf(st), { Host: 2, P1: 2 });
+  assertEquals((await handleRaid(db, r.host, { action: 'lives', roomId: r.roomId, lives: 5 })).body.error.code, 'already_started');
+});
+
+Deno.test('a wrong or missing answer costs a life; a player out of lives watches and keeps their steps', async () => {
+  const db = await setup();
+  const r = await room(db, 2);
+  await setLives(db, { roomId: r.roomId, playerId: r.host, lives: 1 });
+  await startRaid(db, { roomId: r.roomId, playerId: r.host });
+  const [host, p1, p2] = r.players;
+
+  // Round 1: the host is right, P1 is wrong, P2 doesn't answer.
+  let st = await playRound(db, r, [[host, 'right'], [p1, 'nothing like it'], [p2, null]]);
+  assertEquals(livesOf(st), { Host: 1, P1: 0, P2: 0 });
+  assertEquals(st.players.filter(p => p.out).map(p => p.name), ['P1', 'P2']);
+  const p1Points = st.players.find(p => p.name === 'P1').points;
+
+  // Round 2: P1 and P2 can't answer, and the round closes as soon as the host has.
+  st = await nextRound(db, r);
+  await wait(db, r.roomId, 4);
+  const refused = await submit(db, r, p1, st.round.roundId, 'anything');
+  assertEquals([refused.status, refused.body.error.code], [409, 'out_of_lives']);
+  const answers = await answersOf(db, st.round.questionId);
+  const done = await submit(db, r, host, st.round.roundId, answers[1]);
+  assertEquals(done.body.state.round.phase, 'revealed', 'nobody waits for players who are out');
+  assertEquals(done.body.state.results.map(x => x.name), ['Host'], 'players who are out get no timeout');
+  assertEquals(done.body.state.players.find(p => p.name === 'P1').points, p1Points, 'they keep their steps');
+  assertEquals(livesOf(done.body.state).Host, 1);
+});
+
+Deno.test('when everyone is out of lives the Raid ends early', async () => {
+  const db = await setup();
+  const r = await room(db, 1);
+  await setLives(db, { roomId: r.roomId, playerId: r.host, lives: 1 });
+  await startRaid(db, { roomId: r.roomId, playerId: r.host });
+  const st = await playRound(db, r, [[r.host, 'wrong one'], [r.players[1], null]]);
+  assert(st.players.every(p => p.out));
+  const end = await nextRound(db, r);
+  assertEquals([end.status, end.round.position], ['finished', 1]);
 });

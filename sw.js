@@ -1,17 +1,17 @@
 // Offline support: the app shell is cached; question files are fetched fresh when online.
-const CACHE = 'delve-v18';
+const CACHE = 'delve-v19';
 const SHELL = [
   './',
   './index.html',
-  './css/style.css?v=15',
+  './css/style.css?v=16',
   './js/questions.js',
   './js/pixel.js',
   './js/audio.js',
   './js/scene.js?v=4',
   './js/viewport.js',
-  './js/online.js?v=2',
+  './js/online.js?v=3',
   './js/game.js?v=9',
-  './js/raid.js?v=1',
+  './js/raid.js?v=2',
   './engine/normalize.js',
   './engine/match.js',
   './manifest.webmanifest',
