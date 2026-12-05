@@ -3,6 +3,7 @@
   "specifiers": {
     "jsr:@std/assert@1": "1.0.19",
     "jsr:@std/internal@^1.0.12": "1.0.14",
+    "npm:@electric-sql/pglite-socket@0.3.1": "0.3.1_@electric-sql+pglite@0.6.1_@electric-sql+pglite-age@0.1.1_@electric-sql+pglite-pg_hashids@0.1.1_@electric-sql+pglite-pg_ivm@0.1.1_@electric-sql+pglite-pg_textsearch@0.1.1_@electric-sql+pglite-pg_uuidv7@0.1.1_@electric-sql+pglite-pgtap@0.1.1_@electric-sql+pglite-pgvector@0.1.1",
     "npm:@electric-sql/pglite@0.6.1": "0.6.1",
     "npm:postgres@*": "4.2.0",
     "npm:postgres@4.2.0": "4.2.0"
@@ -19,6 +20,62 @@
     }
   },
   "npm": {
+    "@electric-sql/pglite-age@0.1.1_@electric-sql+pglite@0.6.1": {
+      "integrity": "sha512-Atxqgop0vWLYw/K5rtHXKg8oKiPpNbe0PzNYD8Tk23BOyo9hVIgYRDMmeI2SJRZBO3KWS/Sx2ueW2Yvwn3yKFg==",
+      "dependencies": [
+        "@electric-sql/pglite"
+      ]
+    },
+    "@electric-sql/pglite-pg_hashids@0.1.1_@electric-sql+pglite@0.6.1": {
+      "integrity": "sha512-g5SyNkQbyYaAHuzsb4jlZJloxnTCHu+0jeb4wcPvI7zxUDkWz3vJ/S6aF4cSLl4TXESA9wh0sUVk61tBPhPuFg==",
+      "dependencies": [
+        "@electric-sql/pglite"
+      ]
+    },
+    "@electric-sql/pglite-pg_ivm@0.1.1_@electric-sql+pglite@0.6.1": {
+      "integrity": "sha512-mFFrd4dytfgdzoLEHxQojpaht3fitGUV85abPP7RExHkll8IY5MgmRcc/ZTSHnsq4BpirJblMdU/0eLO4Mhlkw==",
+      "dependencies": [
+        "@electric-sql/pglite"
+      ]
+    },
+    "@electric-sql/pglite-pg_textsearch@0.1.1_@electric-sql+pglite@0.6.1": {
+      "integrity": "sha512-fRmDvk1lOFbGfpNsbnqLUvisw+Ee9aQnRZxA4kuy0uYrGpV9nVJXlWKImW+mtnEOk9dIKm6pVi2s5YemEl8TzQ==",
+      "dependencies": [
+        "@electric-sql/pglite"
+      ]
+    },
+    "@electric-sql/pglite-pg_uuidv7@0.1.1_@electric-sql+pglite@0.6.1": {
+      "integrity": "sha512-OBHodg1yCzhw/zsC7ZbdmX/e0+vERbkTIhl/JAIme+KrKH2j40sp0tD/4weYUepQ8HQGaujee8Mg33heMnvPJA==",
+      "dependencies": [
+        "@electric-sql/pglite"
+      ]
+    },
+    "@electric-sql/pglite-pgtap@0.1.1_@electric-sql+pglite@0.6.1": {
+      "integrity": "sha512-RSUMvvgUP6LlsGvoja/HR2YeZbZ+HP2C3pASBMpV3wZayBonSPxCGOmHY9bx14SYswWp40Y+eJRrVdE+XZEZmQ==",
+      "dependencies": [
+        "@electric-sql/pglite"
+      ]
+    },
+    "@electric-sql/pglite-pgvector@0.1.1_@electric-sql+pglite@0.6.1": {
+      "integrity": "sha512-9TbcAjBrasPAR1mt80CSZPtFR4aBzfh8SHsCPOF3BHdl9DwSssn8zlZBi0ZfYpO9ExWOsGeqPKh5vjn2a6yeAg==",
+      "dependencies": [
+        "@electric-sql/pglite"
+      ]
+    },
+    "@electric-sql/pglite-socket@0.3.1_@electric-sql+pglite@0.6.1_@electric-sql+pglite-age@0.1.1_@electric-sql+pglite-pg_hashids@0.1.1_@electric-sql+pglite-pg_ivm@0.1.1_@electric-sql+pglite-pg_textsearch@0.1.1_@electric-sql+pglite-pg_uuidv7@0.1.1_@electric-sql+pglite-pgtap@0.1.1_@electric-sql+pglite-pgvector@0.1.1": {
+      "integrity": "sha512-DxqHbwPHe8oxgRtOe23YfIDj9o5BtVyO4lYwwRtzyUjAdHh3K+vBmUaFZITFY+zcmrGV0mYrpoD8DbZasKoe0w==",
+      "dependencies": [
+        "@electric-sql/pglite",
+        "@electric-sql/pglite-age",
+        "@electric-sql/pglite-pg_hashids",
+        "@electric-sql/pglite-pg_ivm",
+        "@electric-sql/pglite-pg_textsearch",
+        "@electric-sql/pglite-pg_uuidv7",
+        "@electric-sql/pglite-pgtap",
+        "@electric-sql/pglite-pgvector"
+      ],
+      "bin": true
+    },
     "@electric-sql/pglite@0.6.1": {
       "integrity": "sha512-vdKk6mgzw8uqouCyPa20eNhPafF1OI5LXTvdWBj2plJhDHT2j5ohDdVdZUClJrWwU5MZZB018z68qZec/JmjRw=="
     },
