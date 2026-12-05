@@ -564,4 +564,9 @@ Deno.test('when everyone is out of lives the Raid ends early', async () => {
   assert(st.players.every(p => p.out));
   const end = await nextRound(db, r);
   assertEquals([end.status, end.round.position], ['finished', 1]);
+  // Only the question that was played still counts as used in a Raid.
+  const { rows } = await db.query(
+    `select u.question_id from question_usage u join raid_room_questions rq on rq.question_id = u.question_id
+      where rq.room_id = $1 and u.context = 'raid'`, [r.roomId]);
+  assertEquals(rows.map(x => x.question_id), [st.round.questionId]);
 });

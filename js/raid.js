@@ -481,7 +481,8 @@
           !ok && lives(x.playerId) != null ? h('span', { class: 'life-lost' }, lives(x.playerId) === 0 ? 'Out of lives!' : '−1 life') : null));
     });
     const standings = [...active(st)].sort((a, b) => total(b) - total(a));
-    const last = round.position >= round.of;
+    // The last reveal: round 7 of 7, or nobody left with a life (the Raid ends after this one).
+    const last = round.position >= round.of || active(st).every(p => p.out);
     const bar = h('div', { class: 'drain', 'aria-hidden': 'true' }, h('i', {}));
     const count = h('b', {}, '');
     el.replaceChildren(

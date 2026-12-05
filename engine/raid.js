@@ -150,11 +150,15 @@ export async function createRoom(db, { hostId: rawHostId, displayName, hero }) {
   return db.transaction(async tx => {
     await lockRooms(tx, await otherRooms(tx, hostId, null));
     await leaveOthers(tx, hostId, null);
+    // The default lives are stored with the room, so the lobby shows them without reading the
+    // config on every tick; the host can change them before the start.
+    const cfg = await raidConfig(tx);
     for (let attempt = 0; attempt < 20; attempt++) {
       const code = randomCode();
       // The code is unique among open rooms only; a clash just means another try.
       const { rows: [room] } = await tx.query(
-        `insert into raid_rooms (code, host_id) values ($1, $2) on conflict do nothing returning id`, [code, hostId]);
+        `insert into raid_rooms (code, host_id, settings) values ($1, $2, $3) on conflict do nothing returning id`,
+        [code, hostId, JSON.stringify({ lives: cfg.lives })]);
       if (!room) continue;
       await tx.query(
         `insert into raid_participants (room_id, player_id, display_name, hero) values ($1, $2, $3, $4)`, [room.id, hostId, name, h]);
@@ -428,6 +432,16 @@ export async function advance(db, { roomId, playerId: rawPlayerId }) {
           await openRound(tx, roomId, round.position + 1, next.question_id, rules);
         } else {
           await tx.query(`update raid_rooms set status = 'finished', finished_at = now() where id = $1`, [roomId]);
+          // Ended early: the questions of rounds nobody saw weren't played, so they stop counting
+          // against the daily challenge (one Raid use each, the newest).
+          if (next) {
+            await tx.query(
+              `delete from question_usage where id in (
+                 select distinct on (u.question_id) u.id from question_usage u
+                   join raid_room_questions rq on rq.question_id = u.question_id
+                  where rq.room_id = $1 and rq.position > $2 and u.context = 'raid'
+                  order by u.question_id, u.id desc)`, [roomId, round.position]);
+          }
         }
         changed = true;
       }
@@ -469,7 +483,7 @@ export async function raidState(q, { roomId, playerId: rawPlayerId }) {
       rounds: settings.rounds ?? null, seconds: settings.seconds ?? null,
       loneFindBonus: settings.lone_find_bonus ?? null, revealSeconds: settings.reveal_seconds ?? null,
       // Chosen by the host in the lobby, else the default; fixed once the Raid starts.
-      lives: settings.lives ?? (await raidConfig(q)).lives,
+      lives: settings.lives ?? null,
     },
     players: people.map(p => ({
       playerId: p.player_id, name: p.display_name, hero: p.hero, connected: p.connected, left: p.left_at !== null,
