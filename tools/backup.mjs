@@ -10,7 +10,7 @@
 // Needs SUPABASE_DB_URL unless --local.
 
 import postgres from 'npm:postgres@4.2.0';
-import { fromPostgresJs } from '../engine/db.js';
+import { fromPostgresJs, postgresOptions } from '../engine/db.js';
 import { createBackup, restoreBackup } from '../engine/backup.js';
 import { createLocalDb } from './local-db.js';
 
@@ -27,7 +27,7 @@ if (args.includes('--local')) {
     console.log('SUPABASE_DB_URL is not set; nothing to back up. Use --local for a dry run.');
     Deno.exit(0);
   }
-  db = fromPostgresJs(postgres(url, { max: 1, prepare: false, onnotice: () => {}, connect_timeout: 15 }));
+  db = fromPostgresJs(postgres(url, postgresOptions({ max: 1, prepare: false, onnotice: () => {}, connect_timeout: 15 })));
 }
 
 try {

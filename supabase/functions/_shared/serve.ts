@@ -11,7 +11,7 @@
 // action, status, duration; never the request body), readable under Edge Functions > Logs.
 
 import postgres from 'npm:postgres@4.2.0';
-import { fromPostgresJs, withStatementTimeout } from '../../../engine/db.js';
+import { fromPostgresJs, postgresOptions, withStatementTimeout } from '../../../engine/db.js';
 
 // The small database interface the engine uses (engine/db.js).
 type Q = { query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> };
@@ -24,9 +24,9 @@ const allowed = (Deno.env.get('ALLOWED_ORIGINS') ?? '*').split(',').map(s => s.t
 
 let db: Db | null = null;
 // Every query runs in a transaction that first sets a 15-second limit for its statements.
-const database = (): Db => db ??= withStatementTimeout(fromPostgresJs(postgres(Deno.env.get('SUPABASE_DB_URL') ?? '', {
+const database = (): Db => db ??= withStatementTimeout(fromPostgresJs(postgres(Deno.env.get('SUPABASE_DB_URL') ?? '', postgresOptions({
   max: 3, prepare: false, onnotice: () => {}, connect_timeout: 10, idle_timeout: 20,
-})), '15s') as unknown as Db;
+}))), '15s') as unknown as Db;
 
 const SLOW_MS = 2000;
 function logLine(entry: Record<string, unknown>) {

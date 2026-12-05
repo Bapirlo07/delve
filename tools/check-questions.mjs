@@ -12,7 +12,7 @@
 // checks run. GEMINI_MODEL pins a model.
 
 import postgres from 'npm:postgres@4.2.0';
-import { fromPostgresJs } from '../engine/db.js';
+import { fromPostgresJs, postgresOptions } from '../engine/db.js';
 import { createGemini } from '../engine/gemini.js';
 import { processCheckerRuns } from '../engine/checker.js';
 import { createLocalDb } from './local-db.js';
@@ -36,7 +36,7 @@ if (args.includes('--local')) {
     console.log('SUPABASE_DB_URL is not set; nothing was checked. Use --local for a dry run.');
     Deno.exit(0);
   }
-  db = fromPostgresJs(postgres(url, { max: 1, prepare: false, onnotice: () => {} }));
+  db = fromPostgresJs(postgres(url, postgresOptions({ max: 1, prepare: false, onnotice: () => {} })));
 }
 
 const key = Deno.env.get('GEMINI_API_KEY');

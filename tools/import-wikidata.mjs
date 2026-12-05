@@ -15,7 +15,7 @@ import postgres from 'npm:postgres@4.2.0';
 import { CATEGORIES } from '../engine/wikidata-categories.js';
 import { createClient, buildCategory, WikidataError } from '../engine/wikidata.js';
 import { importCategory } from '../engine/wikidata-import.js';
-import { fromPostgresJs } from '../engine/db.js';
+import { fromPostgresJs, postgresOptions } from '../engine/db.js';
 import { createLocalDb } from './local-db.js';
 import { fileCache } from './file-cache.js';
 
@@ -51,7 +51,7 @@ if (flag('--local')) {
     console.error('Set SUPABASE_DB_URL to your database connection string, or use --local for a dry run.');
     Deno.exit(2);
   }
-  db = fromPostgresJs(postgres(url, { max: 1, prepare: false, onnotice: () => {} }));
+  db = fromPostgresJs(postgres(url, postgresOptions({ max: 1, prepare: false, onnotice: () => {} })));
 }
 
 const results = [];
