@@ -570,3 +570,23 @@ Deno.test('when everyone is out of lives the Raid ends early', async () => {
       where rq.room_id = $1 and u.context = 'raid'`, [r.roomId]);
   assertEquals(rows.map(x => x.question_id), [st.round.questionId]);
 });
+
+Deno.test('a Raid everyone leaves, or that goes idle, gives back the questions nobody saw', async () => {
+  const db = await setup();
+  const usesOf = async roomId => (await db.query(
+    `select question_id from question_usage where raid_room_id = $1 and context = 'raid'`, [roomId])).rows.map(x => x.question_id);
+
+  // Everyone leaves during round 1.
+  const a = await started(db, 1);
+  const first = (await tick(db, a, a.host)).round.questionId;
+  assertEquals((await usesOf(a.roomId)).length, 7);
+  await leaveRoom(db, { roomId: a.roomId, playerId: a.players[1] });
+  await leaveRoom(db, { roomId: a.roomId, playerId: a.host });
+  assertEquals(await usesOf(a.roomId), [first], 'only the round that opened still counts');
+
+  // Another goes idle during round 1 and is closed.
+  const b = await started(db, 1);
+  await db.query(`update raid_rooms set updated_at = now() - interval '2 hours' where id = $1`, [b.roomId]);
+  assertEquals(await expireRooms(db) >= 1, true);
+  assertEquals((await usesOf(b.roomId)).length, 1);
+});

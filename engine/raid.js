@@ -119,7 +119,17 @@ export async function expireRooms(db) {
         order by r.id for update skip locked)
      update raid_rooms r set status = 'abandoned', finished_at = now(), version = version + 1, updated_at = now()
        from stale where r.id = stale.id returning r.id`, [cfg.lobby_minutes, cfg.idle_minutes]);
+  for (const r of rows) await releaseUnplayed(db, r.id);
   return rows.length;
+}
+
+// A Raid that ends early (everyone out of lives, everyone gone, or idle) gives back the questions
+// of rounds that never opened: nobody saw them, so they shouldn't keep the daily from using them.
+export async function releaseUnplayed(q, roomId) {
+  await q.query(
+    `delete from question_usage u using raid_room_questions rq
+      where u.raid_room_id = $1 and u.context = 'raid' and rq.room_id = $1 and rq.question_id = u.question_id
+        and not exists (select 1 from raid_rounds r where r.room_id = $1 and r.position = rq.position)`, [roomId]);
 }
 
 // The other open rooms a player is in (normally none, at most one).
@@ -224,6 +234,7 @@ async function leaveTx(tx, roomId, playerId) {
   const rest = await activePlayers(tx, roomId);
   if (!rest.length) {
     await tx.query(`update raid_rooms set status = 'abandoned', finished_at = now() where id = $1`, [roomId]);
+    await releaseUnplayed(tx, roomId);
   } else if (room.host_id === playerId) {
     await tx.query('update raid_rooms set host_id = $2 where id = $1', [roomId, rest[0].player_id]);
   }
@@ -329,7 +340,8 @@ export async function startRaid(db, { roomId, playerId: rawPlayerId }) {
     await tx.query('update raid_participants set lives_left = $2 where room_id = $1 and left_at is null', [roomId, rules.lives]);
     for (const [i, id] of ids.entries()) {
       await tx.query('insert into raid_room_questions (room_id, position, question_id) values ($1, $2, $3)', [roomId, i + 1, id]);
-      await tx.query(`insert into question_usage (question_id, used_on, context) values ($1, (now() at time zone 'utc')::date, 'raid')`, [id]);
+      await tx.query(
+        `insert into question_usage (question_id, used_on, context, raid_room_id) values ($1, (now() at time zone 'utc')::date, 'raid', $2)`, [id, roomId]);
     }
     await openRound(tx, roomId, 1, ids[0], rules);
     await touch(tx, roomId);
@@ -432,16 +444,7 @@ export async function advance(db, { roomId, playerId: rawPlayerId }) {
           await openRound(tx, roomId, round.position + 1, next.question_id, rules);
         } else {
           await tx.query(`update raid_rooms set status = 'finished', finished_at = now() where id = $1`, [roomId]);
-          // Ended early: the questions of rounds nobody saw weren't played, so they stop counting
-          // against the daily challenge (one Raid use each, the newest).
-          if (next) {
-            await tx.query(
-              `delete from question_usage where id in (
-                 select distinct on (u.question_id) u.id from question_usage u
-                   join raid_room_questions rq on rq.question_id = u.question_id
-                  where rq.room_id = $1 and rq.position > $2 and u.context = 'raid'
-                  order by u.question_id, u.id desc)`, [roomId, round.position]);
-          }
+          if (next) await releaseUnplayed(tx, roomId);
         }
         changed = true;
       }
