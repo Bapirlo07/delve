@@ -183,11 +183,13 @@
   const hudOdo = Odometer($('#hudOdo'), 3);
   const resOdo = Odometer($('#resOdo'), 3);
 
+  // Shows one screen of the panel: 'home', 'play' or 'results', or any other screen by its id
+  // (the Raid screens). A screen with data-layout="play" gets the play layout too.
   function show(name) {
-    ['home', 'play', 'results'].forEach(k => { ui[k].hidden = k !== name; });
+    const el = ui[name] || document.getElementById(name);
+    document.querySelectorAll('#panel > .screen').forEach(s => { s.hidden = s !== el; });
     $('#app').classList.toggle('home', name === 'home');
-    $('#app').classList.toggle('play', name === 'play');
-    const el = ui[name];
+    $('#app').classList.toggle('play', name === 'play' || el.dataset.layout === 'play');
     el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter');
     $('#panel').scrollTop = 0;
   }
@@ -203,9 +205,12 @@
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const isTouch = window.matchMedia && window.matchMedia('(hover: none)').matches;
 
+  // Each layer of the dungeon has its own colour, which the panel's edge, the HUD and the pills pick up.
+  const LAYER_COLOURS = ['#e8915a', '#9fb4ff', '#5fd39a', '#ff6a3d', '#b08cff'];
   function setLayerHud(depth) {
     const li = Scene.layerIndex(depth);
     ui.hudLayer.textContent = li < 0 ? 'The Surface' : Scene.LAYERS[li].name;
+    $('#app').style.setProperty('--layer', li < 0 ? 'var(--amber)' : LAYER_COLOURS[li] || 'var(--amber)');
   }
   function floatText(text, cls = '') {
     const p = Scene.playerScreen();
@@ -588,7 +593,7 @@
 
     $('#resList').innerHTML = rec.results.map(r => {
       const id = r.tier >= 0 ? TIERS[r.tier].id : 'miss';
-      return `<li>${Pix.icon(id)}<div><small>${esc(r.q)}</small><b>${r.answer ? esc(r.display) : '<span class="muted">No answer</span>'}</b></div><span class="pts">${r.pts ? '+' + r.pts : '0'}</span></li>`;
+      return `<li class="t-${id}">${Pix.icon(id)}<div><small>${esc(r.q)}</small><b>${r.answer ? esc(r.display) : '<span class="muted">No answer</span>'}</b></div><span class="pts">${r.pts ? '+' + r.pts : '0'}</span></li>`;
     }).join('');
 
     $('#resTally').innerHTML = TIERS.map((t, i) => {
@@ -621,6 +626,7 @@
   }
 
   function goHome() {
+    if (window.DelveRaid) window.DelveRaid.close();
     if (run) { run.cancelled = true; run.cancelStart(); clearInterval(run.timer); }
     ui.play.classList.remove('entering', 'showing-reveal');
     [$('#btnDaily'), $('#btnPractice')].forEach(b => b.removeAttribute('aria-busy'));
@@ -637,7 +643,7 @@
   $('#btnPractice').addEventListener('click', () => { Sfx.click(); startRun('practice'); });
   $('#btnAgain').addEventListener('click', () => { Sfx.click(); startRun('practice'); });
   $('#btnHome').addEventListener('click', () => { Sfx.click(); goHome(); });
-  $('#btnRaid').addEventListener('click', () => { Sfx.click(); toast('Raid mode is coming soon'); });
+  $('#btnRaid').addEventListener('click', () => { Sfx.click(); Sfx.unlock(); window.DelveRaid.open(); });
   $('#btnHow').addEventListener('click', () => $('#dlgHow').showModal());
   $('#btnSettings').addEventListener('click', () => {
     $('#optSound').checked = settings.sound;
@@ -651,7 +657,7 @@
     store.set('motionOverride', settings.reducedMotion);
     applySettings();
   });
-  $('#btnLeave').addEventListener('click', () => $('#dlgLeave').showModal());
+  $('#btnLeave').addEventListener('click', () => leaveDialog('delve'));
   $('#dlgLeave').addEventListener('close', () => { if ($('#dlgLeave').returnValue === 'leave') goHome(); });
   $('#btnShare').addEventListener('click', async () => {
     if (!lastRecord) return;
@@ -681,8 +687,17 @@
     if (now - keyT > 40) { keyT = now; Sfx.key(); }
   });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && run && !ui.play.hidden && !$('#dlgLeave').open) { e.preventDefault(); $('#dlgLeave').showModal(); }
+    if (e.key === 'Escape' && run && !ui.play.hidden && !$('#dlgLeave').open) { e.preventDefault(); leaveDialog('delve'); }
   });
+
+  // The leave dialog, worded for a delve or a Raid.
+  function leaveDialog(kind) {
+    const raid = kind === 'raid';
+    $('#dlgLeaveTitle').textContent = raid ? 'Leave this Raid?' : 'Leave this delve?';
+    $('#dlgLeaveText').textContent = raid ? 'You can rejoin with the room code while the Raid lasts.' : 'Your progress on this run will be lost.';
+    $('#dlgLeaveStay').textContent = raid ? 'Keep raiding' : 'Keep delving';
+    $('#dlgLeave').showModal();
+  }
 
   function applySettings() {
     Sfx.enabled = settings.sound;
@@ -698,6 +713,12 @@
       applySettings();
     });
   }
+
+  // Shared with the Raid screens (js/raid.js).
+  window.DelveGame = {
+    show, toast, wait, esc, retrigger, flash, floatText, slab, setLayerHud, goHome, leaveDialog, isTouch,
+    hudOdo, settings, TIERS, SECONDS,
+  };
 
   // ---------- boot ----------
   Scene.init($('#scene'));
