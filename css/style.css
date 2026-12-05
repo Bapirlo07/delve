@@ -560,6 +560,30 @@ dialog .btn { margin-top: 12px; }
 .rank.r1 { color: var(--gold); } .rank.r2 { color: var(--silver); } .rank.r3 { color: var(--copper); }
 .raid .foot { margin-top: 16px; }
 
+/* lives */
+.t-rose { color: var(--rose); }
+.heart { display: inline-grid; line-height: 0; }
+.heart svg { fill: var(--rose); image-rendering: pixelated; }
+.heart.empty svg { fill: var(--stone-hi); }
+.hearts { display: inline-flex; align-items: center; gap: 2px; vertical-align: middle; }
+.hearts.out { font-family: var(--font-small); font-size: 9px; color: var(--miss); padding: 1px 4px; background: #241e2c; }
+.rule.lives b { color: var(--rose); }
+.rules { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.lives-pick { margin: 0 3px 8px; }
+.lives-pick .field-l { margin-top: 2px; }
+.lives-row { display: flex; gap: 8px; }
+.life-btn { display: grid; place-items: center; min-width: 44px; min-height: 44px; border: 0; padding: 0; background: var(--stone-2); box-shadow: 0 0 0 3px var(--line); cursor: pointer; }
+.life-btn[aria-checked="true"] { box-shadow: 0 0 0 3px var(--rose); background: #3a1a26; }
+.life-btn:focus-visible { outline: 3px dashed var(--amber-hi); outline-offset: 4px; }
+.my-lives { margin-left: auto; margin-right: 10px; }
+.torch .hearts { margin-left: 2px; }
+.torch.out { opacity: 0.5; text-decoration: line-through; text-decoration-thickness: 2px; }
+.life-lost { font-family: var(--font-small); font-size: 9px; color: var(--rose); }
+.standings li .hearts { justify-content: center; display: flex; margin-top: 2px; }
+.standings li.out { opacity: 0.55; }
+.final-lives .hearts { margin-left: 4px; }
+.rm .heart svg { animation: none; }
+
 @keyframes bob { 50% { transform: translateY(-2px); } }
 @keyframes torch { 50% { box-shadow: 0 -4px 0 #fff3b0; } }
 @keyframes loneGlow { 50% { box-shadow: 0 0 0 3px var(--relic); } }

@@ -26,8 +26,9 @@ const HERO = /^[a-z][a-z-]{0,19}$/;
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const DEFAULTS = {
   seconds: 25, min_players: 2, max_players: 8, lone_find_bonus: 15, grace_seconds: 2, rounds: 7,
-  countdown_seconds: 3, reveal_seconds: 8, lobby_minutes: 60, idle_minutes: 15, stale_seconds: 15,
+  countdown_seconds: 3, reveal_seconds: 8, lobby_minutes: 60, idle_minutes: 15, stale_seconds: 15, lives: 3,
 };
+export const MAX_LIVES = 5;
 
 export class RaidError extends Error {
   constructor(code, message) {
@@ -56,6 +57,8 @@ export async function raidConfig(q) {
     lobby_minutes: int(c.lobby_minutes, 60, 1, 1440),
     idle_minutes: int(c.idle_minutes, 15, 1, 1440),
     stale_seconds: int(c.stale_seconds, 15, 3, 300),
+    // The default number of lives; the host can choose 1 to MAX_LIVES in the lobby.
+    lives: int(c.lives, 3, 1, MAX_LIVES),
   };
 }
 
@@ -116,7 +119,17 @@ export async function expireRooms(db) {
         order by r.id for update skip locked)
      update raid_rooms r set status = 'abandoned', finished_at = now(), version = version + 1, updated_at = now()
        from stale where r.id = stale.id returning r.id`, [cfg.lobby_minutes, cfg.idle_minutes]);
+  for (const r of rows) await releaseUnplayed(db, r.id);
   return rows.length;
+}
+
+// A Raid that ends early (everyone out of lives, everyone gone, or idle) gives back the questions
+// of rounds that never opened: nobody saw them, so they shouldn't keep the daily from using them.
+export async function releaseUnplayed(q, roomId) {
+  await q.query(
+    `delete from question_usage u using raid_room_questions rq
+      where u.raid_room_id = $1 and u.context = 'raid' and rq.room_id = $1 and rq.question_id = u.question_id
+        and not exists (select 1 from raid_rounds r where r.room_id = $1 and r.position = rq.position)`, [roomId]);
 }
 
 // The other open rooms a player is in (normally none, at most one).
@@ -147,11 +160,15 @@ export async function createRoom(db, { hostId: rawHostId, displayName, hero }) {
   return db.transaction(async tx => {
     await lockRooms(tx, await otherRooms(tx, hostId, null));
     await leaveOthers(tx, hostId, null);
+    // The default lives are stored with the room, so the lobby shows them without reading the
+    // config on every tick; the host can change them before the start.
+    const cfg = await raidConfig(tx);
     for (let attempt = 0; attempt < 20; attempt++) {
       const code = randomCode();
       // The code is unique among open rooms only; a clash just means another try.
       const { rows: [room] } = await tx.query(
-        `insert into raid_rooms (code, host_id) values ($1, $2) on conflict do nothing returning id`, [code, hostId]);
+        `insert into raid_rooms (code, host_id, settings) values ($1, $2, $3) on conflict do nothing returning id`,
+        [code, hostId, JSON.stringify({ lives: cfg.lives })]);
       if (!room) continue;
       await tx.query(
         `insert into raid_participants (room_id, player_id, display_name, hero) values ($1, $2, $3, $4)`, [room.id, hostId, name, h]);
@@ -217,6 +234,7 @@ async function leaveTx(tx, roomId, playerId) {
   const rest = await activePlayers(tx, roomId);
   if (!rest.length) {
     await tx.query(`update raid_rooms set status = 'abandoned', finished_at = now() where id = $1`, [roomId]);
+    await releaseUnplayed(tx, roomId);
   } else if (room.host_id === playerId) {
     await tx.query('update raid_rooms set host_id = $2 where id = $1', [roomId, rest[0].player_id]);
   }
@@ -280,6 +298,22 @@ export async function pickRaidQuestions(q, { count, playerIds }) {
 
 // ---------------------------------------------------------------- play
 
+// The host chooses how many lives each player gets, in the lobby only.
+export async function setLives(db, { roomId, playerId: rawPlayerId, lives }) {
+  const playerId = checkPlayer(rawPlayerId);
+  const n = Number(lives);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_LIVES) throw new RaidError('invalid_lives', `Lives are 1 to ${MAX_LIVES}`);
+  return db.transaction(async tx => {
+    const { rows: [room] } = await tx.query('select host_id, status from raid_rooms where id = $1 for update', [roomId]);
+    if (!room) throw new RaidError('room_not_found', 'That Raid does not exist');
+    if (room.host_id !== playerId) throw new RaidError('not_host', 'Only the host can choose the lives');
+    if (room.status !== 'lobby') throw new RaidError('already_started', 'That Raid has already started');
+    await tx.query(`update raid_rooms set settings = settings || $2::jsonb where id = $1`, [roomId, JSON.stringify({ lives: n })]);
+    await touch(tx, roomId);
+    return { lives: n };
+  });
+}
+
 export async function startRaid(db, { roomId, playerId: rawPlayerId }) {
   const playerId = checkPlayer(rawPlayerId);
   return db.transaction(async tx => {
@@ -298,13 +332,16 @@ export async function startRaid(db, { roomId, playerId: rawPlayerId }) {
     const rules = {
       rounds: cfg.rounds, seconds: cfg.seconds, lone_find_bonus: cfg.lone_find_bonus, grace_seconds: cfg.grace_seconds,
       countdown_seconds: cfg.countdown_seconds, reveal_seconds: cfg.reveal_seconds,
+      lives: int(room.settings?.lives, cfg.lives, 1, MAX_LIVES),
     };
     await tx.query(
       `update raid_rooms set status = 'playing', started_at = now(), settings = settings || $2::jsonb where id = $1`,
       [roomId, JSON.stringify(rules)]);
+    await tx.query('update raid_participants set lives_left = $2 where room_id = $1 and left_at is null', [roomId, rules.lives]);
     for (const [i, id] of ids.entries()) {
       await tx.query('insert into raid_room_questions (room_id, position, question_id) values ($1, $2, $3)', [roomId, i + 1, id]);
-      await tx.query(`insert into question_usage (question_id, used_on, context) values ($1, (now() at time zone 'utc')::date, 'raid')`, [id]);
+      await tx.query(
+        `insert into question_usage (question_id, used_on, context, raid_room_id) values ($1, (now() at time zone 'utc')::date, 'raid', $2)`, [id, roomId]);
     }
     await openRound(tx, roomId, 1, ids[0], rules);
     await touch(tx, roomId);
@@ -334,7 +371,7 @@ async function revealTx(tx, room, round) {
   await tx.query(
     `insert into player_submissions (question_id, player_id, context, raid_round_id, raw_text, normalized, outcome, points)
      select $1, p.player_id, 'raid', $2, '', '', 'timeout', 0 from raid_participants p
-      where p.room_id = $3 and p.left_at is null
+      where p.room_id = $3 and p.left_at is null and coalesce(p.lives_left, 1) > 0
         and not exists (select 1 from player_submissions s where s.raid_round_id = $2 and s.player_id = p.player_id)
      on conflict do nothing`,
     [round.question_id, round.id, room.id]);
@@ -351,6 +388,12 @@ async function revealTx(tx, room, round) {
        from (select player_id, sum(points)::int as points, sum(bonus_points)::int as bonus
                from player_submissions where raid_round_id = $1 and context = 'raid' group by player_id) s
       where p.room_id = $2 and p.player_id = s.player_id`, [round.id, room.id]);
+  // A round that scored nothing (wrong or no answer) costs a life.
+  await tx.query(
+    `update raid_participants p set lives_left = p.lives_left - 1
+      where p.room_id = $2 and p.lives_left > 0
+        and exists (select 1 from player_submissions s where s.raid_round_id = $1 and s.player_id = p.player_id and s.outcome <> 'correct')`,
+    [round.id, room.id]);
   await tx.query('update raid_rounds set revealed_at = now() where id = $1', [round.id]);
 }
 
@@ -385,6 +428,7 @@ export async function advance(db, { roomId, playerId: rawPlayerId }) {
         if (!due && round.started) {
           const { rows: [w] } = await tx.query(
             `select count(*)::int as n from raid_participants p where p.room_id = $1 and p.left_at is null
+               and coalesce(p.lives_left, 1) > 0
                and not exists (select 1 from player_submissions s where s.raid_round_id = $2 and s.player_id = p.player_id)`,
             [roomId, round.id]);
           due = w.n === 0;
@@ -393,10 +437,14 @@ export async function advance(db, { roomId, playerId: rawPlayerId }) {
       } else if (round && round.reveal_done) {
         const { rows: [next] } = await tx.query(
           'select question_id from raid_room_questions where room_id = $1 and position = $2', [roomId, round.position + 1]);
-        if (next) {
+        // Nobody left with a life: the Raid is over early.
+        const { rows: [alive] } = await tx.query(
+          `select count(*)::int as n from raid_participants where room_id = $1 and left_at is null and coalesce(lives_left, 1) > 0`, [roomId]);
+        if (next && alive.n > 0) {
           await openRound(tx, roomId, round.position + 1, next.question_id, rules);
         } else {
           await tx.query(`update raid_rooms set status = 'finished', finished_at = now() where id = $1`, [roomId]);
+          if (next) await releaseUnplayed(tx, roomId);
         }
         changed = true;
       }
@@ -416,7 +464,7 @@ export async function raidState(q, { roomId, playerId: rawPlayerId }) {
        from raid_rooms r where r.id = $1`, [roomId]);
   if (!room) throw new RaidError('room_not_found', 'That Raid does not exist');
   const { rows: people } = await q.query(
-    `select player_id, display_name, hero, connected, left_at, total_points, bonus_points
+    `select player_id, display_name, hero, connected, left_at, total_points, bonus_points, lives_left
        from raid_participants where room_id = $1 order by joined_at, player_id`, [roomId]);
   const { rows: [round] } = await q.query(
     `select r.id, r.position, r.question_id, q.text, to_json(r.started_at) as starts_at, to_json(r.ends_at) as ends_at,
@@ -437,10 +485,13 @@ export async function raidState(q, { roomId, playerId: rawPlayerId }) {
     rules: {
       rounds: settings.rounds ?? null, seconds: settings.seconds ?? null,
       loneFindBonus: settings.lone_find_bonus ?? null, revealSeconds: settings.reveal_seconds ?? null,
+      // Chosen by the host in the lobby, else the default; fixed once the Raid starts.
+      lives: settings.lives ?? null,
     },
     players: people.map(p => ({
       playerId: p.player_id, name: p.display_name, hero: p.hero, connected: p.connected, left: p.left_at !== null,
       points: p.total_points, bonus: p.bonus_points, host: p.player_id === room.host_id,
+      lives: p.lives_left, out: p.lives_left === 0,
     })),
     round: null,
     results: null,

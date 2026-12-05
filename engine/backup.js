@@ -37,6 +37,9 @@ export async function createBackup(db) {
   const tables = {};
   for (const [name, sql] of TABLES) tables[name] = (await db.query(sql)).rows;
   tables.questions = tables.questions.map(q => ({ ...q, created_by: null, approved_by: null, notes: null }));
+  // Which Raid a question was played in points at Raid rooms, which are player data and aren't
+  // backed up; the use itself (the question, the day) is kept for the cooldowns.
+  tables.question_usage = tables.question_usage.map(u => ({ ...u, raid_room_id: null }));
   // Future challenges are left out, so their usage rows are too; settings are kept whole.
   return {
     version: BACKUP_VERSION,

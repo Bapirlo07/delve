@@ -129,6 +129,7 @@
       create: ({ name, hero }) => call('raid', { action: 'create', name, hero }, 8000),
       join: ({ code, name, hero }) => call('raid', { action: 'join', code, name, hero }, 8000),
       leave: roomId => call('raid', { action: 'leave', roomId }, 6000),
+      lives: ({ roomId, lives }) => call('raid', { action: 'lives', roomId, lives }, 6000),
       start: roomId => call('raid', { action: 'start', roomId }, 10000),
       tick: roomId => call('raid', { action: 'tick', roomId }, 5000),
       submit: ({ roomId, roundId, answer }) => call('raid', { action: 'submit', roomId, roundId, answer }, 8000),
