@@ -67,10 +67,10 @@ The **Wikidata import** Action (`.github/workflows/wikidata-import.yml`) runs th
 Raid mode needs players to be signed in, but not to register. In **Authentication → Sign In / Providers**, turn on **Allow anonymous sign-ins**. Then deploy the Raid function:
 
 ```bash
-npx supabase@latest functions deploy raid --use-api
+npx supabase@latest functions deploy raid --use-api --no-verify-jwt
 ```
 
-`--use-api` has Supabase bundle the function itself, which lets it include the shared code in `engine/` from outside `supabase/functions`. (Bundling with Docker, the older default, can't.) Supabase gives the function its URL, keys and database connection itself. To accept requests only from the game, set `ALLOWED_ORIGINS` to its address (for example `https://<your-username>.github.io`). The game's Raid screens will call this function once they are connected to your project.
+`--use-api` has Supabase bundle the function itself, which lets it include the shared code in `engine/` from outside `supabase/functions`. (Bundling with Docker, the older default, can't.) `--no-verify-jwt` turns off Supabase's own token check in front of the function: each function checks the player's sign-in itself, with Supabase Auth (`supabase/functions/_shared/serve.ts`), and refuses anyone not signed in. The raid, daily and admin functions are all deployed this way. Supabase gives the function its URL, keys and database connection itself. To accept requests only from the game, set `ALLOWED_ORIGINS` to its address (for example `https://<your-username>.github.io`). The game's Raid screens will call this function once they are connected to your project.
 
 ## 5b. Play the daily through the server
 
@@ -99,7 +99,7 @@ Only admins and editors can manage questions. Players can never change their own
 2. Deploy the admin function:
 
    ```bash
-   npx supabase@latest functions deploy admin --use-api
+   npx supabase@latest functions deploy admin --use-api --no-verify-jwt
    ```
 
 3. In **Authentication → URL Configuration**, add the dashboard's address (for example `https://<your-username>.github.io/delve/admin.html`) to **Redirect URLs**, so sign-in links can return to it.
