@@ -73,7 +73,7 @@ const ACTIONS = {
     text: b.text, category: b.category, difficulty: b.difficulty == null ? undefined : Number(b.difficulty),
     notes: b.notes === undefined ? undefined : text(b.notes, 1000) ?? null,
   }, { actor })],
-  setStatus: ['editor', (db, b, { actor }) => setStatus(db, uuid(b.id), b.status, { actor, note: text(b.note, 500) })],
+  setStatus: ['editor', (db, b, { actor }) => setStatus(db, uuid(b.id), b.status, { actor, note: text(b.note, 500), from: text(b.from, 20) })],
   deleteQuestion: ['admin', (db, b, { actor }) => deleteQuestion(db, uuid(b.id), { actor })],
   addAnswers: ['editor', (db, b, { actor }) => addAnswers(db, uuid(b.id), Array.isArray(b.answers) ? b.answers.slice(0, 2000) : [], { actor })],
   addAlias: ['editor', (db, b, { actor }) => addAlias(db, num(b.answerId, 'answer'), { text: b.text, kind: b.kind || 'alias' }, { actor })],
@@ -128,7 +128,7 @@ const ACTIONS = {
 
 const STATUS = {
   forbidden: 403, admin_only: 403, signed_out: 401, not_found: 404, already_live: 409,
-  invalid_transition: 409, scheduled: 409, cannot_undo: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
+  invalid_transition: 409, status_changed: 409, scheduled: 409, cannot_undo: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
 };
 
 export async function handleAdmin(db, userId, body) {

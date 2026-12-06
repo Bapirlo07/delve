@@ -1,0 +1,453 @@
+#!/usr/bin/env -S deno run --allow-net=127.0.0.1 --allow-read --allow-env --allow-sys --allow-write --allow-run
+// The admin dashboard, seen on real screens: opens every section in headless Chrome on a phone,
+// a small phone, a tablet and a desktop against the local dashboard (tools/admin-dev.mjs, started
+// here with the question checker's rule checks), and saves a screenshot of each to
+// test-results/admin-visual/, with report.md listing them and any errors the pages hit.
+//
+//   deno task admin-visual            needs Google Chrome or Chromium; CHROME=/path/to/chrome to choose
+//
+// It checks as it goes (nothing wider than the screen, the bottom bar and More on phones, buttons
+// and fields big enough for a thumb, the sidebar on a desktop, ticking several items and acting on
+// them, signing in with the emailed code) and stops with an error if a check fails. The sign-in
+// check loads the Supabase library from its CDN, like the real page, so it needs the internet.
+
+import puppeteer from 'npm:puppeteer-core@23.11.1';
+import { startAdmin, SIGNIN_CODE } from './admin-dev.mjs';
+import { createQuestion, setStatus } from '../engine/question-bank.js';
+
+const OUT = new URL('../test-results/admin-visual/', import.meta.url);
+const PORT = 8791;
+const VIEWS = {
+  phone: { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+  small: { width: 360, height: 740, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+  tablet: { width: 820, height: 1180, deviceScaleFactor: 1, isMobile: true, hasTouch: true },
+  desktop: { width: 1440, height: 900, deviceScaleFactor: 1 },
+};
+const SECTIONS = ['overview', 'questions', 'review', 'review/unrecognised_answer', 'checker', 'insights', 'ai', 'data', 'activity', 'new'];
+const PHONE = new Set(['phone', 'small']);
+
+const chrome = Deno.env.get('CHROME') || ['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(p => { try { return Deno.statSync(p).isFile; } catch { return false; } });
+if (!chrome) { console.error('No Chrome found. Set CHROME=/path/to/chrome.'); Deno.exit(1); }
+
+await Deno.remove(OUT, { recursive: true }).catch(() => {});
+await Deno.mkdir(OUT, { recursive: true });
+const admin = await startAdmin({ port: PORT, checker: true, quiet: true });
+const { db } = admin;
+const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox', '--force-color-profile=srgb'] });
+const shots = [];
+const problems = [];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const check = (ok, what) => { if (!ok) throw new Error(`Check failed: ${what}`); console.log(`  ok  ${what}`); };
+
+async function open(view, url = admin.url) {
+  const ctx = await browser.createBrowserContext();
+  const page = await ctx.newPage();
+  await page.setViewport(VIEWS[view]);
+  page.on('pageerror', e => problems.push(`${view}: page error: ${e.message}`));
+  // Errors, and warnings about anything deprecated (a page meta tag, say).
+  page.on('console', m => {
+    if ((m.type() === 'error' && !/Failed to load resource/.test(m.text())) || /deprecated/i.test(m.text())) problems.push(`${view}: console: ${m.text()}`);
+  });
+  // Bulk actions ask first; say yes.
+  page.on('dialog', d => d.accept());
+  await page.goto(url, { waitUntil: 'networkidle0' });
+  return { page, ctx, view };
+}
+
+// Goes to a section and waits until it has loaded.
+async function go(p, hash) {
+  await p.page.evaluate(h => { location.hash = h; }, hash);
+  await p.page.waitForFunction(() => !document.querySelector('#main')?.textContent.startsWith('Loading'), { timeout: 10000 });
+  await sleep(150);
+}
+
+async function shot(p, name) {
+  const file = `${String(shots.length + 1).padStart(2, '0')}-${name.replace(/\W+/g, '-')}-${p.view}.png`;
+  await p.page.screenshot({ path: new URL(file, OUT).pathname, fullPage: true });
+  shots.push({ name, view: p.view, file });
+}
+
+// What the page looks like right now, for the checks.
+const measure = p => p.page.evaluate(() => {
+  const vw = document.documentElement.clientWidth;
+  const nav = document.querySelector('#nav').getBoundingClientRect();
+  // A table may scroll sideways inside its own box on wider screens; nothing else may stick out.
+  const tooWide = [...document.querySelectorAll('#main *, .top *')]
+    .filter(e => !e.parentElement.closest('.table-wrap') || getComputedStyle(e.closest('.table-wrap')).overflowX === 'visible')
+    .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.right > vw + 1; })
+    .map(e => `${e.tagName.toLowerCase()}.${e.className || ''}`.slice(0, 60));
+  const scrollingTables = [...document.querySelectorAll('.table-wrap')].filter(w => w.scrollWidth > w.clientWidth + 1).length;
+  const smallButtons = [...document.querySelectorAll('#main .btn, .bulk .btn, #main input:not([type=checkbox]):not([type=radio]), #main select, #main textarea')]
+    .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height < 40; })
+    .map(e => (e.textContent.trim() || e.getAttribute('aria-label') || e.id || e.tagName).slice(0, 30));
+  return {
+    scrollWidth: document.documentElement.scrollWidth, vw, tooWide: tooWide.slice(0, 5), smallButtons, scrollingTables,
+    nav: { top: nav.top, bottom: nav.bottom, height: nav.height, position: getComputedStyle(document.querySelector('#nav')).position },
+    sections: [...document.querySelectorAll('#nav [data-view]')].filter(b => b.offsetParent).length,
+    more: !!document.querySelector('#navMoreBtn').offsetParent,
+    // A toast that isn't showing must be wholly off the screen.
+    toastPeeks: !document.querySelector('#toast').classList.contains('show') && document.querySelector('#toast').getBoundingClientRect().top < innerHeight,
+    innerHeight,
+  };
+});
+
+async function sections(view) {
+  const p = await open(view);
+  // A question's own page too, with its answers table and forms.
+  const { rows: [q] } = await db.query(`select id from questions where status = 'approved' order by answer_diversity desc limit 1`);
+  for (const s of [...SECTIONS, `question/${q.id}`]) {
+    await go(p, s);
+    const m = await measure(p);
+    check(m.scrollWidth <= m.vw && !m.tooWide.length, `${view} · ${s}: nothing wider than the screen${m.tooWide.length ? ` (${m.tooWide.join(', ')})` : ''}`);
+    check(!m.toastPeeks, `${view} · ${s}: no hidden toast peeking in`);
+    if (PHONE.has(view)) {
+      check(!m.scrollingTables, `${view} · ${s}: tables show as cards, with no sideways scrolling`);
+      check(m.nav.position === 'fixed' && Math.abs(m.nav.bottom - m.innerHeight) < 2 && m.nav.height < 80, `${view} · ${s}: the section bar sits along the bottom (${Math.round(m.nav.height)}px tall)`);
+      check(!m.smallButtons.length, `${view} · ${s}: buttons and fields are big enough for a thumb${m.smallButtons.length ? ` (${m.smallButtons.join(', ')})` : ''}`);
+    } else if (view === 'desktop') {
+      check(m.nav.position !== 'fixed' && m.nav.height > 300 && m.sections === 8 && !m.more, `${view} · ${s}: the sidebar shows all 8 sections and no More`);
+    }
+    await shot(p, s.startsWith('question/') ? 'question' : s);
+  }
+  await p.ctx.close();
+}
+
+async function phoneNav() {
+  const p = await open('phone');
+  const { page } = p;
+  await go(p, 'overview');
+  const visible = await page.$$eval('#nav > button, #nav .nav-more button', bs => bs.filter(b => b.offsetParent).map(b => b.textContent.trim().split(/\s+/)[0]));
+  check(visible.join(',') === 'Overview,Questions,Review,Checker,More', `phone: the bottom bar shows ${visible.join(', ')}`);
+  await page.click('#navMoreBtn');
+  const more = await page.$$eval('#navMore button', bs => bs.filter(b => b.offsetParent).map(b => b.textContent.trim()));
+  check(more.length === 4 && await page.$eval('#navMoreBtn', b => b.getAttribute('aria-expanded')) === 'true', `phone: More opens with ${more.join(', ')}`);
+  await shot(p, 'more-open');
+  await page.click('#navMore [data-view="activity"]');
+  // The address changes at once; the section follows when the browser gets to the change.
+  await page.waitForFunction(() => location.hash === '#activity' && !document.querySelector('#nav').classList.contains('open')
+    && document.querySelector('#navMore [data-view="activity"]').getAttribute('aria-current') === 'page');
+  check(await page.$eval('#navMoreBtn', b => b.classList.contains('here')), 'phone: choosing Activity goes there, closes More and marks More as where you are');
+  await page.click('#navMoreBtn');
+  await page.keyboard.press('Escape');
+  check(!await page.$eval('#nav', n => n.classList.contains('open')) && await page.evaluate(() => document.activeElement?.id) === 'navMoreBtn', 'phone: Escape closes More and puts focus back on it');
+  await page.click('#navMoreBtn');
+  await page.mouse.click(200, 200);
+  check(!await page.$eval('#nav', n => n.classList.contains('open')), 'phone: a tap outside closes More');
+  await p.ctx.close();
+}
+
+// Ticks the box of the question or item called text.
+async function tick(page, text) {
+  const boxes = await page.$$(`input[aria-label="Select ${text.replace(/"/g, '\\"')}"]`);
+  if (!boxes.length) throw new Error(`no box for ${text}`);
+  // Mid-screen first: near the bottom, the bulk bar or the section bar floats over it and would
+  // take the tap.
+  await boxes[0].evaluate(b => b.scrollIntoView({ block: 'center' }));
+  await boxes[0].click();
+}
+
+// Taps a button in the bulk bar by its label.
+async function bulkButton(page, label) {
+  for (const b of await page.$$('.bulk button')) if ((await b.evaluate(x => x.textContent)) === label) return b.click();
+  throw new Error(`no ${label} button in the bulk bar`);
+}
+
+async function bulkQuestions() {
+  const p = await open('phone');
+  const { page } = p;
+  const { rows: waiting } = await db.query(`select id, text from questions where status = 'reviewing' order by text limit 3`);
+  const { rows: [live] } = await db.query(`select id, text from questions where status = 'approved' order by text limit 1`);
+  check(waiting.length === 3 && !!live, 'the seed has questions waiting and approved to tick');
+  // One waiting question goes back to pending, so Start review has one it's meant for.
+  const [pending, ...reviewing] = waiting;
+  await setStatus(db, pending.id, 'pending', { actor: admin.user });
+  await go(p, 'questions');
+  // Ticking the first one brings up the bar; the hidden message box must not rise into view as
+  // the page makes room for it.
+  const flash = await page.evaluate(async label => {
+    const t = document.querySelector('#toast');
+    [...document.querySelectorAll('td .pick input')].find(b => b.getAttribute('aria-label') === label).click();
+    const tops = [];
+    const t0 = performance.now();
+    await new Promise(done => {
+      const f = () => { tops.push(t.getBoundingClientRect().top); if (performance.now() - t0 < 500) requestAnimationFrame(f); else done(); };
+      requestAnimationFrame(f);
+    });
+    return { frames: tops.length, onScreen: tops.filter(y => y < innerHeight).length, highest: Math.round(Math.min(...tops)) };
+  }, `Select ${reviewing[0].text}`);
+  check(!flash.onScreen, `questions: the hidden message stays off the screen as the bar comes up (${JSON.stringify(flash)})`);
+  check(await page.evaluate(() => location.hash) === '#questions', 'questions: ticking a row doesn\'t open it');
+  check(await page.$eval('.bulk', b => !b.hidden && b.textContent.includes('1 question selected')), 'questions: the action bar shows 1 selected');
+
+  // The bar floats over the page; the end of the list must still scroll clear of it. (The page
+  // makes room once the bar has been laid out, a frame after the tick.)
+  await sleep(200);
+  await page.evaluate(() => document.scrollingElement.scrollTo(0, document.scrollingElement.scrollHeight));
+  await sleep(200);
+  const clear = await page.evaluate(() => {
+    const bar = document.querySelector('.bulk').getBoundingClientRect();
+    const pager = document.querySelector('.pager').getBoundingClientRect();
+    const last = [...document.querySelectorAll('.table-wrap tr')].at(-1).getBoundingClientRect();
+    return { barTop: Math.round(bar.top), pagerBottom: Math.round(pager.bottom), lastBottom: Math.round(last.bottom) };
+  });
+  check(clear.pagerBottom <= clear.barTop && clear.lastBottom <= clear.barTop, `questions: scrolled to the end, the pager and the last question are above the bulk bar (${JSON.stringify(clear)})`);
+
+  await tick(page, reviewing[1].text);
+  await tick(page, live.text);
+  await tick(page, pending.text);
+  await shot(p, 'questions-ticked');
+  // Start review is only for pending questions: the live one and the ones in review stay put.
+  await bulkButton(page, 'Start review');
+  await page.waitForFunction(() => /Moved to review/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+  let msg = await page.$eval('#toast', t => t.textContent);
+  check(/Moved to review 1 question/.test(msg) && /3 skipped \(only pending questions start review\)/.test(msg), `questions: Start review moved only the pending one ("${msg}")`);
+  const status = async id => (await db.query('select status from questions where id = $1', [id])).rows[0].status;
+  check(await status(live.id) === 'approved' && await status(pending.id) === 'reviewing', 'questions: the live question is still approved, the pending one is in review');
+  check(await page.evaluate(() => !document.querySelector('[inert]') && !document.body.classList.contains('bulk-busy')), 'questions: the dashboard is usable again after the run');
+
+  await go(p, 'questions');
+  await tick(page, reviewing[0].text);
+  await tick(page, reviewing[1].text);
+  await tick(page, live.text);
+  await sleep(200);
+  const overlap = await page.evaluate(() => {
+    const t = document.querySelector('#toast').getBoundingClientRect();
+    const b = document.querySelector('.bulk').getBoundingClientRect();
+    return { showing: document.querySelector('#toast').classList.contains('show'), toastBottom: Math.round(t.bottom), barTop: Math.round(b.top) };
+  });
+  check(overlap.showing && overlap.toastBottom <= overlap.barTop, `questions: the last run's message sits above the bulk bar, not over its buttons (${JSON.stringify(overlap)})`);
+  await bulkButton(page, 'Approve');
+  await page.waitForFunction(() => /Approved/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+  msg = await page.$eval('#toast', t => t.textContent);
+  check(/Approved 2 questions/.test(msg) && /1 skipped/.test(msg), `questions: Approve did the 2 it could and skipped the one already approved ("${msg}")`);
+  const { rows: after } = await db.query(`select status from questions where id = any($1::uuid[])`, [reviewing.map(w => w.id)]);
+  check(after.every(r => r.status === 'approved'), 'questions: both are approved in the database');
+  await p.ctx.close();
+}
+
+// A run where things go wrong: one question was moved by someone else after the list loaded, and
+// the sign-in runs out partway. Every ticked question is accounted for in the message, and while
+// it runs the rest of the dashboard waits but the bar's progress stays readable.
+async function bulkFailures() {
+  const p = await open('phone');
+  const { page } = p;
+  await go(p, 'questions');
+  const shown = await page.$$eval('#main tbody tr', trs => trs.filter(tr => tr.querySelector('.s-approved'))
+    .map(tr => tr.querySelector('td .pick input').getAttribute('aria-label').replace(/^Select /, '')).slice(0, 4));
+  check(shown.length === 4, `failures: 4 approved questions on the page to tick (${shown.length})`);
+  const { rows } = await db.query('select id, text from questions where text = any($1::text[])', [shown]);
+  const ids = shown.map(t => rows.find(r => r.text === t).id);
+  for (const t of shown) await tick(page, t);
+  check(await page.$eval('.bulk', b => b.textContent.includes('4 questions selected')), 'failures: all 4 ticked');
+  // Someone else publishes the first one meanwhile; this page still says approved.
+  await setStatus(db, ids[0], 'published', { actor: admin.user });
+  // The second move is slow, to look at the page mid-run; the third finds the sign-in gone.
+  let n = 0;
+  await page.setRequestInterception(true);
+  page.on('request', r => {
+    if (r.method() !== 'POST' || !r.url().endsWith('/functions/v1/admin') || !/"setStatus"/.test(r.postData() || '')) return r.continue();
+    n++;
+    if (n === 2) return setTimeout(() => r.continue(), 2000);
+    if (n === 3) return r.respond({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: { code: 'signed_out', message: 'Sign in first' } }) });
+    return r.continue();
+  });
+  await bulkButton(page, 'Publish');
+  await page.waitForFunction(() => /Publishing 2 of 4/.test(document.querySelector('.bulk b')?.textContent), { timeout: 5000 });
+  const mid = await page.evaluate(() => ({
+    navWaits: document.querySelector('#nav').inert,
+    listWaits: !!document.querySelector('.table-wrap').closest('[inert]'),
+    barReadable: !document.querySelector('.bulk').closest('[inert]'),
+    progressRole: document.querySelector('.bulk b').getAttribute('role'),
+  }));
+  check(mid.navWaits && mid.listWaits && mid.barReadable && mid.progressRole === 'status', `failures: mid-run the rest waits while the bar's progress stays readable (${JSON.stringify(mid)})`);
+  // Back (or any change of address) mid-run doesn't swap in a section whose buttons work.
+  await page.evaluate(() => { location.hash = 'review'; });
+  await sleep(200);
+  check(await page.evaluate(() => !!document.querySelector('#main .table-wrap')?.closest('[inert]') && document.querySelector('#main h1').textContent === 'Questions'),
+    'failures: going to another section mid-run waits for the run');
+  await shot(p, 'bulk-running');
+  await page.waitForFunction(() => /stopped/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+  const msg = await page.$eval('#toast', t => t.textContent);
+  check(/^Published 1 question/.test(msg) && /1 couldn't be done: It's published now, not approved/.test(msg) && /stopped: Sign in first \(2 left undone\)/.test(msg),
+    `failures: the message accounts for all 4 ("${msg}")`);
+  const { rows: st } = await db.query('select id, status from questions where id = any($1::uuid[])', [ids]);
+  const statuses = ids.map(id => st.find(r => r.id === id).status);
+  check(statuses.join() === 'published,published,approved,approved', `failures: only the one this page could move was published by it (${statuses.join(', ')})`);
+  await p.ctx.close();
+}
+
+// On a question's own page: someone else publishes it meanwhile, so Publish is refused, and the
+// page then shows it as it is now.
+async function staleQuestionPage() {
+  const p = await open('desktop');
+  const { page } = p;
+  const { rows: [q] } = await db.query(`select id from questions where status = 'approved' order by text limit 1`);
+  await go(p, `question/${q.id}`);
+  await setStatus(db, q.id, 'published', { actor: admin.user });
+  for (const b of await page.$$('#main .btn')) if ((await b.evaluate(x => x.textContent)) === 'Publish') { await b.click(); break; }
+  await page.waitForFunction(() => /someone else changed it/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+  await page.waitForFunction(() => !!document.querySelector('#main .item-head .s-published'), { timeout: 10000 });
+  const btns = await page.$$eval('#main .btn', bs => bs.map(b => b.textContent));
+  check(!btns.includes('Publish') && btns.includes('Send back for review'), `question page: a refused move shows the question as it is now (${btns.filter(b => !/Save|Add|Switch/.test(b)).join(', ')})`);
+  await p.ctx.close();
+}
+
+// The last page of a filtered list, emptied by a bulk move: the list comes back on the last page
+// that still has questions, not on an empty page past the end.
+async function lastPageEmptied() {
+  for (let i = 1; i <= 55; i++) {
+    await createQuestion(db, { text: `Name a paging test thing number ${i}`, category: 'general-knowledge', answers: [`Paging thing ${i}`] }, { actor: admin.user });
+  }
+  const pending = Number((await db.query(`select count(*) as n from questions where status = 'pending'`)).rows[0].n);
+  check(pending > 50 && pending <= 100, `paging: two pages of pending questions (${pending})`);
+  const p = await open('desktop');
+  const { page } = p;
+  await go(p, 'questions');
+  await page.select('#qStatus', 'pending');
+  await page.click('#main form button[type="submit"]');
+  await page.waitForFunction(() => /^Page 1 of 2/.test(document.querySelector('.pager span')?.textContent), { timeout: 10000 });
+  for (const b of await page.$$('.pager button')) if ((await b.evaluate(x => x.textContent)) === 'Next') { await b.click(); break; }
+  await page.waitForFunction(() => /^Page 2 of 2/.test(document.querySelector('.pager span')?.textContent), { timeout: 10000 });
+  const onPage2 = await page.$$eval('#main tbody tr', trs => trs.length);
+  check(onPage2 === pending - 50, `paging: page 2 has the other ${pending - 50}`);
+  await page.click('.bulk-head .pick input');
+  await bulkButton(page, 'Start review');
+  await page.waitForFunction(() => /Moved to review/.test(document.querySelector('#toast').textContent), { timeout: 20000 });
+  await page.waitForFunction(() => /^Page 1 of 1/.test(document.querySelector('.pager span')?.textContent), { timeout: 10000 });
+  const after = await page.evaluate(() => ({ rows: document.querySelectorAll('#main tbody tr .pick').length, pager: document.querySelector('.pager span').textContent }));
+  check(after.rows === 50 && after.pager === 'Page 1 of 1 · 50 questions', `paging: after page 2 is moved out, the list shows the page that's left (${JSON.stringify(after)})`);
+  await p.ctx.close();
+}
+
+// A slow section, left before it loads: when it does load, it doesn't draw over the section you
+// moved to.
+async function slowSection() {
+  const p = await open('phone');
+  const { page } = p;
+  await go(p, 'overview');
+  let held = 0;
+  await page.setRequestInterception(true);
+  page.on('request', r => {
+    if (r.method() !== 'POST' || !r.url().endsWith('/functions/v1/admin') || !/"listQuestions"/.test(r.postData() || '')) return r.continue();
+    held++;
+    setTimeout(() => r.continue(), 1500);
+  });
+  await page.evaluate(() => { location.hash = 'questions'; });
+  await sleep(200);
+  await page.evaluate(() => { location.hash = 'overview'; });
+  await sleep(2500);
+  const now = await page.evaluate(() => ({
+    h1: document.querySelector('#main h1')?.textContent,
+    current: document.querySelector('.nav [aria-current]')?.dataset.view,
+  }));
+  check(held === 1 && now.h1 === 'Overview' && now.current === 'overview', `a slow section left before it loads doesn't draw over the one you moved to (${JSON.stringify({ held, ...now })})`);
+  await p.ctx.close();
+}
+
+// Signing in as on the live site, with the code from the email, which is how a dashboard on a
+// home screen signs in (there the email's link opens the browser instead).
+async function signinWithCode() {
+  const live = await startAdmin({ port: PORT + 1, signin: true, quiet: true });
+  try {
+    const p = await open('phone', live.url);
+    const { page } = p;
+    await page.waitForSelector('#signin:not([hidden])', { timeout: 15000 });
+    check(await page.$eval('#codeForm', f => f.hidden), 'sign-in: the code field waits until an email is sent');
+    await page.type('#email', 'editor@example.com');
+    await page.click('#signinForm button');
+    await page.waitForSelector('#codeForm:not([hidden])');
+    check(/Check your email/.test(await page.$eval('#signinNote', n => n.textContent)), 'sign-in: sending the email shows the code field');
+    await shot(p, 'sign-in-code');
+    await page.type('#code', '000000');
+    await page.click('#codeForm button');
+    await page.waitForFunction(() => /didn't work/.test(document.querySelector('#codeNote').textContent));
+    check(!await page.$eval('#signin', s => s.hidden), 'sign-in: a wrong code is refused');
+    // A phone may reload the app while you're in your email: the code field is still there.
+    await page.reload({ waitUntil: 'networkidle0' });
+    await page.waitForSelector('#codeForm:not([hidden])', { timeout: 10000 });
+    check(await page.$eval('#email', i => i.value) === 'editor@example.com', 'sign-in: after a reload the code field is still there, for the same address');
+    // Copied out of the email with spaces around and in it.
+    await page.type('#code', ` ${SIGNIN_CODE.slice(0, 3)} ${SIGNIN_CODE.slice(3)} `);
+    await page.click('#codeForm button');
+    await page.waitForSelector('#shell:not([hidden])', { timeout: 10000 });
+    check(await page.$eval('#whoRole', r => r.textContent) === 'Admin' && await page.evaluate(() => localStorage.getItem('delve-admin-sent')) === null,
+      'sign-in: the right code, spaces and all, opens the dashboard');
+    // Later the sign-in runs out (in the same page load): the sign-in screen asks for a new email,
+    // not for the old code.
+    const expired = r => (r.method() === 'POST' && r.url().endsWith('/functions/v1/admin')
+      ? r.respond({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: { code: 'signed_out', message: 'Sign in first' } }) })
+      : r.continue());
+    await page.setRequestInterception(true);
+    page.on('request', expired);
+    await page.evaluate(() => { location.hash = 'activity'; });
+    await page.waitForSelector('#signin:not([hidden])', { timeout: 10000 });
+    check(await page.$eval('#codeForm', f => f.hidden), 'sign-in: when the sign-in runs out later, the old code field isn\'t offered again');
+    page.off('request', expired);
+    await page.setRequestInterception(false);
+    await page.reload({ waitUntil: 'networkidle0' });
+    await page.waitForSelector('#shell:not([hidden])', { timeout: 10000 });
+    check(true, 'sign-in: it stays signed in after a reload');
+    await p.ctx.close();
+  } finally {
+    await live.stop();
+  }
+}
+
+async function bulkReview() {
+  const p = await open('phone');
+  const { page } = p;
+  const { rows: [{ n: open0 }] } = await db.query(`select count(*)::int as n from question_review_queue where kind = 'unrecognised_answer' and status = 'open'`);
+  check(open0 > 0, `review: ${open0} player answer(s) waiting`);
+  await go(p, 'review/unrecognised_answer');
+  await page.click('.bulk-head .pick input');
+  await shot(p, 'review-ticked');
+  const btns = await page.$$('.bulk button');
+  for (const b of btns) if ((await b.evaluate(x => x.textContent)) === 'Not correct') { await b.click(); break; }
+  await page.waitForFunction(() => /Rejected/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+  const { rows: [{ n: open1 }] } = await db.query(`select count(*)::int as n from question_review_queue where kind = 'unrecognised_answer' and status = 'open'`);
+  check(open1 === 0, 'review: Select all, then Not correct, handled every answer');
+  await go(p, 'review/unrecognised_answer');
+  check(await page.$eval('#main', m => m.textContent.includes('Nothing waiting')), 'review: the list is empty afterwards');
+  await p.ctx.close();
+}
+
+async function manifest() {
+  const res = await fetch(new URL('admin.webmanifest', admin.url));
+  const m = await res.json();
+  check(res.ok && m.start_url === 'admin.html' && m.display === 'standalone' && m.icons.length > 0, 'the dashboard has its own app manifest, so it can go on a phone\'s home screen');
+}
+
+let failed = null;
+try {
+  await manifest();
+  for (const v of Object.keys(VIEWS)) await sections(v);
+  await phoneNav();
+  await bulkQuestions();
+  await bulkReview();
+  await bulkFailures();
+  await staleQuestionPage();
+  await lastPageEmptied();
+  await slowSection();
+  await signinWithCode();
+} catch (e) {
+  failed = e;
+  console.error(e);
+}
+await browser.close();
+await admin.stop();
+
+const report = [
+  '# Admin dashboard: visual run',
+  '',
+  `${new Date().toISOString()} · ${shots.length} screenshots · ${failed ? `stopped: ${failed.message}` : 'every check passed'}`,
+  '',
+  ...Object.entries(Object.groupBy(shots, s => s.view)).flatMap(([v, list]) => [`## ${v}`, '', ...list.map(x => `- ${x.name}: [${x.file}](${x.file})`), '']),
+  '## Page errors',
+  '',
+  ...(problems.length ? problems.map(p => `- ${p}`) : ['None.']),
+  '',
+].join('\n');
+await Deno.writeTextFile(new URL('report.md', OUT), report);
+console.log(`\n${shots.length} screenshots in test-results/admin-visual/ · ${problems.length} page errors${failed ? ' · FAILED' : ''}`);
+if (failed || problems.length) Deno.exit(1);

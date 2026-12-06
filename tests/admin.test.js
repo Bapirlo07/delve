@@ -88,6 +88,22 @@ Deno.test('the approval workflow: pending → reviewing → approved, with every
   assert(history.every(h => h.actor_id === s.editor));
 });
 
+Deno.test('a move made from what the editor saw is refused if someone else moved the question since', async () => {
+  const s = await setup();
+  const q = await s.ok(s.editor, 'createQuestion', { text: 'Name a type of rock', category: 'science', answers: answers(10, 'rock').map(a => a.canonical) });
+  // The editor's list says pending; meanwhile another editor takes it through to approved.
+  await s.ok(s.editor, 'setStatus', { id: q.id, status: 'reviewing' });
+  await s.ok(s.editor, 'setStatus', { id: q.id, status: 'approved' });
+  const stale = await s.call(s.editor, 'setStatus', { id: q.id, status: 'reviewing', from: 'pending' });
+  assertEquals([stale.status, stale.body.error.code], [409, 'status_changed']);
+  assertEquals((await s.ok(s.editor, 'getQuestion', { id: q.id })).status, 'approved', 'the live question stays in play');
+  // With the status it really has, the same move goes ahead.
+  await s.ok(s.editor, 'setStatus', { id: q.id, status: 'reviewing', from: 'approved' });
+  assertEquals((await s.ok(s.editor, 'getQuestion', { id: q.id })).status, 'reviewing');
+  const bogus = await s.call(s.editor, 'setStatus', { id: q.id, status: 'approved', from: 'live' });
+  assertEquals(bogus.body.error.code, 'invalid_status');
+});
+
 Deno.test('answers and aliases: add, alias, switch off', async () => {
   const s = await setup();
   const id = await live(s.db, 'Name a planet');

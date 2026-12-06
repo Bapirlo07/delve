@@ -38,7 +38,7 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   // The admin dashboard always loads fresh from the network and is never cached for offline use.
-  if (url.origin === location.origin && /\/(admin(\.html)?|js\/admin\.js|css\/admin\.css|js\/config\.js)$/.test(url.pathname)) return;
+  if (url.origin === location.origin && /\/(admin(\.html|\.webmanifest)?|js\/admin\.js|css\/admin\.css|js\/config\.js)$/.test(url.pathname)) return;
 
   // Question data: network first so the daily delve is always current.
   if (url.origin === location.origin && url.pathname.includes('/data/')) {

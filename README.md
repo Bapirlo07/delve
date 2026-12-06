@@ -71,6 +71,7 @@ Questions come from the built-in bank, Wikidata and Gemini, and nothing goes liv
 ```bash
 deno task test        # all tests
 deno task admin-dev   # the admin dashboard locally, no Supabase needed
+deno task admin-visual  # every dashboard section in headless Chrome, phone to desktop
 deno task bench       # load test
 deno task backup      # back up the question bank
 ```
