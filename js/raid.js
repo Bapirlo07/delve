@@ -40,7 +40,7 @@
   // ---------- heroes and hearts ----------
   const HERO_IDS = ['knight', 'ranger', 'mage', 'rogue', 'dwarf'];
   const heroSvg = (id, size = 28) => {
-    const rects = Campfire.HEROES[Object.hasOwn(Campfire.HEROES, id) ? id : 'knight'].map(([x, y, w, hh, c]) => `<rect x="${x}" y="${y}" width="${w}" height="${hh}" fill="${c}"/>`).join('');
+    const rects = Campfire.HEROES[HERO_IDS.includes(id) ? id : 'knight'].map(([x, y, w, hh, c]) => `<rect x="${x}" y="${y}" width="${w}" height="${hh}" fill="${c}"/>`).join('');
     return h('span', { class: 'hero', 'aria-hidden': 'true', html: `<svg viewBox="0 0 12 16" width="${Math.round(size * 0.75)}" height="${size}" shape-rendering="crispEdges">${rects}</svg>` });
   };
   // of = 0: unlimited hearts.
@@ -149,8 +149,10 @@
         if (room === r) apply(res.state);
       } catch (e) {
         if (room !== r) return;
-        if (r.finished) return; // the Raid is over: stop asking, quietly
-        if (['not_in_room', 'room_not_found', 'forbidden'].includes(e.code)) {
+        const gone = ['not_in_room', 'room_not_found', 'forbidden'].includes(e.code);
+        // The Raid is over: a lost connection is tried again; a closed room ends the watch quietly.
+        if (r.finished) { if (gone) return; continue; }
+        if (gone) {
           G.toast('You are no longer in this Raid');
           forget();
           open();
@@ -640,16 +642,22 @@
     const you = me();
     const goAgain = e => {
       const btn = e.currentTarget;
+      const old = room;
+      if (!old || old.goingAgain) return; // one request at a time
+      old.goingAgain = true;
+      btn.disabled = true;
       btn.setAttribute('aria-busy', 'true');
       Sfx.click();
-      const old = room;
-      O.raid.again(room.id).then(res => {
-        // Left the Raid while waiting: give the new seat back instead of pulling them in.
-        if (room !== old) { O.raid.leave(res.roomId).catch(() => {}); return; }
-        forget();
-        enter(res.state);
-      })
-        .catch(x => G.toast(message(x))).finally(() => btn.removeAttribute('aria-busy'));
+      O.raid.again(old.id).then(res => {
+        if (room === old) { forget(); enter(res.state); return; }
+        // Left the Raid while waiting: give the new seat back instead of pulling them in (unless
+        // they have since gone into that same room some other way).
+        if (room?.id !== res.roomId) O.raid.leave(res.roomId).catch(() => {});
+      }).catch(x => {
+        old.goingAgain = false;
+        btn.disabled = false;
+        G.toast(message(x));
+      }).finally(() => btn.removeAttribute('aria-busy'));
     };
     el.replaceChildren(...[
       h('p', { class: 'eyebrow' }, `The Deep Vault · Raid ${st.code}`),

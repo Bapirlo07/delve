@@ -185,7 +185,7 @@ const Campfire = (() => {
   // ---------- each frame ----------
   function drawHero(p, i, at, dt) {
     const isActive = mode === 'camp' && p.playerId === active;
-    const id = Object.hasOwn(HEROES, p.hero) ? p.hero : 'knight';
+    const id = Object.prototype.hasOwnProperty.call(HEROES, p.hero) ? p.hero : 'knight';
     const img = p.out ? greys[id] : sprites[id];
     let bob = 0;
     if (!rm && !p.out) bob = Math.floor((t * (isActive ? 3.3 : 1.6) + i * 0.37) % 2);
