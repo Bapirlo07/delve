@@ -21,7 +21,7 @@ import { handleRaid } from '../engine/raid-api.js';
 const ROOT = new URL('../', import.meta.url);
 const TYPES = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', webmanifest: 'application/manifest+json' };
 // The game's own files only: never the repository's tools, tests, history or settings.
-const SERVED = /^\/(index\.html|sw\.js|manifest\.webmanifest|(js|css|engine|icons)\/[\w.-]+|data\/[\w./-]+\.json)$/;
+const SERVED = /^\/(index\.html|privacy\.html|sw\.js|manifest\.webmanifest|(js|css|engine|icons)\/[\w.-]+|data\/[\w./-]+\.json)$/;
 // Command-line names for the Raid settings they change.
 export const RAID_FLAGS = { seconds: 'seconds', turn: 'turn_seconds', reveal: 'reveal_seconds', rounds: 'rounds', countdown: 'countdown_seconds' };
 
@@ -70,6 +70,8 @@ export async function startGame({ port = 8788, raid = {}, quiet = false } = {}) 
       if (!players.has(id)) return Response.json({ error: { code: 'signed_out', message: 'Sign in first' } }, { status: 401, headers: cors });
       const handle = url.pathname.endsWith('/raid') ? handleRaid : handleDaily;
       const r = await handle(db, id, await req.json().catch(() => null));
+      // "Delete my data" deletes the account, as Supabase Auth does when its row goes.
+      if (r.body?.deleted && r.body.account === 'deleted') players.delete(id);
       return Response.json(r.body, { status: r.status, headers: cors });
     }
 

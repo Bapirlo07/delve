@@ -14,6 +14,14 @@ const LOOKUPS = {
   "a player's Raid rooms": [`select room_id from raid_participants where player_id = $1 and left_at is null`, ['00000000-0000-0000-0000-000000000000']],
   'the next Raid question': [`select question_id from raid_room_questions where room_id = $1 and position = $2`, ['00000000-0000-0000-0000-000000000000', 2]],
   'a rate-limit counter': [`select hits from rate_limits where key = $1`, ['raid:x']],
+  // Privacy (engine/privacy.js): the nightly clean-up and "Delete my data".
+  'answer text due for clean-up': [`select id from player_submissions where (raw_text <> '' or normalized <> '') and submitted_at < now() - make_interval(days => $1) limit $2`, [90, 5000]],
+  'Raid names due for clean-up': [`select p.room_id from raid_participants p join raid_rooms r on r.id = p.room_id
+    where p.display_name <> 'Delver' and r.status in ('finished', 'abandoned') and coalesce(r.finished_at, r.updated_at) < now() - make_interval(hours => $1)`, [24]],
+  '"Raid again" names due for clean-up': [`select r.id from raid_rooms r where r.settings->'next'->>'by' is not null
+    and r.status in ('finished', 'abandoned') and coalesce(r.finished_at, r.updated_at) < now() - make_interval(hours => $1)`, [24]],
+  'every Raid a player was in or hosted': [`select room_id from raid_participants where player_id = $1 union select id from raid_rooms where host_id = $1`, ['00000000-0000-0000-0000-000000000000']],
+  "a player's rate-limit counters": [`select 1 from rate_limits where key = any($1::text[])`, ['{daily:x,raid:x}']],
 };
 
 for (const [name, [sql, params]] of Object.entries(LOOKUPS)) {

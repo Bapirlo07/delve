@@ -6,6 +6,9 @@
 //                                                   plus whatever this player already answered
 //   submit  { challengeId, questionId, answer }  -> the outcome, tier and points, and the rarest
 //                                                   answers to show in the reveal
+//   deleteMyData { confirm: true }               -> deletes the player's data and their anonymous
+//                                                   account (engine/privacy.js): "Delete my data"
+//                                                   in the game's Settings
 //
 // Answers never leave the server before the player has answered that prompt, and every answer
 // is checked and scored by engine/validate.js against the day's locked scoring, so nothing typed
@@ -15,6 +18,7 @@
 import { currentDay, getDailyChallenge } from './scheduler.js';
 import { submitAnswer, ValidationError } from './validate.js';
 import { checkRateLimit, RateLimitError } from './rate-limit.js';
+import { deletePlayerData } from './privacy.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FIRST_DAY = Date.UTC(2026, 0, 1);
@@ -100,6 +104,13 @@ export async function handleDaily(db, playerId, body) {
       const finds = await rarestFinds(db, challengeId, questionId, result.answerId);
       delete result.answerId;
       return { status: 200, body: { result, finds } };
+    }
+
+    if (body.action === 'deleteMyData') {
+      // Asked for in so many words, so no other request can delete anything by mistake.
+      if (body.confirm !== true) throw new DailyError('bad_request', 'Confirm the deletion first');
+      const done = await deletePlayerData(db, player);
+      return { status: 200, body: { deleted: true, account: done.account } };
     }
 
     throw new DailyError('unknown_action', 'Unknown action');

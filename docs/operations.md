@@ -65,7 +65,7 @@ pg_restore --no-owner --dbname "<new connection string>" delve-full-<date>.dump
 | Action | When | What |
 |---|---|---|
 | Daily questions | every day | schedules and locks upcoming days, writes the daily files (or uses Wikidata and Gemini directly without a database) |
-| Rarity refresh | every night | recomputes rarity from players' answers, and clears old rate-limit counters |
+| Rarity refresh | every night | recomputes rarity from players' answers, clears old rate-limit counters, and cleans up old player data: answer text after 90 days, Raid names a day after the Raid, Supabase Auth's sign-in log after 30 days (`engine/privacy.js`). Each part runs even if another fails; any failure fails the run |
 | Wikidata import | every Monday | refreshes Wikidata questions; changes to live questions wait for review |
 | AI question batches | Wednesdays, and hourly for batches queued from the dashboard | asks Gemini for new questions, which wait for review |
 | Question bank backup | every Sunday | the backup above |

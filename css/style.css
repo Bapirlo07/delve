@@ -437,6 +437,11 @@ dialog { --b: var(--violet-lo); }
 .check { display: flex; align-items: center; gap: 12px; margin: 10px 0; font-size: 18px; cursor: pointer; }
 .check input { width: 20px; height: 20px; accent-color: var(--amber); }
 dialog .btn { margin-top: 12px; }
+.set-privacy { margin-top: 16px; padding-top: 12px; border-top: 2px solid var(--line); }
+.set-privacy h3 { margin: 0 0 6px; font-size: 20px; color: var(--amber-hi); }
+.set-privacy p { margin: 0 0 6px; }
+.set-privacy .link { padding-left: 0; }
+.set-privacy .btn { margin-top: 6px; }
 .px-icon { display: inline-block; flex: none; }
 
 /* ---------- raid ---------- */
