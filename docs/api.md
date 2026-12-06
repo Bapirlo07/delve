@@ -112,8 +112,8 @@ Code: `supabase/functions/admin` → `engine/admin-api.js` → `engine/admin.js`
 | `listActions` | editor | `limit` | the activity log |
 | `dailySchedule` | editor | – | `today`, and the days from 3 days ago on: `status`, `canSwap`, `relaxed`, `swaps`, `players`, `questions` |
 | `dailyPreview` | editor | `day` | the day's prompts with every active answer and the tier it scores (frozen once locked) |
-| `swapChoices` | editor | `day`, `position` | `current`, and `choices` that meet every rule (the difficulty mix aside); refused with `not_swappable` once the day is locked or is today |
-| `swapDailyQuestion` | editor | `day`, `position`, `questionId` (optional: without it the scheduler picks) | `from`, `to`, `relaxed`; `not_eligible` if the chosen question breaks a rule |
+| `swapChoices` | editor | `day`, `position` | `current`, and `choices` that meet every rule (the difficulty mix aside), any already taken off the day last and marked `takenOff`; refused with `not_swappable` once the day is locked or is today |
+| `swapDailyQuestion` | editor | `day`, `position`, `questionId` (optional: without it the scheduler picks) | `from`, `to`, `relaxed`; `not_eligible` if the chosen question breaks a rule. The scheduler never picks a question already taken off the day |
 | `playStats` | editor | `days` (default 28) | daily players per day (`players`, `finished`, `newPlayers`, `returning`, `avgSteps`) and `totals`; never a player id |
 | `dayAnswers` | editor | `day` | each prompt's players and finds, and answers at least 3 different players gave |
 | `raidActivity` | editor | – | rooms open now and lately (players, rounds, best score), never a code or a name |

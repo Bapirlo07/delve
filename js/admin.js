@@ -899,11 +899,11 @@ async function viewDay(day) {
       if (!c) return;
       box.replaceChildren(
         h('div', { class: 'actions' }, h('button', { class: 'btn btn-small btn-main', type: 'button', onclick: e => swap(e.currentTarget) }, 'Let the scheduler pick'),
-          h('span', { class: 'muted', style: 'align-self:center' }, 'It picks the way it builds a day, and says if it had to relax a rule.')),
+          h('span', { class: 'muted', style: 'align-self:center' }, 'It picks the way it builds a day, never brings back a question taken off this day, and says if it had to relax a rule.')),
         c.choices.length
           ? table(['Question', 'Category', 'Difficulty', 'Last used', ''], c.choices.map(x => h('tr', {},
             h('td', {}, h('a', { href: `#question/${x.id}` }, x.text)), h('td', {}, x.category), h('td', {}, DIFF[x.difficulty] || ''),
-            h('td', {}, x.lastUsed ? dayName(x.lastUsed) : 'Never'),
+            h('td', {}, x.takenOff ? 'Taken off this day' : x.lastUsed ? dayName(x.lastUsed) : 'Never'),
             h('td', {}, h('button', { class: 'btn btn-small', type: 'button', onclick: e => swap(e.currentTarget, x.id) }, 'Use this')))))
           : h('p', { class: 'muted', style: 'margin:0' }, 'No question meets every rule for this place. The scheduler can still pick one by relaxing a rule.'));
       box.hidden = false;

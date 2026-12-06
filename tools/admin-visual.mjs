@@ -383,6 +383,7 @@ async function gamePages() {
   check(await page.$$eval('#main button', bs => !bs.some(b => b.textContent === 'Swap')) && /Locked/.test(await page.$eval('#main', m => m.textContent)), 'schedule: today\'s preview has no Swap');
   // A day that can change: swap the first question for a chosen one.
   await go(p, `day/${open1}`);
+  const firstOut = await onDay(open1, 1);
   const swaps = await page.$$('#main .item .actions button[aria-expanded]');
   check(swaps.length === 7, `schedule: each of the day's 7 questions can be swapped (${swaps.length})`);
   await swaps[0].click();
@@ -403,6 +404,7 @@ async function gamePages() {
   await page.waitForFunction(() => /^Swapped/.test(document.querySelector('#toast').textContent) && document.querySelector('#main h1'), { timeout: 10000 });
   await sleep(300);
   check(await onDay(open1, 2) !== before, 'schedule: the scheduler picks a new second question');
+  check(await onDay(open1, 2) !== firstOut, 'schedule: it doesn\'t bring back the question just taken off the day');
 
   // The players page shows totals, not the names typed in the Raid lobby.
   await go(p, 'players');

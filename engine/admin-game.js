@@ -116,12 +116,16 @@ export async function playStats(db, { days = 28 } = {}) {
        select s.challenge_id, w.day, s.player_id, count(*)::int as answered, sum(s.points)::int as steps
          from win w join player_submissions s on s.challenge_id = w.id and s.context = 'daily'
         group by s.challenge_id, w.day, s.player_id),
-     -- New: no daily delve on any earlier day, however long ago.
+     -- Each player's first daily delve, looked up once per player: their oldest answer, read from
+     -- the player index (a daily answer is only taken on its own day, so it names the first day).
+     firsts as (
+       select w.player_id, f.day as first_day
+         from (select distinct player_id from plays) w
+         cross join lateral (
+           select ed.day from player_submissions e join daily_challenges ed on ed.id = e.challenge_id
+            where e.player_id = w.player_id and e.context = 'daily' order by e.submitted_at limit 1) f),
      marked as (
-       select p.*, not exists (
-                select 1 from player_submissions e join daily_challenges ed on ed.id = e.challenge_id
-                 where e.player_id = p.player_id and e.context = 'daily' and ed.day < p.day) as is_new
-         from plays p),
+       select p.*, f.first_day = p.day as is_new from plays p join firsts f on f.player_id = p.player_id),
      sizes as (
        select dq.challenge_id, count(*)::int as n from win w join daily_challenge_questions dq on dq.challenge_id = w.id group by dq.challenge_id)
      select to_char(w.day, 'YYYY-MM-DD') as day, count(m.player_id)::int as players,

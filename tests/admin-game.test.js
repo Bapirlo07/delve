@@ -140,6 +140,18 @@ Deno.test('a swap brings the day\'s list of bent rules up to date', async () => 
   await s.ok(s.editor, 'swapDailyQuestion', { day, position: 1 });
   assert(!(await relaxedOn()).includes('cooldown'), `nothing repeats now (${await relaxedOn()})`);
 
+  // A later day reusing one of this day's questions is that day's doing: a swap elsewhere here
+  // doesn't make this day claim it.
+  const next = addDays(day, 1);
+  const { rows: [kept] } = await s.db.query(
+    `select dq.question_id from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id where d.day = $1 and dq.position = 4`, [day]);
+  const { rows: [n1] } = await s.db.query(
+    `select d.id, dq.question_id from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id where d.day = $1 and dq.position = 1`, [next]);
+  await s.db.query('update daily_challenge_questions set question_id = $2 where challenge_id = $1 and position = 1', [n1.id, kept.question_id]);
+  await s.db.query(`update question_usage set question_id = $3 where challenge_id = $1 and question_id = $2 and context = 'daily'`, [n1.id, n1.question_id, kept.question_id]);
+  await s.ok(s.editor, 'swapDailyQuestion', { day, position: 3 });
+  assert(!(await relaxedOn()).includes('cooldown'), `a repeat made by the next day isn't this day's (${await relaxedOn()})`);
+
   // With only questions already on nearby days left, the scheduler repeats one, and the day says so.
   await s.db.query(`update questions set status = 'archived' where id not in (select question_id from daily_challenge_questions)`);
   const r = await s.ok(s.editor, 'swapDailyQuestion', { day, position: 2 });
@@ -147,6 +159,23 @@ Deno.test('a swap brings the day\'s list of bent rules up to date', async () => 
   assert((await relaxedOn()).includes('cooldown'), 'the schedule shows it');
   const { rows: [o] } = await s.db.query(`select o.relaxed from admin_actions a, jsonb_to_record(a.details) as o(relaxed jsonb) where a.action = 'swap_daily_question' order by a.id desc limit 1`);
   assertEquals(o.relaxed, r.relaxed);
+});
+
+Deno.test('a question taken off a day isn\'t put back by the scheduler, and is offered last', async () => {
+  const s = await setup();
+  const day = addDays(s.today, 2);
+  const first = await s.ok(s.editor, 'swapDailyQuestion', { day, position: 1 });
+  // Nothing else fresh is left: the question just taken off would be the scheduler's best pick.
+  await s.db.query(`update questions set status = 'archived' where id <> $1 and id not in (select question_id from daily_challenge_questions)`, [first.from]);
+  const { choices } = await s.ok(s.editor, 'swapChoices', { day, position: 2 });
+  const back = choices.find(c => c.id === first.from);
+  assert(back && back.takenOff && choices.at(-1) === back, 'it can still be chosen by hand, last and marked');
+  const second = await s.ok(s.editor, 'swapDailyQuestion', { day, position: 2 });
+  assert(second.to !== first.from, 'the scheduler picks something else');
+  assert(second.relaxed.includes('cooldown'), `even if it has to repeat one (${second.relaxed})`);
+  // By hand it can come back, in the place it was offered for.
+  const third = await s.ok(s.editor, 'swapDailyQuestion', { day, position: 2, questionId: first.from });
+  assertEquals(third.to, first.from);
 });
 
 Deno.test('a chosen replacement must meet every rule', async () => {
@@ -211,7 +240,8 @@ Deno.test('play totals and common answers never show who played or what one pers
   const { challengeId: oldId } = await scheduleDay(s.db, old);
   const { rows: [oq] } = await s.db.query('select question_id from daily_challenge_questions where challenge_id = $1 and position = 1', [oldId]);
   await s.db.query(
-    `insert into player_submissions (question_id, player_id, context, challenge_id, raw_text, normalized, outcome) values ($1, $2, 'daily', $3, 'x', 'x', 'incorrect')`,
+    `insert into player_submissions (question_id, player_id, context, challenge_id, raw_text, normalized, outcome, submitted_at)
+     values ($1, $2, 'daily', $3, 'x', 'x', 'incorrect', now() - interval '200 days')`,
     [oq.question_id, players[0], oldId]);
   const again = (await s.ok(s.editor, 'playStats', { days: 7 })).days;
   const t = again.find(d => d.day === s.today);
