@@ -311,23 +311,31 @@
     room.lobbySig = sig;
     const host = st.players.find(p => p.host);
     const lives = st.rules.lives ?? 3, unlimited = !!st.rules.unlimited;
-    const setLives = v => {
-      Sfx.click();
-      O.raid.lives({ roomId: room.id, lives: v }).then(res => apply(res.state)).catch(x => { G.toast(message(x)); Sfx.wrong(); });
+    // 0 is unlimited. Taps step from the last value asked for, so quick taps all count.
+    const asked = () => room.wantLives ?? (unlimited ? 0 : lives);
+    const step = d => {
+      const c = asked(), n = c === 0 ? (d < 0 ? 10 : 0) : Math.min(10, Math.max(1, c + d));
+      if (n !== c) { Sfx.click(); askLives(n); }
     };
     const control = isHost(st)
       ? h('div', { class: 'lives-set' },
-        h('button', { class: 'lv-step', type: 'button', 'aria-label': 'Fewer hearts', disabled: !unlimited && lives <= 1, onclick: () => setLives(unlimited ? 10 : lives - 1) }, '−'),
+        h('button', { class: 'lv-step', type: 'button', 'aria-label': 'Fewer hearts', disabled: !unlimited && lives <= 1, onclick: () => step(-1) }, '−'),
         h('span', { class: 'lv', 'aria-live': 'polite' }, hearts(1, 1, 18), unlimited ? ' ∞' : ` ${lives}`),
-        h('button', { class: 'lv-step', type: 'button', 'aria-label': 'More hearts', disabled: !unlimited && lives >= 10 || unlimited, onclick: () => setLives(lives + 1) }, '+'),
-        h('button', { class: 'chip', type: 'button', 'aria-pressed': String(unlimited), onclick: () => setLives(unlimited ? 3 : 'unlimited') }, 'Unlimited'))
+        h('button', { class: 'lv-step', type: 'button', 'aria-label': 'More hearts', disabled: !unlimited && lives >= 10 || unlimited, onclick: () => step(1) }, '+'),
+        h('button', { class: 'chip', type: 'button', 'aria-pressed': String(unlimited), onclick: () => { Sfx.click(); askLives(asked() === 0 ? 3 : 0); } }, 'Unlimited'))
       : h('div', { class: 'lives-set' }, hearts(unlimited ? 1 : lives, unlimited ? 0 : lives, 16), h('span', { class: 'small' }, unlimited ? 'unlimited hearts' : `${lives} ${lives === 1 ? 'heart' : 'hearts'} each`));
     const start = isHost(st)
       ? h('button', { class: 'btn btn-main', type: 'button', disabled: players.length < 2, onclick: e => {
         const btn = e.currentTarget;
+        if (btn.disabled) return;
+        btn.disabled = true;
         btn.setAttribute('aria-busy', 'true');
         Sfx.click();
-        O.raid.start(room.id).then(res => apply(res.state)).catch(x => { G.toast(message(x)); Sfx.wrong(); }).finally(() => btn.removeAttribute('aria-busy'));
+        O.raid.start(room.id).then(res => apply(res.state)).catch(x => {
+          btn.disabled = false;
+          // Started already (a second tap on a redrawn button): the next check-in shows round 1.
+          if (x.code !== 'already_started') { G.toast(message(x)); Sfx.wrong(); }
+        }).finally(() => btn.removeAttribute('aria-busy'));
       } }, h('span', { class: 'btn-label' }, 'Start the Raid'), h('small', {}, players.length < 2 ? 'Waiting for a friend' : `${players.length} adventurers`))
       : h('p', { class: 'waiting' }, h('span', { class: 'dots' }, `Waiting for ${host ? host.name : 'the host'} to start`));
     el.replaceChildren(
@@ -350,6 +358,23 @@
       h('div', { class: 'foot' }, h('button', { class: 'link', type: 'button', onclick: () => G.leaveDialog('raid') }, 'Leave the room')),
     );
     if (el.hidden) G.show('screenRaidLobby');
+  }
+
+  // The host's choice of hearts (0: unlimited). One request at a time: a value asked for while
+  // one is out is sent when it comes back, so the last tap always wins.
+  function askLives(v) {
+    const r = room;
+    r.wantLives = v;
+    if (r.livesBusy) return;
+    r.livesBusy = true;
+    O.raid.lives({ roomId: r.id, lives: v === 0 ? 'unlimited' : v })
+      .then(res => { if (room === r) apply(res.state); })
+      .catch(x => { r.wantLives = undefined; if (room === r) { G.toast(message(x)); Sfx.wrong(); } })
+      .finally(() => {
+        r.livesBusy = false;
+        if (r.wantLives !== undefined && r.wantLives !== v && room === r) askLives(r.wantLives);
+        else r.wantLives = undefined;
+      });
   }
 
   async function share(text, url) {
@@ -589,7 +614,7 @@
         p.eliminatedRound === round.position ? h('span', { class: 'small out-note' }, 'out of hearts this round') : null);
     });
     const standings = [...present(st)].sort((a, b) => total(b) - total(a));
-    const last = round.position >= round.of;
+    const last = round.position >= round.of || endsEarly(st);
     el.replaceChildren(
       h('div', { class: 'raidbar' }, h('div', { class: 'rb-left' }, h('span', { class: 'raid-title tiny' }, 'RAID'), h('span', { class: 'round-pill' }, `Round ${round.position} / ${round.of} · results`)),
         h('span', { class: 'small', style: 'color:var(--amber-hi)' }, 'Time\'s up')),
@@ -617,6 +642,13 @@
     }, 100);
     const mine = (st.results || []).find(x => x.playerId === st.you);
     if (mine?.bonus) setTimeout(() => floatOver(st.you, `Lone Find +${mine.bonus}`, 't-relic'), 600);
+  }
+
+  // Whether the server will end the Raid after this reveal (engine/raid.js earlyEnd): nobody
+  // left with a heart, or, with limited hearts, one adventurer left standing.
+  function endsEarly(st) {
+    const alive = present(st).filter(p => !p.out);
+    return !alive.length || (!st.rules.unlimited && alive.length === 1 && st.players.some(p => p.out));
   }
 
   function updateRevealControls(el, st) {

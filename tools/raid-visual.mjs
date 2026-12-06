@@ -140,8 +140,9 @@ async function duo() {
   console.log('2 players: phone and desktop');
   const { list, code } = await party(2, ['phone', 'desktop'], S);
   await shot(S, 'lobby', list);
-  await list[0].page.click('#screenRaidLobby .btn-main');
+  await list[0].page.$eval('#screenRaidLobby .btn-main', b => { b.click(); b.click(); }); // an impatient double tap
   await waitScreen(list, 'screenRaidRound');
+  check(!(await list[0].page.$eval('#toast', el => el.classList.contains('show') && el.textContent)), 'a double tap on Start shows no error');
   let p = await waitTurn(list);
   const first = p;
   await shot(S, 'turn', list);
@@ -234,10 +235,10 @@ async function eight() {
   const S = 'eight';
   console.log('8 players, 1 heart each: eliminations and the last adventurer standing');
   const { list, code } = await party(8, ['phone', 'desktop', 'small', 'tablet', 'phone', 'phone', 'phone', 'phone'], S);
-  await list[0].page.click('.lv-step[aria-label="Fewer hearts"]');
-  await sleep(500);
-  await list[0].page.click('.lv-step[aria-label="Fewer hearts"]');
+  // two quick taps on "Fewer hearts": 3 becomes 1
+  await list[0].page.$eval('.lv-step[aria-label="Fewer hearts"]', b => { b.click(); b.click(); });
   await waitFor(() => list[1].page.$eval('.lives-set', el => /1 heart each/.test(el.textContent)).catch(() => false), 'one heart in every lobby');
+  check(true, 'two quick taps on the hearts both count');
   await shot(S, 'lobby', list.slice(0, 4));
   await list[0].page.click('#screenRaidLobby .btn-main');
   await waitScreen(list, 'screenRaidRound');
@@ -266,6 +267,8 @@ async function eight() {
   }
   await waitScreen(list.slice(0, 2), 'screenRaidReveal').catch(() => {});
   await shot(S, 'reveal', list.slice(0, 2));
+  const label = await list[0].page.$eval('#screenRaidReveal .next-label', el => el.textContent).catch(() => null);
+  check(label === 'Deep Vault in', 'an early end counts down to the Deep Vault, not a next round');
   await waitScreen(list, 'screenRaidFinal');
   await sleep(600);
   check(await list[0].page.$eval('.final-title', el => /last adventurer standing/.test(el.textContent)), 'the last adventurer standing ends the Raid');
