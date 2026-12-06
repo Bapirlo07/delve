@@ -177,6 +177,17 @@ pre.json { max-height: 240px; overflow: auto; padding: 10px; background: #100c17
 .toast.show { transform: translate(-50%, 0); }
 .toast.error { background: #5a1f1f; }
 
+/* ---------- daily schedule, players, settings ---------- */
+.day-list { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 4px; }
+.day-list a, .item-head a { color: var(--text); }
+.common { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+details > summary { cursor: pointer; color: var(--muted); min-height: 28px; }
+.settings-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+.setting input { width: 110px; }
+.small-note { font-size: 12px; }
+.mix { border: 0; padding: 0; margin: 0; }
+.mix legend { padding: 0; margin-bottom: 6px; font-size: 13px; color: var(--muted); }
+
 /* ---------- ticking several items ---------- */
 .pick { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; color: var(--muted); font-size: 13px; cursor: pointer; }
 .pick input { width: 18px; height: 18px; min-height: 0; margin: 0; box-shadow: none; accent-color: var(--amber); cursor: pointer; }

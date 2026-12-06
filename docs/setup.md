@@ -112,7 +112,7 @@ To try the dashboard without a Supabase project:
 deno task admin-dev
 ```
 
-Then open http://127.0.0.1:8787/admin.html. It uses an in-memory copy of the starting questions and you're signed in as an admin (`deno task admin-dev --editor` for an editor). Nothing is saved. `deno task admin-dev --signin` starts at the sign-in page instead, with any email and the code `123456`.
+Then open http://127.0.0.1:8787/admin.html. It uses an in-memory copy of the starting questions and you're signed in as an admin (`deno task admin-dev --editor` for an editor). Nothing is saved. `deno task admin-dev --signin` starts at the sign-in page instead, with any email and the code `123456`. It also schedules today and the next few days, with a few daily plays and a Raid lobby, so the Daily schedule and Players & Raids pages have something to show (`--quiet-game` leaves that out).
 
 ## Environment variables
 

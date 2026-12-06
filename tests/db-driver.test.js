@@ -35,6 +35,12 @@ Deno.test({
     assertEquals(r.type, 'object');
     assertEquals(r.v, { more: true, tiers: { 5: 2 } });
     assertEquals(r.j, [1, 2]);
+    // Adding to a list inside it, as a daily swap is recorded: the list holds objects.
+    for (const n of [1, 2]) {
+      await db.query(`update t set v = jsonb_set(v, '{swaps}', coalesce(v->'swaps', '[]'::jsonb) || $1::jsonb) where id = 1`, [JSON.stringify([{ position: n }])]);
+    }
+    const { rows: [l] } = await db.query(`select jsonb_typeof(v->'swaps') as type, v->'swaps' as swaps from t where id = 1`);
+    assertEquals([l.type, l.swaps], ['array', [{ position: 1 }, { position: 2 }]]);
     // Values that aren't text are still turned into JSON.
     await db.query('insert into t (id, v) values (2, $1)', [{ a: 1 }]);
     const { rows: [o] } = await db.query('select v from t where id = 2');

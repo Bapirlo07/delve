@@ -12,8 +12,10 @@
 // check loads the Supabase library from its CDN, like the real page, so it needs the internet.
 
 import puppeteer from 'npm:puppeteer-core@23.11.1';
-import { startAdmin, SIGNIN_CODE } from './admin-dev.mjs';
-import { createQuestion, setStatus } from '../engine/question-bank.js';
+import { startAdmin, addGameActivity, SIGNIN_CODE } from './admin-dev.mjs';
+import { createQuestion, setStatus, approveQuestion } from '../engine/question-bank.js';
+import { raidConfig } from '../engine/raid.js';
+import { currentDay, addDays } from '../engine/scheduler.js';
 
 const OUT = new URL('../test-results/admin-visual/', import.meta.url);
 const PORT = 8791;
@@ -23,7 +25,8 @@ const VIEWS = {
   tablet: { width: 820, height: 1180, deviceScaleFactor: 1, isMobile: true, hasTouch: true },
   desktop: { width: 1440, height: 900, deviceScaleFactor: 1 },
 };
-const SECTIONS = ['overview', 'questions', 'review', 'review/unrecognised_answer', 'checker', 'insights', 'ai', 'data', 'activity', 'new'];
+const SECTIONS = ['overview', 'questions', 'review', 'review/unrecognised_answer', 'checker', 'schedule', 'players', 'insights', 'ai', 'data', 'activity', 'settings', 'new'];
+const NAV_SECTIONS = 11;
 const PHONE = new Set(['phone', 'small']);
 
 const chrome = Deno.env.get('CHROME') || ['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
@@ -92,24 +95,29 @@ const measure = p => p.page.evaluate(() => {
   };
 });
 
+// Opens a section and checks it fits the screen, then saves a screenshot.
+async function checkSection(p, s, name = s) {
+  const { view } = p;
+  await go(p, s);
+  const m = await measure(p);
+  check(m.scrollWidth <= m.vw && !m.tooWide.length, `${view} · ${name}: nothing wider than the screen${m.tooWide.length ? ` (${m.tooWide.join(', ')})` : ''}`);
+  check(!m.toastPeeks, `${view} · ${name}: no hidden toast peeking in`);
+  if (PHONE.has(view)) {
+    check(!m.scrollingTables, `${view} · ${name}: tables show as cards, with no sideways scrolling`);
+    check(m.nav.position === 'fixed' && Math.abs(m.nav.bottom - m.innerHeight) < 2 && m.nav.height < 80, `${view} · ${name}: the section bar sits along the bottom (${Math.round(m.nav.height)}px tall)`);
+    check(!m.smallButtons.length, `${view} · ${name}: buttons and fields are big enough for a thumb${m.smallButtons.length ? ` (${m.smallButtons.join(', ')})` : ''}`);
+  } else if (view === 'desktop') {
+    check(m.nav.position !== 'fixed' && m.nav.height > 300 && m.sections === NAV_SECTIONS && !m.more, `${view} · ${name}: the sidebar shows all ${NAV_SECTIONS} sections and no More`);
+  }
+  await shot(p, name);
+}
+
 async function sections(view) {
   const p = await open(view);
   // A question's own page too, with its answers table and forms.
   const { rows: [q] } = await db.query(`select id from questions where status = 'approved' order by answer_diversity desc limit 1`);
-  for (const s of [...SECTIONS, `question/${q.id}`]) {
-    await go(p, s);
-    const m = await measure(p);
-    check(m.scrollWidth <= m.vw && !m.tooWide.length, `${view} · ${s}: nothing wider than the screen${m.tooWide.length ? ` (${m.tooWide.join(', ')})` : ''}`);
-    check(!m.toastPeeks, `${view} · ${s}: no hidden toast peeking in`);
-    if (PHONE.has(view)) {
-      check(!m.scrollingTables, `${view} · ${s}: tables show as cards, with no sideways scrolling`);
-      check(m.nav.position === 'fixed' && Math.abs(m.nav.bottom - m.innerHeight) < 2 && m.nav.height < 80, `${view} · ${s}: the section bar sits along the bottom (${Math.round(m.nav.height)}px tall)`);
-      check(!m.smallButtons.length, `${view} · ${s}: buttons and fields are big enough for a thumb${m.smallButtons.length ? ` (${m.smallButtons.join(', ')})` : ''}`);
-    } else if (view === 'desktop') {
-      check(m.nav.position !== 'fixed' && m.nav.height > 300 && m.sections === 8 && !m.more, `${view} · ${s}: the sidebar shows all 8 sections and no More`);
-    }
-    await shot(p, s.startsWith('question/') ? 'question' : s);
-  }
+  for (const s of SECTIONS) await checkSection(p, s);
+  await checkSection(p, `question/${q.id}`, 'question');
   await p.ctx.close();
 }
 
@@ -121,7 +129,7 @@ async function phoneNav() {
   check(visible.join(',') === 'Overview,Questions,Review,Checker,More', `phone: the bottom bar shows ${visible.join(', ')}`);
   await page.click('#navMoreBtn');
   const more = await page.$$eval('#navMore button', bs => bs.filter(b => b.offsetParent).map(b => b.textContent.trim()));
-  check(more.length === 4 && await page.$eval('#navMoreBtn', b => b.getAttribute('aria-expanded')) === 'true', `phone: More opens with ${more.join(', ')}`);
+  check(more.length === NAV_SECTIONS - 4 && await page.$eval('#navMoreBtn', b => b.getAttribute('aria-expanded')) === 'true', `phone: More opens with ${more.join(', ')}`);
   await shot(p, 'more-open');
   await page.click('#navMore [data-view="activity"]');
   // The address changes at once; the section follows when the browser gets to the change.
@@ -345,6 +353,77 @@ async function slowSection() {
   await p.ctx.close();
 }
 
+// The game pages with the game going on: scheduled days, some daily plays, a Raid lobby, and a few
+// approved questions spare, so a day's question can be swapped for one meeting every rule.
+async function gamePages() {
+  await addGameActivity(db);
+  for (let i = 1; i <= 7; i++) {
+    const answers = Array.from({ length: 8 }, (_, k) => ({ canonical: `Spare answer ${i}-${k}`, provisionalTier: k % 4 }));
+    const q = await createQuestion(db, { text: `Name a spare thing, kind ${i}`, category: ['science', 'history', 'sport', 'nature', 'computing', 'geography', 'entertainment'][i - 1], difficulty: (i % 3) + 1, answers }, { actor: admin.user });
+    await setStatus(db, q.id, 'reviewing', { actor: admin.user });
+    await approveQuestion(db, q.id, { actor: admin.user });
+  }
+  const today = await currentDay(db);
+  const open1 = addDays(today, 2);
+  const onDay = async (day, position) => (await db.query(
+    `select dq.question_id from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id where d.day = $1 and dq.position = $2`, [day, position])).rows[0].question_id;
+
+  for (const view of Object.keys(VIEWS)) {
+    const p = await open(view);
+    for (const [s, name] of [['schedule', 'schedule-days'], [`day/${open1}`, 'day-preview'], ['players', 'players-plays'], [`answers/${today}`, 'day-answers'], ['settings', 'settings-filled']]) {
+      await checkSection(p, s, name);
+    }
+    await p.ctx.close();
+  }
+
+  const p = await open('phone');
+  const { page } = p;
+  // Today is locked: a preview with no Swap.
+  await go(p, `day/${today}`);
+  check(await page.$$eval('#main button', bs => !bs.some(b => b.textContent === 'Swap')) && /Locked/.test(await page.$eval('#main', m => m.textContent)), 'schedule: today\'s preview has no Swap');
+  // A day that can change: swap the first question for a chosen one.
+  await go(p, `day/${open1}`);
+  const swaps = await page.$$('#main .item .actions button[aria-expanded]');
+  check(swaps.length === 7, `schedule: each of the day's 7 questions can be swapped (${swaps.length})`);
+  await swaps[0].click();
+  await page.waitForSelector('#main .item tbody tr', { timeout: 10000 });
+  await shot(p, 'swap-choices');
+  const chosen = await page.$eval('#main .item tbody tr a', a => a.getAttribute('href').replace('#question/', ''));
+  const use = await page.$('#main .item tbody tr button');
+  await use.evaluate(b => b.scrollIntoView({ block: 'center' }));
+  await use.click();
+  await page.waitForFunction(() => /^Swapped/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+  check(await onDay(open1, 1) === chosen, 'schedule: the chosen question takes the first place');
+  // The second: the scheduler picks.
+  const before = await onDay(open1, 2);
+  await page.waitForFunction(() => document.querySelectorAll('#main .item .actions button[aria-expanded]').length === 7, { timeout: 10000 });
+  await (await page.$$('#main .item .actions button[aria-expanded]'))[1].click();
+  await page.waitForFunction(() => [...document.querySelectorAll('#main .item button')].some(b => b.textContent === 'Let the scheduler pick'), { timeout: 10000 });
+  for (const b of await page.$$('#main .item button')) if ((await b.evaluate(x => x.textContent)) === 'Let the scheduler pick') { await b.click(); break; }
+  await page.waitForFunction(() => /^Swapped/.test(document.querySelector('#toast').textContent) && document.querySelector('#main h1'), { timeout: 10000 });
+  await sleep(300);
+  check(await onDay(open1, 2) !== before, 'schedule: the scheduler picks a new second question');
+
+  // The players page shows totals, not the names typed in the Raid lobby.
+  await go(p, 'players');
+  const text = await page.$eval('#main', m => m.textContent);
+  check(/In the lobby/.test(text) && !/\bHost\b|\bGuest\b/.test(text), 'players: the Raid lobby is counted, without its players\' names');
+
+  // Settings: a mix that doesn't add up is refused; a change is saved.
+  await go(p, 'settings');
+  const setValue = (sel, v) => page.$eval(sel, (el, val) => { el.value = val; }, String(v));
+  await setValue('#set-mix-0', 5);
+  await page.click('#main form button[type="submit"]');
+  await page.waitForFunction(() => /add up to 7/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+  check(await page.$eval('#toast', t => t.classList.contains('error')), 'settings: a difficulty mix that doesn\'t add up to 7 is refused');
+  await setValue('#set-mix-0', 2);
+  await setValue('#set-raid-lives', 4);
+  await page.click('#main form button[type="submit"]');
+  await page.waitForFunction(() => /Settings saved/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+  check((await raidConfig(db)).lives === 4, 'settings: Hearts saved as 4');
+  await p.ctx.close();
+}
+
 // Signing in as on the live site, with the code from the email, which is how a dashboard on a
 // home screen signs in (there the email's link opens the browser instead).
 async function signinWithCode() {
@@ -429,6 +508,7 @@ try {
   await staleQuestionPage();
   await lastPageEmptied();
   await slowSection();
+  await gamePages();
   await signinWithCode();
 } catch (e) {
   failed = e;
