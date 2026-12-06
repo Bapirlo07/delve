@@ -37,7 +37,11 @@ async function open(view, path = '') {
   const ctx = await browser.createBrowserContext();
   const page = await ctx.newPage();
   await page.setViewport(VIEWS[view]);
-  await page.evaluateOnNewDocument(() => localStorage.setItem('delve.seenHow', 'true'));
+  // How to play is marked as seen once, on the first load only, so a check after a reload sees
+  // what the game itself kept.
+  await page.evaluateOnNewDocument(() => {
+    if (!sessionStorage.getItem('seeded')) { localStorage.setItem('delve.seenHow', 'true'); sessionStorage.setItem('seeded', '1'); }
+  });
   page.on('pageerror', e => problems.push(`${view}: page error: ${e.message}`));
   // The offline try makes requests fail on purpose; anything else is a problem.
   page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource|ERR_INTERNET_DISCONNECTED/.test(m.text())) problems.push(`${view}: console: ${m.text()}`); });
@@ -106,6 +110,8 @@ async function deleting(view) {
     `${view}: the device's Delve data is gone (left: ${left.join(', ')})`);
   check(left.includes('delve.seenHow') && await page.evaluate(() => JSON.parse(localStorage.getItem('delve.settings')).sound === false),
     `${view}: the settings stay`);
+  await sleep(900); // How to play opens 0.7 s after a load when it hasn't been seen
+  check(!(await page.$eval('#dlgHow', d => d.open)), `${view}: How to play doesn't open again`);
   const old = await page.evaluate(async id => (await fetch('/functions/v1/daily', {
     method: 'POST', headers: { Authorization: `Bearer ${id}`, 'Content-Type': 'application/json' }, body: '{"action":"today"}',
   })).status, id);

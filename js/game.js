@@ -707,7 +707,8 @@
 
   // "Delete my data": the server's copy first (js/online.js), then everything Delve keeps on this
   // device except its settings (sound, motion, How to play already shown). If the server can't
-  // be reached nothing is deleted here either, so the player can simply try again.
+  // be reached nothing is deleted here, so the player can simply try again. (The server may
+  // still have done its part if only its answer was lost, so the message doesn't say otherwise.)
   const KEEP = new Set(['delve.settings', 'delve.motionOverride', 'delve.seenHow']);
   let forgetting = false;
   async function forgetMe() {
@@ -718,7 +719,7 @@
       if (window.DelveOnline) await window.DelveOnline.forget();
     } catch (e) {
       forgetting = false;
-      toast(e?.code === 'network' ? 'No connection. Nothing was deleted; try again online.' : 'Couldn’t delete your data. Try again.');
+      toast(e?.code === 'network' ? 'No connection. Try again when you’re online.' : 'Couldn’t delete your data. Try again.');
       return;
     }
     try {

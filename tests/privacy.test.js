@@ -30,6 +30,10 @@ async function setup() {
 const firstAnswer = async (db, questionId) =>
   (await db.query('select canonical from accepted_answers where question_id = $1 order by id limit 1', [questionId])).rows[0].canonical;
 const one = async (db, sql, params) => (await db.query(sql, params)).rows[0];
+// An entry in Supabase Auth's sign-in log, as Supabase writes one: the account id in the payload.
+const signIn = (db, playerId, daysAgo = 0) => db.query(
+  `insert into auth.audit_log_entries (id, payload, created_at, ip_address) values ($1, $2, now() - make_interval(days => $3), '203.0.113.9')`,
+  [crypto.randomUUID(), JSON.stringify({ action: 'token_refreshed', actor_id: playerId }), daysAgo]);
 const all = async (db, sql, params) => (await db.query(sql, params)).rows;
 
 // Plays the first turn of each player in a started Raid: the first player answers right, the
@@ -75,6 +79,10 @@ Deno.test('delete my data: daily answers, account and counters go; past Raids ke
 
   const before = await one(db, `select count(*)::int as n from rate_limits where key like '%' || $1`, [ann]);
   assert(before.n >= 2, 'Ann has daily and Raid counters');
+  await signIn(db, ann);
+  await signIn(db, ann, 3);
+  await signIn(db, bob);
+  const version1 = (await one(db, 'select version from raid_rooms where id = $1', [r1.roomId])).version;
 
   const out = await deletePlayerData(db, ann);
   assertEquals(out.account, 'deleted');
@@ -87,6 +95,8 @@ Deno.test('delete my data: daily answers, account and counters go; past Raids ke
   assertEquals((await one(db, 'select count(*)::int as n from auth.users where id = $1', [ann])).n, 0);
   assertEquals((await one(db, `select count(*)::int as n from raid_rounds where $1::uuid = any(turn_order) or turn_player_id = $1`, [ann])).n, 0);
   assertEquals((await one(db, `select count(*)::int as n from rate_limits where key like '%' || $1`, [ann])).n, 0);
+  const log = await all(db, `select payload->>'actor_id' as who from auth.audit_log_entries`);
+  assertEquals(log.map(l => l.who), [bob], 'her sign-in log entries go; other players\' stay');
   assertEquals((await one(db, `select count(*)::int as n from player_submissions where context = 'daily'`)).n, 0, 'her daily answers are deleted');
   assert((await one(db, `select count(*)::int as n from rate_limits where key = $1`, [`raid:${bob}`])).n === 1, 'other players keep theirs');
 
@@ -108,6 +118,7 @@ Deno.test('delete my data: daily answers, account and counters go; past Raids ke
   assertEquals(order.turn_order, [ghost1, bob]);
   const seen = await raidState(db, { roomId: r1.roomId, playerId: bob });
   assertEquals(seen.players.map(p => p.name).sort(), ['Bob', ANON_NAME]);
+  assert(seen.version > version1, 'games showing the Raid see that it changed');
 
   // The Raid in play: she has left it, under a different stand-in; Cat carries on.
   const p2 = await all(db, 'select player_id, display_name, left_at from raid_participants where room_id = $1 order by joined_at', [r2.roomId]);
@@ -136,6 +147,29 @@ Deno.test('delete my data: a dashboard account keeps its sign-in, only its playe
   assertEquals((await one(db, 'select count(*)::int as n from player_submissions where player_id = $1', [admin])).n, 0);
 });
 
+Deno.test('delete my data: where accounts can\'t be deleted, the profile goes and the answer says so', async () => {
+  const db = await createTestDb();
+  const p = await makeUser(db);
+  await signIn(db, p);
+  // A database user that can work with Delve's tables but not delete accounts or the sign-in log.
+  await db.exec(`create role limited bypassrls;
+    grant usage on schema public, auth to limited;
+    grant all on all tables in schema public to limited;
+    grant all on all sequences in schema public to limited;
+    grant select on auth.users, auth.audit_log_entries to limited`);
+  await db.exec('set role limited');
+  let out;
+  try {
+    out = await deletePlayerData(db, p);
+  } finally {
+    await db.exec('reset role');
+  }
+  assertEquals(out.account, 'unlinked');
+  assertEquals((await one(db, 'select count(*)::int as n from auth.users where id = $1', [p])).n, 1, 'the empty account stays');
+  assertEquals((await one(db, 'select count(*)::int as n from profiles where id = $1', [p])).n, 0);
+  assertEquals((await one(db, 'select count(*)::int as n from auth.audit_log_entries')).n, 1);
+});
+
 Deno.test('delete my data through the daily function: asked for in so many words, and safe to repeat', async () => {
   const db = await setup();
   const p = await makeUser(db);
@@ -151,7 +185,7 @@ Deno.test('delete my data through the daily function: asked for in so many words
   assertEquals((await one(db, 'select count(*)::int as n from rate_limits where key = $1', [`daily:${p}`])).n, 0);
 });
 
-Deno.test('nightly clean-up: answer text goes after 90 days, scores stay; Raid names go a day after the Raid', async () => {
+Deno.test('nightly clean-up: answer text goes after 90 days, scores stay; Raid names a day after the Raid; the sign-in log after 30 days', async () => {
   const db = await setup();
   const { id: q } = await one(db, 'select id from questions limit 1');
   const player = crypto.randomUUID();
@@ -164,9 +198,10 @@ Deno.test('nightly clean-up: answer text goes after 90 days, scores stay; Raid n
   await add('today', 0, 0);
 
   // Rooms: one that ended two days ago (with a "Raid again" note), one that ended an hour ago,
-  // one abandoned long ago without an end time, and one still open.
+  // one abandoned long ago without an end time, one still open, and a lobby everyone walked
+  // away from days ago that nothing has closed.
   const rooms = {};
-  for (const [key, names] of Object.entries({ old: ['Ann', 'Bob'], fresh: ['Cy', 'Di'], dropped: ['Eve'], open: ['Flo'] })) {
+  for (const [key, names] of Object.entries({ old: ['Ann', 'Bob'], fresh: ['Cy', 'Di'], dropped: ['Eve'], open: ['Flo'], idle: ['Gus'] })) {
     const r = await createRoom(db, { hostId: crypto.randomUUID(), displayName: names[0] });
     for (const n of names.slice(1)) await joinRoom(db, { code: r.code, playerId: crypto.randomUUID(), displayName: n });
     rooms[key] = r.roomId;
@@ -175,9 +210,12 @@ Deno.test('nightly clean-up: answer text goes after 90 days, scores stay; Raid n
   await db.query(`update raid_rooms set status = 'finished', finished_at = now() - interval '2 days', settings = settings || $2::jsonb where id = $1`, [rooms.old, next]);
   await db.query(`update raid_rooms set status = 'finished', finished_at = now() - interval '1 hour', settings = settings || $2::jsonb where id = $1`, [rooms.fresh, next]);
   await db.query(`update raid_rooms set status = 'abandoned', finished_at = null, updated_at = now() - interval '3 days' where id = $1`, [rooms.dropped]);
+  await db.query(`update raid_rooms set updated_at = now() - interval '3 days' where id = $1`, [rooms.idle]);
+  await db.query(`update raid_participants set last_seen_at = now() - interval '3 days' where room_id = $1`, [rooms.idle]);
+  for (const days of [31, 40, 29, 0]) await signIn(db, player, days);
 
   const out = await cleanUpPlayerData(db, { batch: 2 });
-  assertEquals(out, { texts: 5, names: 3 });
+  assertEquals(out, { texts: 5, names: 3, closed: 1, signIns: 2 });
 
   const subs = await all(db, 'select raw_text, normalized, outcome::text, tier, points from player_submissions where player_id = $1 order by submitted_at', [player]);
   assertEquals(subs.map(s => s.raw_text), ['', '', '', '', '', 'recent', 'today']);
@@ -190,9 +228,12 @@ Deno.test('nightly clean-up: answer text goes after 90 days, scores stay; Raid n
   assertEquals(await names(rooms.dropped), [ANON_NAME]);
   assertEquals(await names(rooms.fresh), ['Cy', 'Di']);
   assertEquals(await names(rooms.open), ['Flo']);
+  assertEquals((await one(db, 'select status from raid_rooms where id = $1', [rooms.idle])).status, 'abandoned', 'the idle lobby is closed now');
+  assertEquals(await names(rooms.idle), ['Gus'], 'and its names go a day after that');
+  assertEquals((await one(db, 'select count(*)::int as n from auth.audit_log_entries')).n, 2, 'sign-ins from the last 30 days stay');
   const nextOf = async id => (await one(db, 'select settings from raid_rooms where id = $1', [id])).settings.next;
   assertEquals(await nextOf(rooms.old), { roomId: rooms.open, code: 'ABCD' });
   assertEquals((await nextOf(rooms.fresh)).by, 'Ann');
 
-  assertEquals(await cleanUpPlayerData(db), { texts: 0, names: 0 }, 'a second run finds nothing left to do');
+  assertEquals(await cleanUpPlayerData(db), { texts: 0, names: 0, closed: 0, signIns: 0 }, 'a second run finds nothing left to do');
 });

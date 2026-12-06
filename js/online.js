@@ -60,11 +60,14 @@
   // A valid access token, refreshing or creating the anonymous account as needed. A new account
   // is made only when there is none or the server rejects the old one, never because of a
   // dropped connection, so a player keeps the same account (and the same day's answers).
-  // With create: false there is no new account: 'no_account' is thrown instead.
+  // With create: false there is no new account: 'no_account' is thrown instead. A caller that
+  // may create one and finds such a call under way tries again once it's over.
   let pending = null;
   function token({ fresh = false, create = true } = {}) {
     if (!fresh && session && session.expires_at - 60 > Date.now() / 1000) return Promise.resolve(session.access_token);
-    if (pending) return pending;
+    if (pending) {
+      return create ? pending.catch(e => { if (e.code === 'no_account') return token({ fresh, create }); throw e; }) : pending;
+    }
     pending = (async () => {
       try {
         // Another tab may already have refreshed the session: use its copy.

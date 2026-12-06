@@ -8,6 +8,9 @@ const MIGRATIONS = new URL('../supabase/migrations/', import.meta.url);
 const SUPABASE_STUB = `
   create schema auth;
   create table auth.users (id uuid primary key);
+  -- Supabase Auth's sign-in log, as Supabase defines it (no link to auth.users).
+  create table auth.audit_log_entries (instance_id uuid, id uuid primary key, payload json,
+    created_at timestamptz default now(), ip_address varchar(64) not null default '');
   create function auth.uid() returns uuid language sql stable as
     $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
   do $$ begin

@@ -4,18 +4,34 @@
 //                      open, their daily and practice answers are deleted, their part in past
 //                      Raids is kept for the other players' results but no longer leads back to
 //                      them (a new random id per Raid, the name "Delver", no answer text), their
-//                      rate-limit counters go, and so does their anonymous account.
+//                      rate-limit counters go, and so does their anonymous account, with its
+//                      entries in Supabase Auth's sign-in log.
 //   cleanUpPlayerData  Run every night by tools/refresh-rarity.mjs. Typed answer text is removed
 //                      after TEXT_DAYS (rarity and the dashboard's missed answers look back that
-//                      far), and Raid names a day after the Raid ends. Scores stay: every answer
-//                      keeps its outcome, tier and points, so a player's score for each day can
-//                      still be added up (Guilds and streaks need them).
+//                      far), Raid names a day after the Raid ends (idle Raids are closed first, so
+//                      they end too), and sign-in log entries after AUDIT_DAYS. Scores stay:
+//                      every answer keeps its outcome, tier and points, so a player's score for
+//                      each day can still be added up (Guilds and streaks need them).
+//
+// A stand-in per Raid keeps a deleted player's Raids from being linked to one another, at a
+// small cost: counts of distinct players that span Raids (rarity, the dashboard's player totals)
+// count them once per Raid.
 
-import { leaveRoom } from './raid.js';
+import { leaveRoom, expireRooms } from './raid.js';
 
 export const TEXT_DAYS = 90;
 export const RAID_NAME_HOURS = 24;
+export const AUDIT_DAYS = 30;
 export const ANON_NAME = 'Delver';
+
+// What the database user may do in Supabase Auth's tables. Where it can't delete accounts, a
+// deleted player's profile goes instead and their empty anonymous account stays ('unlinked').
+// Supabase keeps its sign-in log in auth.audit_log_entries unless a project turns that off.
+const AUTH_ACCESS = `select
+  coalesce(has_schema_privilege(to_regnamespace('auth')::oid, 'usage'), false)
+    and coalesce(has_table_privilege(to_regclass('auth.users'), 'delete'), false) as users,
+  coalesce(has_schema_privilege(to_regnamespace('auth')::oid, 'usage'), false)
+    and coalesce(has_table_privilege(to_regclass('auth.audit_log_entries'), 'delete'), false) as audit`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SCOPES = ['daily', 'raid', 'admin'];
@@ -63,29 +79,37 @@ export async function deletePlayerData(db, playerId) {
         `update player_submissions s set player_id = m.ghost, raw_text = '', normalized = ''
            from raid_rounds r join unnest($2::uuid[], $3::uuid[]) as m(room_id, ghost) on m.room_id = r.room_id
           where s.raid_round_id = r.id and s.context = 'raid' and s.player_id = $1`, [player, ...map]);
+      // Games showing these Raids fetch them again when the version moves, and see the stand-in.
+      await tx.query('update raid_rooms set version = version + 1 where id = any($1::uuid[])', [map[0]]);
     }
     // Daily and practice answers, and anything else still under their id.
     const { rows: answers } = await tx.query('delete from player_submissions where player_id = $1 returning 1', [player]);
     await tx.query('delete from rate_limits where key = any($1::text[])', [`{${SCOPES.map(s => `${s}:${player}`).join(',')}}`]);
 
-    // The anonymous account itself (its profile goes with it). A dashboard account (editor or
-    // admin) is kept: only its player data goes. Where the database user may not delete
-    // accounts, the profile is deleted instead, leaving an empty anonymous account behind.
+    // The anonymous account itself (its profile and sign-in sessions go with it), and its entries
+    // in the sign-in log, which carry IP addresses. A dashboard account (editor or admin) is
+    // kept, log and all: only its player data goes.
     const { rows: [profile] } = await tx.query('select role from profiles where id = $1', [player]);
-    let account = 'deleted';
-    if (profile && profile.role !== 'player') {
-      account = 'kept';
+    if (profile && profile.role !== 'player') return { answers: answers.length, raids, account: 'kept' };
+    const { rows: [can] } = await tx.query(AUTH_ACCESS);
+    let account;
+    if (can.users) {
+      await tx.query('delete from auth.users where id = $1', [player]);
+      account = 'deleted';
     } else {
-      const { rows: [can] } = await tx.query(`select has_table_privilege('auth.users', 'delete') as ok`);
-      if (can.ok) await tx.query('delete from auth.users where id = $1', [player]);
-      else await tx.query('delete from profiles where id = $1', [player]);
+      await tx.query('delete from profiles where id = $1', [player]);
+      account = 'unlinked';
     }
+    if (can.audit) await tx.query(`delete from auth.audit_log_entries where payload->>'actor_id' = $1`, [player]);
     return { answers: answers.length, raids, account };
   });
 }
 
 // The nightly clean-up. Text goes in batches, so a long first run never holds many rows at once.
-export async function cleanUpPlayerData(db, { textDays = TEXT_DAYS, raidNameHours = RAID_NAME_HOURS, batch = 5000 } = {}) {
+export async function cleanUpPlayerData(db, { textDays = TEXT_DAYS, raidNameHours = RAID_NAME_HOURS, auditDays = AUDIT_DAYS, batch = 5000 } = {}) {
+  // Raids everyone walked away from end here too, not only when someone next plays a Raid, so
+  // their names don't stay for want of an end time.
+  const closed = await expireRooms(db);
   let texts = 0;
   for (;;) {
     const { rows } = await db.query(
@@ -107,5 +131,13 @@ export async function cleanUpPlayerData(db, { textDays = TEXT_DAYS, raidNameHour
   await db.query(
     `update raid_rooms r set settings = jsonb_set(r.settings, '{next}', (r.settings->'next') - 'by')
       where r.settings->'next'->>'by' is not null and ${ended}`, [raidNameHours]);
-  return { texts, names: names.length };
+  let signIns = 0;
+  const { rows: [can] } = await db.query(AUTH_ACCESS);
+  if (can.audit) {
+    const { rows: [n] } = await db.query(
+      `with gone as (delete from auth.audit_log_entries where created_at < now() - make_interval(days => $1) returning 1)
+       select count(*)::int as n from gone`, [auditDays]);
+    signIns = n.n;
+  }
+  return { texts, names: names.length, closed, signIns };
 }

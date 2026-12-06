@@ -7,7 +7,7 @@
 // Locked daily challenges and raid rounds are never changed by this; new snapshots only affect
 // challenges locked afterwards and practice play. It also clears rate-limit counters older than
 // an hour, and cleans up old player data (engine/privacy.js): typed answer text after 90 days,
-// Raid names a day after the Raid ends.
+// Raid names a day after the Raid ends, Supabase Auth's sign-in log after 30 days.
 
 import postgres from 'npm:postgres@4.2.0';
 import { refreshRarity } from '../engine/rarity.js';
@@ -21,14 +21,32 @@ if (!url) {
   Deno.exit(2);
 }
 const db = fromPostgresJs(postgres(url, postgresOptions({ max: 1, prepare: false, onnotice: () => {} })));
+// Each part runs whatever happens to the others: a rarity problem must not stop the privacy
+// clean-up, whose times privacy.html promises. Any failure still fails the run, after the rest.
+const failed = [];
+async function step(name, fn) {
+  try {
+    await fn();
+  } catch (e) {
+    failed.push(name);
+    console.error(`${name} failed: ${e?.message ?? e}`);
+  }
+}
 try {
-  const done = await refreshRarity(db, { log: m => console.log(m) });
-  const observed = done.filter(d => d.method === 'observed').length;
-  console.log(`Refreshed ${done.length} questions (${observed} with enough players for observed rarity).`);
-  // Housekeeping: old rate-limit counters.
-  console.log(`Removed ${await pruneRateLimits(db)} old rate-limit counters.`);
-  const clean = await cleanUpPlayerData(db);
-  console.log(`Removed the text of ${clean.texts} old answers and ${clean.names} Raid names.`);
+  await step('Rarity refresh', async () => {
+    const done = await refreshRarity(db, { log: m => console.log(m) });
+    const observed = done.filter(d => d.method === 'observed').length;
+    console.log(`Refreshed ${done.length} questions (${observed} with enough players for observed rarity).`);
+  });
+  await step('Rate-limit clean-up', async () => console.log(`Removed ${await pruneRateLimits(db)} old rate-limit counters.`));
+  await step('Player data clean-up', async () => {
+    const c = await cleanUpPlayerData(db);
+    console.log(`Closed ${c.closed} idle Raids; removed the text of ${c.texts} old answers, ${c.names} Raid names and ${c.signIns} old sign-in log entries.`);
+  });
 } finally {
   await db.close();
+}
+if (failed.length) {
+  console.error(`Failed: ${failed.join(', ')}.`);
+  Deno.exit(1);
 }

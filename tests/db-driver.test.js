@@ -98,8 +98,10 @@ Deno.test({
       const { rows: keys } = await pg.query('select key from rate_limits order by key');
       assertEquals(keys.map(k => k.key), [`daily:${bob}`]);
 
+      await pg.query(`insert into auth.audit_log_entries (id, payload, created_at) values ($1, $2, now() - interval '40 days')`,
+        [crypto.randomUUID(), JSON.stringify({ actor_id: bob })]);
       const clean = await cleanUpPlayerData(db);
-      assertEquals(clean, { texts: 0, names: 1 });
+      assertEquals(clean, { texts: 0, names: 1, closed: 0, signIns: 1 });
     }, createTestDb);
   },
 });

@@ -165,19 +165,27 @@ Deno.test('a question taken off a day isn\'t put back by the scheduler, and is o
   const s = await setup();
   const day = addDays(s.today, 2);
   const first = await s.ok(s.editor, 'swapDailyQuestion', { day, position: 1 });
-  // However many other questions fit, it's still offered, after them.
-  const few = await swapChoices(s.db, day, 2, { limit: 1 });
+  // However many other questions fit, it's still offered, after them. A taken-off question is
+  // offered only where it meets the day's rules, and which places a fresh question fits depends
+  // on the random schedule, so this uses the first place where both are offered (place 1, where
+  // it came from, always takes it back).
+  let position = 0, few = null;
+  for (let p = 1; p <= 7 && !few; p++) {
+    const c = await swapChoices(s.db, day, p, { limit: 1 });
+    if (c.choices.some(x => x.takenOff) && c.choices.some(x => !x.takenOff)) [position, few] = [p, c];
+  }
+  assert(few, 'some place on the day offers both a fresh question and the one taken off');
   assertEquals(few.choices.map(c => [c.id === first.from, c.takenOff]), [[false, false], [true, true]]);
   // Nothing else fresh is left: the question just taken off would be the scheduler's best pick.
   await s.db.query(`update questions set status = 'archived' where id <> $1 and id not in (select question_id from daily_challenge_questions)`, [first.from]);
-  const { choices } = await s.ok(s.editor, 'swapChoices', { day, position: 2 });
+  const { choices } = await s.ok(s.editor, 'swapChoices', { day, position });
   const back = choices.find(c => c.id === first.from);
   assert(back && back.takenOff && choices.at(-1) === back, 'it can still be chosen by hand, last and marked');
-  const second = await s.ok(s.editor, 'swapDailyQuestion', { day, position: 2 });
+  const second = await s.ok(s.editor, 'swapDailyQuestion', { day, position });
   assert(second.to !== first.from, 'the scheduler picks something else');
   assert(second.relaxed.includes('cooldown'), `even if it has to repeat one (${second.relaxed})`);
   // By hand it can come back, in the place it was offered for.
-  const third = await s.ok(s.editor, 'swapDailyQuestion', { day, position: 2, questionId: first.from });
+  const third = await s.ok(s.editor, 'swapDailyQuestion', { day, position, questionId: first.from });
   assertEquals(third.to, first.from);
 });
 
