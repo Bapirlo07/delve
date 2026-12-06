@@ -409,7 +409,9 @@ async function gamePages() {
   const text = await page.$eval('#main', m => m.textContent);
   check(/In the lobby/.test(text) && !/\bHost\b|\bGuest\b/.test(text), 'players: the Raid lobby is counted, without its players\' names');
 
-  // Settings: a mix that doesn't add up is refused; a change is saved.
+  // Settings: a mix that doesn't add up is refused; a change is saved, even with another value
+  // already out of its range (set by hand in the database), which is left as it is.
+  await db.query(`update scoring_config set value = value || '{"cooldown_days": 400}' where key = 'daily'`);
   await go(p, 'settings');
   const setValue = (sel, v) => page.$eval(sel, (el, val) => { el.value = val; }, String(v));
   await setValue('#set-mix-0', 5);
@@ -420,7 +422,17 @@ async function gamePages() {
   await setValue('#set-raid-lives', 4);
   await page.click('#main form button[type="submit"]');
   await page.waitForFunction(() => /Settings saved/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
-  check((await raidConfig(db)).lives === 4, 'settings: Hearts saved as 4');
+  check((await raidConfig(db)).lives === 4, 'settings: Hearts saved as 4, with the repeat gap out of range');
+  const { rows: [daily] } = await db.query(`select value->>'cooldown_days' as gap from scoring_config where key = 'daily'`);
+  check(daily.gap === '400', 'settings: a value nobody changed is left as it is');
+  await db.query(`update scoring_config set value = value || '{"cooldown_days": 30}' where key = 'daily'`);
+
+  // Activity says what was swapped and changed.
+  await go(p, 'activity');
+  const log = await page.$eval('#main', m => m.textContent);
+  check(/Swapped a daily question/.test(log) && /question 1: .+ → /.test(log) && /Changed game settings/.test(log) && /Hearts: 4/.test(log),
+    'activity: swaps and settings changes are named, with what changed');
+  await shot(p, 'activity-game');
   await p.ctx.close();
 }
 

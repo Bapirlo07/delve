@@ -4,9 +4,10 @@ import { assert, assertEquals } from '@std/assert';
 import { createTestDb, makeUser } from './helpers/db.js';
 import { createQuestion, setStatus, approveQuestion } from '../engine/question-bank.js';
 import { submitAnswer } from '../engine/validate.js';
-import { selectQuestions, scheduleAhead, lockDue, currentDay, addDays } from '../engine/scheduler.js';
+import { selectQuestions, scheduleAhead, scheduleDay, lockDue, currentDay, addDays } from '../engine/scheduler.js';
 import { raidConfig, createRoom, joinRoom } from '../engine/raid.js';
 import { handleAdmin } from '../engine/admin-api.js';
+import { isDay } from '../engine/admin-game.js';
 
 const CATS = ['geography', 'science', 'history', 'sport', 'entertainment', 'computing', 'nature', 'general-knowledge'];
 const WORDS = ['river', 'mountain', 'island', 'desert', 'planet', 'element', 'emperor', 'battle', 'stadium', 'trophy', 'film', 'album',
@@ -78,6 +79,14 @@ Deno.test('the schedule lists the days around today, and only days not yet locke
   assertEquals((await s.call(s.editor, 'swapDailyQuestion', { day: addDays(s.today, 30), position: 1 })).status, 404);
   assertEquals((await s.call(s.editor, 'swapDailyQuestion', { day: addDays(s.today, 2), position: 9 })).status, 404);
   assertEquals((await s.call(s.editor, 'swapDailyQuestion', { day: 'soon', position: 1 })).status, 400);
+  // Days that look right but aren't on the calendar are refused before reaching the database.
+  for (const day of ['2026-02-30', '2027-02-29', '2026-13-01', '0000-01-01']) {
+    for (const action of ['dailyPreview', 'swapChoices', 'dayAnswers']) {
+      const r = await s.call(s.editor, action, { day, position: 1 });
+      assertEquals([r.status, r.body.error.code], [400, 'bad_request'], `${action} ${day}`);
+    }
+  }
+  assert(isDay('2028-02-29') && isDay('2026-12-31') && !isDay('2026-04-31') && !isDay(null));
   assertEquals((await s.call(s.player, 'dailySchedule')).status, 403);
 });
 
@@ -118,6 +127,26 @@ Deno.test('a swap puts a fresh question in one place and keeps the books straigh
   assertEquals([n.times_used, n.last, n.status], [1, day, 'published']);
   const { rows: [log] } = await s.db.query(`select actor_id, target_id, details from admin_actions where action = 'swap_daily_question'`);
   assertEquals([log.actor_id, log.target_id, log.details.from, log.details.to], [s.editor, day, out.id, r.to]);
+  const { rows: [nq] } = await s.db.query('select text from questions where id = $1', [r.to]);
+  assertEquals([log.details.fromText, log.details.toText], [out.text, nq.text]);
+});
+
+Deno.test('a swap brings the day\'s list of bent rules up to date', async () => {
+  const s = await setup();
+  const day = addDays(s.today, 2);
+  const relaxedOn = async () => (await s.ok(s.editor, 'dailySchedule')).days.find(d => d.day === day).relaxed;
+  // The day says it repeats a question; a swap for a fresh one shows it no longer does.
+  await s.db.query(`update daily_challenges set selection = selection || '{"relaxed": ["difficulty_mix", "category_limit", "variant_cooldown", "cooldown"]}' where day = $1`, [day]);
+  await s.ok(s.editor, 'swapDailyQuestion', { day, position: 1 });
+  assert(!(await relaxedOn()).includes('cooldown'), `nothing repeats now (${await relaxedOn()})`);
+
+  // With only questions already on nearby days left, the scheduler repeats one, and the day says so.
+  await s.db.query(`update questions set status = 'archived' where id not in (select question_id from daily_challenge_questions)`);
+  const r = await s.ok(s.editor, 'swapDailyQuestion', { day, position: 2 });
+  assert(r.relaxed.includes('cooldown'), `the swap bent the repeat gap (${r.relaxed})`);
+  assert((await relaxedOn()).includes('cooldown'), 'the schedule shows it');
+  const { rows: [o] } = await s.db.query(`select o.relaxed from admin_actions a, jsonb_to_record(a.details) as o(relaxed jsonb) where a.action = 'swap_daily_question' order by a.id desc limit 1`);
+  assertEquals(o.relaxed, r.relaxed);
 });
 
 Deno.test('a chosen replacement must meet every rule', async () => {
@@ -176,11 +205,25 @@ Deno.test('play totals and common answers never show who played or what one pers
   const stats = await s.ok(s.editor, 'playStats');
   const day = stats.days.find(d => d.day === s.today);
   assertEquals([day.players, day.finished, day.newPlayers, day.returning], [4, 3, 4, 0]);
+
+  // A player who last played long ago, well before the days shown, is returning, not new.
+  const old = addDays(s.today, -200);
+  const { challengeId: oldId } = await scheduleDay(s.db, old);
+  const { rows: [oq] } = await s.db.query('select question_id from daily_challenge_questions where challenge_id = $1 and position = 1', [oldId]);
+  await s.db.query(
+    `insert into player_submissions (question_id, player_id, context, challenge_id, raw_text, normalized, outcome) values ($1, $2, 'daily', $3, 'x', 'x', 'incorrect')`,
+    [oq.question_id, players[0], oldId]);
+  const again = (await s.ok(s.editor, 'playStats', { days: 7 })).days;
+  const t = again.find(d => d.day === s.today);
+  assertEquals([t.players, t.newPlayers, t.returning], [4, 3, 1]);
+  assert(!again.some(d => d.day === old), 'only the days asked for');
   const { rows: [steps] } = await s.db.query(
     `select round(avg(t))::int as avg from (select sum(points) as t from player_submissions where challenge_id = $1 and player_id = any($2::uuid[]) group by player_id) x`,
     [c.id, `{${players.slice(0, 3).join(',')}}`]);
   assertEquals(day.avgSteps, steps.avg);
   assertEquals([stats.totals.dailyWeek, stats.totals.allTime], [4, 4]);
+  await submitAnswer(s.db, { questionId: prompts[1].question_id, playerId: players[3], context: 'daily', challengeId: Number(c.id), raw: 'again' });
+  assertEquals((await s.ok(s.editor, 'playStats')).totals.allTime, 4, 'each player counted once');
 
   const answers = await s.ok(s.editor, 'dayAnswers', { day: s.today });
   assertEquals([answers.prompts[0].players, answers.prompts[0].found], [4, 3]);
@@ -201,6 +244,12 @@ Deno.test('Raid activity counts rooms and players, without codes or names', asyn
   assertEquals(r.recent, []);
   const text = JSON.stringify(r);
   for (const secret of ['Alice', 'Bob', code, host]) assert(!text.includes(secret), `${secret} stays off the dashboard`);
+  // Raid players over the last week are those in Raids started then, answers or not.
+  assertEquals((await s.ok(s.editor, 'playStats')).totals.raidWeek, 0, 'a lobby isn\'t a Raid yet');
+  await s.db.query(`update raid_rooms set status = 'playing', started_at = now() - interval '2 days'`);
+  assertEquals((await s.ok(s.editor, 'playStats')).totals.raidWeek, 2);
+  await s.db.query(`update raid_rooms set started_at = now() - interval '9 days'`);
+  assertEquals((await s.ok(s.editor, 'playStats')).totals.raidWeek, 0);
 });
 
 Deno.test('game settings: editors look, admins change them within their ranges', async () => {
@@ -217,6 +266,8 @@ Deno.test('game settings: editors look, admins change them within their ranges',
 
   for (const [body, says] of [
     [{ raid: { lives: 11 } }, 'Hearts must be a whole number from 1 to 10'],
+    [{ daily: { days_ahead: 0 } }, 'Days scheduled ahead must be a whole number from 1 to 14'],
+    [{ raid: { lives: '' } }, 'Hearts must be a whole number'],
     [{ raid: { seconds: 12.5 } }, 'Round time must be a whole number from 10 to 180'],
     [{ daily: { difficulty_mix: [1, 1, 1] } }, 'add up to 7'],
     [{ raid: { min_players: 5, max_players: 4 } }, 'Most players can\'t be fewer'],

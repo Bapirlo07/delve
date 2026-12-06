@@ -26,7 +26,7 @@ import { botChecks, checkerOverview, setCheckerConfig, queueCheckerRun, undoChec
 import { checkRateLimit, RateLimitError } from './rate-limit.js';
 import { SchedulerError, swapChoices, swapDailyQuestion } from './scheduler.js';
 import {
-  GameAdminError, dailySchedule, dailyPreview, playStats, dayAnswers, raidActivity, gameSettings, setGameSettings,
+  GameAdminError, isDay, dailySchedule, dailyPreview, playStats, dayAnswers, raidActivity, gameSettings, setGameSettings,
 } from './admin-game.js';
 
 export class AdminError extends Error {
@@ -50,7 +50,7 @@ const num = (v, what) => {
 const ids = (v, what) => (Array.isArray(v) ? v : []).slice(0, 1000).map(x => num(x, what));
 const text = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : undefined);
 const day = v => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) || Number.isNaN(Date.parse(`${v}T00:00:00Z`))) throw new AdminError('bad_request', 'A day (YYYY-MM-DD) is required');
+  if (!isDay(v)) throw new AdminError('bad_request', 'A day (YYYY-MM-DD) is required');
   return String(v);
 };
 const position = v => {

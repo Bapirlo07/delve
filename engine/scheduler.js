@@ -259,7 +259,26 @@ async function swapContext(tx, day, position) {
   const pick = list => selectQuestions({
     day, candidates: list, usage, yesterday: prev.map(r => r.slug), fixed, cfg: { ...cfg, questions: fixed.length + 1 },
   });
-  return { challengeId: Number(c.id), out, fixed, pick, pool: candidates.filter(x => !ids.has(x.id)) };
+  // The rules the whole day bends once `incoming` is in, as the day records them when it's made:
+  // its questions are checked as if the day were being built from just them, each one's use of
+  // this day aside. Two questions on the day that have since been marked as alike can't be
+  // checked that way; the day then counts as bending every rule.
+  const byId = new Map(candidates.map(x => [x.id, x]));
+  const dayRelaxed = incoming => {
+    const own = new Set([...fixed.map(f => f.id), incoming]);
+    const dayUsage = new Map([...usage].map(([id, days]) => [id, own.has(id) ? days.filter(d => d !== day) : days]));
+    const list = [...own].map(id => {
+      const x = byId.get(id) || fixed.find(f => f.id === id);
+      return { ...x, uses: (x.uses || usage.get(id) || []).filter(d => d !== day) };
+    });
+    try {
+      return selectQuestions({ day, candidates: list, usage: dayUsage, yesterday: prev.map(r => r.slug), cfg: { ...cfg, questions: list.length } }).relaxed;
+    } catch (e) {
+      if (e instanceof SchedulerError) return [...RELAXATIONS];
+      throw e;
+    }
+  };
+  return { challengeId: Number(c.id), out, fixed, pick, dayRelaxed, pool: candidates.filter(x => !ids.has(x.id)) };
 }
 
 // Whether a question can take the free place without bending any rule. Only the difficulty mix may
@@ -339,12 +358,19 @@ export function swapDailyQuestion(db, day, position, { questionId = null, actor 
               status = case when status = 'approved' then 'published'::question_status else status end
         where id = $1`, [incoming, day]);
     const swap = { position, from: out, to: incoming, relaxed };
+    // The day's own list of bent rules is what the schedule and the overview show, so it's
+    // brought up to date: a swap can mend a rule the day bent, or bend one.
     await tx.query(
-      `update daily_challenges set selection = jsonb_set(selection, '{swaps}', coalesce(selection->'swaps', '[]'::jsonb) || $2::jsonb) where id = $1`,
-      [s.challengeId, JSON.stringify([{ ...swap, by: actor, at: new Date().toISOString() }])]);
+      `update daily_challenges
+          set selection = jsonb_set(jsonb_set(selection, '{swaps}', coalesce(selection->'swaps', '[]'::jsonb) || $2::jsonb), '{relaxed}', $3::jsonb)
+        where id = $1`,
+      [s.challengeId, JSON.stringify([{ ...swap, by: actor, at: new Date().toISOString() }]), JSON.stringify(s.dayRelaxed(incoming))]);
+    // The activity log names the questions as well, so it reads without looking them up.
+    const { rows: texts } = await tx.query('select id, text from questions where id = any($1::uuid[])', [`{${out},${incoming}}`]);
+    const text = id => texts.find(t => t.id === id)?.text || null;
     await tx.query(
       `insert into admin_actions (actor_id, action, target_type, target_id, details) values ($1, 'swap_daily_question', 'daily_challenge', $2, $3)`,
-      [actor, day, JSON.stringify(swap)]);
+      [actor, day, JSON.stringify({ ...swap, fromText: text(out), toText: text(incoming) })]);
     return { day, ...swap };
   });
 }

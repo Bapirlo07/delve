@@ -850,6 +850,7 @@ async function viewChecker() {
 // ---------------------------------------------------------------- daily schedule
 const RELAXED = { difficulty_mix: 'difficulty mix', category_limit: 'category limit', variant_cooldown: 'gap for close variants', cooldown: 'repeat gap', raid_cooldown: 'gap after a Raid' };
 const dayName = day => new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const isDayKey = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 // Where a day stands, as the schedule shows it.
 function dayState(d, today) {
@@ -984,7 +985,7 @@ const SETTING_FIELDS = {
     ['variant_cooldown_days', 'Gap for close variants', 'days', 'A question close to one used lately waits this long.'],
     ['raid_cooldown_days', 'Gap after a Raid', 'days', 'A question played in a Raid waits this long, since the Raid showed its answers.'],
     ['max_per_category', 'Questions per category', '', 'At most this many from one category in a day.'],
-    ['days_ahead', 'Days scheduled ahead', 'days', 'How far ahead days are made. Each locks the day before.'],
+    ['days_ahead', 'Days scheduled ahead', 'days', 'How far ahead days are made. Each locks the day before, so 2 or more leaves days whose questions can still be swapped.'],
   ],
   raid: [
     ['rounds', 'Rounds', '', 'Questions in a Raid.'],
@@ -1014,17 +1015,21 @@ async function viewSettings() {
   };
   const mix = ['Easy', 'Medium', 'Hard'].map((label, i) => h('div', { class: 'field' },
     h('label', { for: `set-mix-${i}` }, label), h('input', { id: `set-mix-${i}`, name: `mix.${i}`, type: 'number', inputmode: 'numeric', min: 0, max: s.fixed.questions, step: 1, value: s.daily.difficulty_mix[i], required: true, disabled: !isAdmin, style: 'width:90px' })));
-  const form = h('form', { class: 'stack', onsubmit: e => {
+  // The server checks every value it's sent, so the browser's own checks are off (novalidate):
+  // otherwise one value already out of range would stop any other setting from being saved.
+  // A field left empty is sent empty, for the server to explain.
+  const read = el => (el.value.trim() === '' ? '' : Number(el.value));
+  const form = h('form', { class: 'stack', novalidate: true, onsubmit: e => {
     e.preventDefault();
     const f = e.currentTarget;
     const change = { daily: {}, raid: {} };
     for (const group of ['daily', 'raid']) {
       for (const [key] of SETTING_FIELDS[group]) {
-        const v = Number(f.elements[`${group}.${key}`].value);
+        const v = read(f.elements[`${group}.${key}`]);
         if (v !== s[group][key]) change[group][key] = v;
       }
     }
-    const m = [0, 1, 2].map(i => Number(f.elements[`mix.${i}`].value));
+    const m = [0, 1, 2].map(i => read(f.elements[`mix.${i}`]));
     if (m.join() !== s.daily.difficulty_mix.join()) change.daily.difficulty_mix = m;
     if (!Object.keys(change.daily).length && !Object.keys(change.raid).length) return toast('Nothing changed.');
     act(e.submitter, () => api('setGameSettings', change), 'Settings saved').then(r => r && route());
@@ -1036,7 +1041,7 @@ async function viewSettings() {
       h('fieldset', { class: 'mix' }, h('legend', {}, `Difficulty mix (adds up to ${s.fixed.questions})`), h('div', { class: 'row' }, mix))),
     h('section', { class: 'panel stack' },
       h('h2', {}, 'Raid'),
-      h('p', { class: 'muted', style: 'margin:0' }, 'Changes apply to Raids that start from now on.'),
+      h('p', { class: 'muted', style: 'margin:0' }, 'Rounds, times, hearts and the bonus apply to Raids that start from now on. Player limits and the lobby and idle times apply at once, to rooms already open too.'),
       h('div', { class: 'settings-grid' }, SETTING_FIELDS.raid.map(f => field('raid', f)))),
     isAdmin ? h('div', {}, h('button', { class: 'btn btn-main', type: 'submit' }, 'Save settings')) : h('p', { class: 'note' }, 'Only full admins can change the settings.'));
   return [h('h1', {}, 'Game settings'), form];
@@ -1100,7 +1105,11 @@ const ACTION_LABEL = {
   import_dataset: 'Imported dataset', queue_ai_batch: 'Queued AI batch',
   checker_run: 'Question checker ran', review_reported: 'Sent reported question back', dismiss_reported: 'Dismissed report',
   set_checker_config: 'Changed checker settings', queue_checker_run: 'Asked for a checker run', undo_checker: 'Undid a checker rejection',
+  swap_daily_question: 'Swapped a daily question', set_game_settings: 'Changed game settings',
 };
+// Game settings by their name on the settings page.
+const settingName = key => (key === 'difficulty_mix' ? 'Difficulty mix'
+  : [...SETTING_FIELDS.daily, ...SETTING_FIELDS.raid].find(([k]) => k === key)?.[1] || key.replace(/_/g, ' '));
 function describe(a) {
   const d = a.details || {};
   if (a.action === 'set_status') return `${d.from} → ${d.to}`;
@@ -1110,6 +1119,14 @@ function describe(a) {
   if (a.action === 'accept_as_answer') return d.canonical || '';
   if (a.action === 'checker_run') return checkerSummary(d);
   if (a.action === 'set_checker_config') return Object.entries(d).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`).join(', ');
+  if (a.action === 'swap_daily_question') {
+    const day = isDayKey(a.target_id) ? dayName(a.target_id) : a.target_id;
+    return `${day}, question ${d.position}: ${d.fromText || 'one question'} → ${d.toText || 'another'}${d.relaxed?.length ? ` (relaxed: ${d.relaxed.map(r => RELAXED[r] || r).join(', ')})` : ''}`;
+  }
+  if (a.action === 'set_game_settings') {
+    return [...Object.entries(d.daily || {}), ...Object.entries(d.raid || {})]
+      .map(([k, v]) => `${settingName(k)}: ${Array.isArray(v) ? v.join('/') : v}`).join(', ');
+  }
   return '';
 }
 // One line for a question checker run's result.

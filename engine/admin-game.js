@@ -26,10 +26,17 @@ export class GameAdminError extends Error {
 
 // An answer is shown on the dashboard only once this many different players gave it.
 export const MIN_PLAYERS_SHOWN = 3;
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
+// A real calendar day as YYYY-MM-DD. Date.parse alone isn't enough: it rolls 2026-02-30 over to
+// 2 March, and takes year 0, which Postgres refuses.
+export function isDay(v) {
+  const s = String(v ?? '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || s < '0001-01-01') return false;
+  const t = Date.parse(`${s}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === s;
+}
 
 function checkDay(day) {
-  if (!DAY.test(String(day || '')) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) throw new GameAdminError('bad_request', 'A day (YYYY-MM-DD) is required');
+  if (!isDay(day)) throw new GameAdminError('bad_request', 'A day (YYYY-MM-DD) is required');
   return String(day);
 }
 
@@ -98,31 +105,50 @@ export async function dailyPreview(db, day) {
 // Each day's daily delve over the last `days` days: how many played, how many answered every
 // prompt, how many played for the first time, and the average steps of those who finished.
 // Steps are the points of a day's answers added up (0 to 700 with 7 prompts), as in the game.
+// Each query reads only what it needs (the days shown, the last week, one index step per player)
+// rather than every answer ever given, so the page stays quick however much has been played.
 export async function playStats(db, { days = 28 } = {}) {
   const span = Math.min(90, Math.max(1, Math.trunc(Number(days)) || 28));
   const today = await currentDay(db);
   const { rows } = await db.query(
-    `with plays as (
-       select challenge_id, player_id, count(*)::int as answered, sum(points)::int as steps
-         from player_submissions where context = 'daily' group by challenge_id, player_id),
-     firsts as (
-       select p.player_id, min(d.day) as first_day from plays p join daily_challenges d on d.id = p.challenge_id group by p.player_id),
-     sizes as (select challenge_id, count(*)::int as n from daily_challenge_questions group by challenge_id)
-     select to_char(d.day, 'YYYY-MM-DD') as day, count(p.player_id)::int as players,
-            count(p.player_id) filter (where p.answered >= sz.n)::int as finished,
-            count(p.player_id) filter (where f.first_day = d.day)::int as new_players,
-            round(avg(p.steps) filter (where p.answered >= sz.n))::int as avg_steps
-       from daily_challenges d
-       join sizes sz on sz.challenge_id = d.id
-       left join plays p on p.challenge_id = d.id
-       left join firsts f on f.player_id = p.player_id
-      where d.day between $1::date - $2::int and $1::date
-      group by d.day order by d.day desc`, [today, span - 1]);
+    `with win as (select id, day from daily_challenges where day between $1::date - $2::int and $1::date),
+     plays as (
+       select s.challenge_id, w.day, s.player_id, count(*)::int as answered, sum(s.points)::int as steps
+         from win w join player_submissions s on s.challenge_id = w.id and s.context = 'daily'
+        group by s.challenge_id, w.day, s.player_id),
+     -- New: no daily delve on any earlier day, however long ago.
+     marked as (
+       select p.*, not exists (
+                select 1 from player_submissions e join daily_challenges ed on ed.id = e.challenge_id
+                 where e.player_id = p.player_id and e.context = 'daily' and ed.day < p.day) as is_new
+         from plays p),
+     sizes as (
+       select dq.challenge_id, count(*)::int as n from win w join daily_challenge_questions dq on dq.challenge_id = w.id group by dq.challenge_id)
+     select to_char(w.day, 'YYYY-MM-DD') as day, count(m.player_id)::int as players,
+            count(m.player_id) filter (where m.answered >= sz.n)::int as finished,
+            count(m.player_id) filter (where m.is_new)::int as new_players,
+            round(avg(m.steps) filter (where m.answered >= sz.n))::int as avg_steps
+       from win w
+       join sizes sz on sz.challenge_id = w.id
+       left join marked m on m.challenge_id = w.id
+      group by w.day order by w.day desc`, [today, span - 1]);
+  // The last 7 days: daily players by the day they played, Raid players by the Raids started.
   const { rows: [t] } = await db.query(
-    `select count(distinct player_id) filter (where context = 'daily' and submitted_at >= now() - interval '7 days')::int as daily_week,
-            count(distinct player_id) filter (where context = 'raid' and submitted_at >= now() - interval '7 days')::int as raid_week,
-            count(distinct player_id)::int as all_time
-       from player_submissions`);
+    `select (select count(distinct s.player_id) from daily_challenges d
+               join player_submissions s on s.challenge_id = d.id and s.context = 'daily'
+              where d.day between $1::date - 6 and $1::date)::int as daily_week,
+            (select count(distinct p.player_id) from raid_rooms r join raid_participants p on p.room_id = r.id
+              where r.started_at >= now() - interval '7 days')::int as raid_week`, [today]);
+  // Everyone who ever answered: one index step per player (a loose index scan), rather than a
+  // count over every answer.
+  const { rows: [all] } = await db.query(
+    `with recursive ids as (
+       (select player_id from player_submissions order by player_id limit 1)
+       union all
+       select (select s.player_id from player_submissions s where s.player_id > ids.player_id order by s.player_id limit 1)
+         from ids where ids.player_id is not null)
+     select count(player_id)::int as n from ids`);
+  t.all_time = all.n;
   return {
     today,
     totals: { dailyWeek: t.daily_week, raidWeek: t.raid_week, allTime: t.all_time },
@@ -191,11 +217,13 @@ export async function raidActivity(db, { recent = 20 } = {}) {
 
 // ---------------------------------------------------------------- settings
 // What can be changed here, and the range each may take ([lowest, highest], whole numbers). The
-// Raid ranges are the ones engine/raid.js holds any value to anyway.
+// Raid ranges are the ones engine/raid.js holds any value to anyway. Days ahead starts at 1: the
+// daily job runs just after midnight UTC and locks today and tomorrow, so with 0 a new day
+// wouldn't exist until that run, and players would get the game's built-in questions meanwhile.
 export const SETTING_LIMITS = {
   daily: {
     cooldown_days: [0, 365], variant_cooldown_days: [0, 365], raid_cooldown_days: [0, 90],
-    max_per_category: [1, 7], days_ahead: [0, 14],
+    max_per_category: [1, 7], days_ahead: [1, 14],
   },
   raid: {
     rounds: [1, 7], seconds: [10, 180], turn_seconds: [5, 60], lives: [1, MAX_LIVES],
