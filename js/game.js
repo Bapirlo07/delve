@@ -657,6 +657,12 @@
     store.set('motionOverride', settings.reducedMotion);
     applySettings();
   });
+  $('#btnForget').addEventListener('click', () => {
+    $('#dlgSettings').close();
+    $('#dlgForget').returnValue = '';
+    $('#dlgForget').showModal();
+  });
+  $('#dlgForget').addEventListener('close', () => { if ($('#dlgForget').returnValue === 'delete') forgetMe(); });
   $('#btnLeave').addEventListener('click', () => leaveDialog('delve'));
   $('#dlgLeave').addEventListener('close', () => { if ($('#dlgLeave').returnValue === 'leave') goHome(); });
   $('#btnShare').addEventListener('click', async () => {
@@ -697,6 +703,30 @@
     $('#dlgLeaveText').textContent = raid ? 'You can rejoin with the room code while the Raid lasts.' : 'Your progress on this run will be lost.';
     $('#dlgLeaveStay').textContent = raid ? 'Keep raiding' : 'Keep delving';
     $('#dlgLeave').showModal();
+  }
+
+  // "Delete my data": the server's copy first (js/online.js), then everything Delve keeps on this
+  // device except its settings (sound, motion, How to play already shown). If the server can't
+  // be reached nothing is deleted here either, so the player can simply try again.
+  const KEEP = new Set(['delve.settings', 'delve.motionOverride', 'delve.seenHow']);
+  let forgetting = false;
+  async function forgetMe() {
+    if (forgetting) return;
+    forgetting = true;
+    toast('Deleting your data…');
+    try {
+      if (window.DelveOnline) await window.DelveOnline.forget();
+    } catch (e) {
+      forgetting = false;
+      toast(e?.code === 'network' ? 'No connection. Nothing was deleted; try again online.' : 'Couldn’t delete your data. Try again.');
+      return;
+    }
+    try {
+      for (const k of Object.keys(localStorage)) if (k.startsWith('delve.') && !KEEP.has(k)) localStorage.removeItem(k);
+    } catch { /* storage unavailable */ }
+    toast('Your data is deleted');
+    await wait(1200);
+    location.reload();
   }
 
   function applySettings() {

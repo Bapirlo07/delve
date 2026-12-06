@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;700&family=Silkscreen&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=17">
+  <link rel="stylesheet" href="css/style.css?v=18">
 </head>
 <body>
   <div class="app home" id="app">
@@ -134,7 +134,22 @@
     <h2>Settings</h2>
     <label class="check"><input type="checkbox" id="optSound"> <span>Sound effects</span></label>
     <label class="check"><input type="checkbox" id="optMotion"> <span>Reduce motion</span></label>
+    <section class="set-privacy" aria-labelledby="privacyTitle">
+      <h3 id="privacyTitle">Privacy</h3>
+      <p class="muted">No sign-up: your scores are kept under a random id that lives on this device.</p>
+      <p><a class="link" href="privacy.html">Read the privacy notice</a></p>
+      <button class="btn btn-small btn-quiet" type="button" id="btnForget">Delete my data</button>
+    </section>
     <form method="dialog"><button class="btn btn-main">Done</button></form>
+  </dialog>
+
+  <dialog id="dlgForget">
+    <h2>Delete your data?</h2>
+    <p class="muted">Your answers and scores are deleted from the server, and your stats, streak and results from this device. Raids you played stay in the other players' results, under the name Delver. This can't be undone.</p>
+    <form method="dialog" class="menu menu-row">
+      <button class="btn" value="keep">Keep it</button>
+      <button class="btn btn-danger" value="delete">Delete</button>
+    </form>
   </dialog>
 
   <dialog id="dlgLeave">
@@ -156,9 +171,9 @@
   <script src="js/scene.js?v=5"></script>
   <script src="js/viewport.js"></script>
   <script src="js/config.js"></script>
-  <script src="js/online.js?v=4"></script>
+  <script src="js/online.js?v=5"></script>
   <script src="js/campfire.js?v=1"></script>
-  <script src="js/game.js?v=10"></script>
+  <script src="js/game.js?v=11"></script>
   <script src="js/raid.js?v=4"></script>
 </body>
 </html>

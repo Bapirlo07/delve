@@ -38,9 +38,11 @@ Code: `supabase/functions/daily` → `engine/daily-api.js`. The game signs each 
 |---|---|---|
 | `today` | – | `available` (false when there is no locked challenge for today), `day`, `number` (the day's number, as in "Delve #338"), `challengeId`, `prompts` (`position`, `questionId`, `text`; never answers), `answered` (this player's answers so far today, to resume a run) |
 | `submit` | `challengeId`, `questionId`, `answer` (empty when the time ran out) | `result` (`outcome`, `tier`, `points`, `display`, `repeated`), `finds` (up to three of the day's rarest answers, not the player's own) |
+| `deleteMyData` | `confirm: true` | `deleted: true`, `account` (`deleted`, or `kept` for a dashboard account). "Delete my data" in the game's Settings; see `engine/privacy.js` |
 
 - A second answer to the same prompt changes nothing: the first one comes back, marked `repeated`.
 - Only today's challenge can be answered, and only its own prompts.
+- `deleteMyData` leaves any Raid the player is in, deletes their daily answers, rate-limit counters and anonymous account, and keeps their part in past Raids for the other players under a new random id per Raid, named Delver, with no answer text. Without `confirm: true` nothing is deleted. Safe to repeat.
 - Limit: `limits.daily_per_window` (120) requests per minute per player.
 
 ## Raid function (`raid`)
@@ -141,4 +143,5 @@ Plain ES modules in `engine/`, used by the functions, the tools in `tools/` and 
 | `admin.js`, `admin-game.js`, `admin-api.js` | Dashboard reads and review decisions, the game pages (schedule, play and Raid totals, settings), and the admin function's request handling |
 | `daily-api.js` | The daily function's request handling |
 | `rate-limit.js` | Per-user request limits |
+| `privacy.js` | "Delete my data" (`deletePlayerData`) and the nightly clean-up of old player data (`cleanUpPlayerData`) |
 | `backup.js` | Back up and restore the question bank |

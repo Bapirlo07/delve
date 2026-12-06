@@ -72,6 +72,7 @@ Questions come from the built-in bank, Wikidata and Gemini, and nothing goes liv
 deno task test        # all tests
 deno task admin-dev   # the admin dashboard locally, no Supabase needed
 deno task admin-visual  # every dashboard section in headless Chrome, phone to desktop
+deno task privacy-visual  # Delete my data and the privacy notice in headless Chrome
 deno task bench       # load test
 deno task backup      # back up the question bank
 ```
@@ -80,6 +81,7 @@ deno task backup      # back up the question bank
 
 ```
 index.html            the game
+privacy.html          privacy notice: what's kept, for how long, how to delete it
 admin.html            admin dashboard (js/admin.js, css/admin.css)
 css/style.css         styles
 js/scene.js           pixel dungeon renderer and lighting
@@ -95,7 +97,7 @@ data/                 generated question files
 engine/               question engine logic shared by server, tools and tests
 supabase/migrations/  database schema
 supabase/seed.sql     starting questions for the database
-supabase/functions/   Edge Functions: raid, admin
+supabase/functions/   Edge Functions: daily, raid, admin
 examples/             example question dataset
 tests/                automated tests (deno task test)
 docs/                 setup, architecture, API, operations, testing

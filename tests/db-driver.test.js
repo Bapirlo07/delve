@@ -7,8 +7,8 @@ import { PGLiteSocketServer } from 'npm:@electric-sql/pglite-socket@0.3.1';
 import postgres from 'npm:postgres@4.2.0';
 import { fromPostgresJs, postgresOptions } from '../engine/db.js';
 
-async function withDriver(fn) {
-  const pg = await PGlite.create();
+async function withDriver(fn, make = () => PGlite.create()) {
+  const pg = await make();
   const server = new PGLiteSocketServer({ db: pg, port: 0, host: '127.0.0.1' });
   await server.start();
   const port = server.server?.address?.()?.port ?? server.port;
@@ -72,4 +72,34 @@ Deno.test('the repair migration turns stored JSON strings back into objects, and
   assertEquals(checks[0].details, { rules: ['a'] });
   const { rows: [cfg] } = await db.query(`select value from scoring_config where key = 'checker'`);
   assertEquals([cfg.value.max_items, cfg.value.enabled, cfg.value.auto_spelling], [10, true, true]);
+});
+
+Deno.test({
+  name: 'delete my data and the nightly clean-up send their id lists the way the database reads them',
+  sanitizeResources: false,
+  sanitizeOps: false,
+  fn: async () => {
+    const { createTestDb, makeUser } = await import('./helpers/db.js');
+    const { deletePlayerData, cleanUpPlayerData } = await import('../engine/privacy.js');
+    await withDriver(async (db, pg) => {
+      const [ann, bob] = [await makeUser(pg), await makeUser(pg)];
+      const { rows: [room] } = await pg.query(
+        `insert into raid_rooms (code, host_id, status, finished_at, settings) values ('ABCD', $1, 'finished', now() - interval '2 days', $2) returning id`,
+        [ann, JSON.stringify({ next: { roomId: crypto.randomUUID(), code: 'EFGH', by: 'Ann' } })]);
+      await pg.query(`insert into raid_participants (room_id, player_id, display_name) values ($1, $2, 'Ann'), ($1, $3, 'Bob')`, [room.id, ann, bob]);
+      await pg.query(`insert into rate_limits (key, window_start) values ($1, now()), ($2, now())`, [`daily:${ann}`, `daily:${bob}`]);
+
+      const out = await deletePlayerData(db, ann);
+      assertEquals([out.account, out.raids], ['deleted', 1]);
+      const { rows: people } = await pg.query('select player_id, display_name from raid_participants where room_id = $1 order by display_name', [room.id]);
+      assertEquals(people.map(p => [p.player_id === bob, p.display_name]), [[true, 'Bob'], [false, 'Delver']]);
+      const { rows: [r] } = await pg.query('select host_id, settings from raid_rooms where id = $1', [room.id]);
+      assertEquals([r.host_id, r.settings.next.by, r.settings.next.code], [people[1].player_id, undefined, 'EFGH']);
+      const { rows: keys } = await pg.query('select key from rate_limits order by key');
+      assertEquals(keys.map(k => k.key), [`daily:${bob}`]);
+
+      const clean = await cleanUpPlayerData(db);
+      assertEquals(clean, { texts: 0, names: 1 });
+    }, createTestDb);
+  },
 });

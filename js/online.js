@@ -60,8 +60,9 @@
   // A valid access token, refreshing or creating the anonymous account as needed. A new account
   // is made only when there is none or the server rejects the old one, never because of a
   // dropped connection, so a player keeps the same account (and the same day's answers).
+  // With create: false there is no new account: 'no_account' is thrown instead.
   let pending = null;
-  function token({ fresh = false } = {}) {
+  function token({ fresh = false, create = true } = {}) {
     if (!fresh && session && session.expires_at - 60 > Date.now() / 1000) return Promise.resolve(session.access_token);
     if (pending) return pending;
     pending = (async () => {
@@ -88,6 +89,7 @@
             save(null); // the server no longer accepts this session: start a new account
           }
         }
+        if (!create) throw new OnlineError('no_account', 'There is no account on this device');
         save(await auth('signup', {}));
         return session.access_token;
       } finally {
@@ -97,13 +99,13 @@
     return pending;
   }
 
-  async function call(fn, body, ms) {
+  async function call(fn, body, ms, { create = true } = {}) {
     for (let attempt = 0; attempt < 2; attempt++) {
       let res;
       try {
         res = await request(`${BASE}/functions/v1/${fn}`, {
           method: 'POST',
-          headers: { apikey: KEY, Authorization: `Bearer ${await token({ fresh: attempt > 0 })}`, 'Content-Type': 'application/json' },
+          headers: { apikey: KEY, Authorization: `Bearer ${await token({ fresh: attempt > 0, create })}`, 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         }, ms);
       } catch (e) {
@@ -118,12 +120,28 @@
     throw new OnlineError('server', 'The server did not answer');
   }
 
+  // "Delete my data": the server deletes this device's account and everything under it, then the
+  // session here is forgotten. Only this device's own account is used: with none (or one the
+  // server no longer knows), there is nothing on the server to delete. Throws when the server
+  // can't be reached, and then nothing is forgotten, so the player can try again.
+  async function forget() {
+    if (!enabled || (!session && !stored())) { save(null); return { server: false }; }
+    try {
+      await call('daily', { action: 'deleteMyData', confirm: true }, 20000, { create: false });
+    } catch (e) {
+      if (e.code !== 'no_account') throw e;
+    }
+    save(null);
+    return { server: true };
+  }
+
   window.DelveOnline = {
     enabled,
     // Worth trying: configured and the device thinks it's online.
     available: () => enabled && navigator.onLine !== false,
     today: () => call('daily', { action: 'today' }, 6000),
     submit: ({ challengeId, questionId, answer }) => call('daily', { action: 'submit', challengeId, questionId, answer }, 8000),
+    forget,
     // Raid: every call returns the room's state as this player may see it.
     raid: {
       create: ({ name, hero }) => call('raid', { action: 'create', name, hero }, 8000),
