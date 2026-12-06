@@ -320,6 +320,31 @@ async function lastPageEmptied() {
   await p.ctx.close();
 }
 
+// A slow section, left before it loads: when it does load, it doesn't draw over the section you
+// moved to.
+async function slowSection() {
+  const p = await open('phone');
+  const { page } = p;
+  await go(p, 'overview');
+  let held = 0;
+  await page.setRequestInterception(true);
+  page.on('request', r => {
+    if (r.method() !== 'POST' || !r.url().endsWith('/functions/v1/admin') || !/"listQuestions"/.test(r.postData() || '')) return r.continue();
+    held++;
+    setTimeout(() => r.continue(), 1500);
+  });
+  await page.evaluate(() => { location.hash = 'questions'; });
+  await sleep(200);
+  await page.evaluate(() => { location.hash = 'overview'; });
+  await sleep(2500);
+  const now = await page.evaluate(() => ({
+    h1: document.querySelector('#main h1')?.textContent,
+    current: document.querySelector('.nav [aria-current]')?.dataset.view,
+  }));
+  check(held === 1 && now.h1 === 'Overview' && now.current === 'overview', `a slow section left before it loads doesn't draw over the one you moved to (${JSON.stringify({ held, ...now })})`);
+  await p.ctx.close();
+}
+
 // Signing in as on the live site, with the code from the email, which is how a dashboard on a
 // home screen signs in (there the email's link opens the browser instead).
 async function signinWithCode() {
@@ -403,6 +428,7 @@ try {
   await bulkFailures();
   await staleQuestionPage();
   await lastPageEmptied();
+  await slowSection();
   await signinWithCode();
 } catch (e) {
   failed = e;

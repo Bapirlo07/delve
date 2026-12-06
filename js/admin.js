@@ -246,8 +246,9 @@ function bulk(noun, actions) {
   const clear = h('button', { class: 'btn btn-small btn-quiet', type: 'button', onclick: () => setAll(false) }, 'Clear');
   const bar = h('div', { class: 'bulk', hidden: true }, count, h('div', { class: 'actions' }, btns, clear));
   // The bar floats over the page, so the page gets that much more room at the bottom while it
-  // shows: the last item and the pager can still be scrolled clear of it.
-  new ResizeObserver(() => setBulkSpace(bar.isConnected && !bar.hidden ? bar.offsetHeight : 0)).observe(bar);
+  // shows: the last item and the pager can still be scrolled clear of it. A bar that isn't on the
+  // page (its section was left, or dropped for a newer one) leaves the room alone: route() resets it.
+  new ResizeObserver(() => bar.isConnected && setBulkSpace(bar.hidden ? 0 : bar.offsetHeight)).observe(bar);
   const allBox = h('input', { type: 'checkbox', onchange: e => setAll(e.currentTarget.checked) });
 
   function update() {
@@ -326,7 +327,11 @@ function bulk(noun, actions) {
   return { box, all: h('label', { class: 'pick' }, allBox, 'Select all'), bar };
 }
 
+// Each route() gets a number, so a slow section that finishes after you've moved on is dropped
+// instead of drawn over the section you moved to.
+let routeSeq = 0;
 async function route() {
+  const seq = ++routeSeq;
   const [name, arg] = (location.hash.slice(1) || 'overview').split('/');
   const view = VIEWS[name] ? name : 'overview';
   const navName = { question: 'questions', new: 'questions' }[view] || view;
@@ -337,8 +342,10 @@ async function route() {
   main.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
   try {
     const content = await VIEWS[view](arg ? decodeURIComponent(arg) : undefined);
+    if (seq !== routeSeq) return;
     main.replaceChildren(...[].concat(content).flat(Infinity).filter(x => x != null && x !== false));
   } catch (e) {
+    if (seq !== routeSeq) return;
     main.replaceChildren(h('h1', {}, 'Something went wrong'), h('p', { class: 'bad' }, e.message), h('button', { class: 'btn', type: 'button', onclick: route }, 'Try again'));
   }
   main.focus({ preventScroll: true });
