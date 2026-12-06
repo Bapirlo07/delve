@@ -867,10 +867,10 @@ const Scene = (() => {
     pending.forEach(motion => motion?.resolve());
   }
 
-  let raf = 0;
+  let raf = 0, paused = false;
   function loop(now) {
     raf = 0;
-    if (document.hidden) return;
+    if (document.hidden || paused) return;
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     update(dt);
@@ -962,5 +962,10 @@ const Scene = (() => {
     init, home, enter, descend, showDepth, wrong, celebrate, addMarker, clearMarkers, bump, playerScreen, layerIndex,
     LAYERS, MAX,
     setReducedMotion(v) { rm = !!v; },
+    // Stops drawing while another view (the Raid's campfire) covers the dungeon.
+    setPaused(v) {
+      paused = !!v;
+      if (!paused && !raf && !document.hidden) { last = performance.now(); raf = requestAnimationFrame(loop); }
+    },
   };
 })();

@@ -244,7 +244,9 @@ Deno.test('spelling variants of one answer are the same answer for lone finds', 
   await r.answer('Terra', r.ids[1]);
   const counts = await raidRoundAnswers(s.db, r.roundId);
   assertEquals(counts.map(c => [c.players, c.loneFind]), [[2, false], [2, false]]);
-  assertEquals((await r.answer('Saturn', r.ids[0])).outcome, 'duplicate');
+  // In a Raid a player answers many times a round; only their own repeat is a duplicate.
+  assertEquals((await r.answer('Earth', r.ids[0])).outcome, 'duplicate');
+  assertEquals((await r.answer('Saturn', r.ids[0])).outcome, 'correct');
 });
 
 Deno.test('a raid answer must be for that round\'s question, in time, from a player in the room', async () => {

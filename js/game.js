@@ -702,6 +702,7 @@
   function applySettings() {
     Sfx.enabled = settings.sound;
     Scene.setReducedMotion(settings.reducedMotion);
+    Campfire.setReducedMotion(settings.reducedMotion);
     document.documentElement.classList.toggle('rm', settings.reducedMotion);
     store.set('settings', settings);
   }
@@ -722,6 +723,7 @@
 
   // ---------- boot ----------
   Scene.init($('#scene'));
+  Campfire.init($('#camp'), $('#campOver'));
   applySettings();
   hudOdo.set(0);
   refreshHome();
