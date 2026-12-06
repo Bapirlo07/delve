@@ -166,7 +166,7 @@ $('#signinForm').addEventListener('submit', async e => {
   btn.disabled = true;
   const { error } = await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href.split('#')[0], shouldCreateUser: false } });
   btn.disabled = false;
-  note.textContent = error ? `Couldn't send the link: ${error.message}` : 'Check your email for the sign-in link.';
+  note.textContent = error ? `Couldn't send the link: ${error.message}` : 'Check your email for the sign-in link and code.';
   if (!error) {
     sentTo = email;
     rememberSent(email);
@@ -189,7 +189,8 @@ $('#codeForm').addEventListener('submit', async e => {
   const { data, error } = await supabase.auth.verifyOtp({ email: sentTo, token, type: 'email' });
   btn.disabled = false;
   if (error || !data?.session) {
-    note.textContent = `That code didn't work: ${error?.message || 'ask for a new email and try again'}.`;
+    // A code works once, and the email's link is the same code: tapping it uses the code up.
+    note.textContent = `That code didn't work (${error?.message || 'no session came back'}). If you tapped the link in the email, that used it up: send a new email and type its code instead.`;
     return;
   }
   session = data.session;
