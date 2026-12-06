@@ -204,8 +204,12 @@ $('#btnSignOut').addEventListener('click', async () => {
 });
 
 // ---------------------------------------------------------------- routing
-// #overview, #questions, #question/<id>, #new, #review/<kind>, #insights, #ai, #checker, #data, #activity
-const VIEWS = { overview: viewOverview, questions: viewQuestions, question: viewQuestion, new: viewNew, review: viewReview, insights: viewInsights, ai: viewAi, checker: viewChecker, data: viewData, activity: viewActivity };
+// #overview, #questions, #question/<id>, #new, #review/<kind>, #schedule, #day/<YYYY-MM-DD>, #players,
+// #answers/<YYYY-MM-DD>, #insights, #ai, #checker, #data, #activity, #settings
+const VIEWS = {
+  overview: viewOverview, questions: viewQuestions, question: viewQuestion, new: viewNew, review: viewReview, schedule: viewSchedule, day: viewDay,
+  players: viewPlayers, answers: viewAnswers, insights: viewInsights, ai: viewAi, checker: viewChecker, data: viewData, activity: viewActivity, settings: viewSettings,
+};
 document.querySelectorAll('.nav [data-view]').forEach(b => b.addEventListener('click', () => { location.hash = b.dataset.view; setMore(false); }));
 // While ticked items are being worked through, a change of address (Back, say) waits: the run
 // shows that section when it ends.
@@ -334,7 +338,7 @@ async function route() {
   const seq = ++routeSeq;
   const [name, arg] = (location.hash.slice(1) || 'overview').split('/');
   const view = VIEWS[name] ? name : 'overview';
-  const navName = { question: 'questions', new: 'questions' }[view] || view;
+  const navName = { question: 'questions', new: 'questions', day: 'schedule', answers: 'players' }[view] || view;
   document.querySelectorAll('.nav [data-view]').forEach(b => { if (b.dataset.view === navName) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   setMore(false);
   setBulkSpace(0);
@@ -843,6 +847,206 @@ async function viewChecker() {
   ];
 }
 
+// ---------------------------------------------------------------- daily schedule
+const RELAXED = { difficulty_mix: 'difficulty mix', category_limit: 'category limit', variant_cooldown: 'gap for close variants', cooldown: 'repeat gap', raid_cooldown: 'gap after a Raid' };
+const dayName = day => new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const isDayKey = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+// Where a day stands, as the schedule shows it.
+function dayState(d, today) {
+  if (d.day < today) return ['Played', 'chip'];
+  if (d.day === today) return ['Today', 'chip s-published'];
+  if (d.canSwap) return ['Can change', 'chip s-reviewing'];
+  return ['Locked', 'chip s-approved'];
+}
+
+async function viewSchedule() {
+  const s = await api('dailySchedule');
+  const card = d => {
+    const [label, cls] = dayState(d, s.today);
+    return h('article', { class: 'item' },
+      h('div', { class: 'item-head' },
+        h('b', {}, `${dayName(d.day)} · Delve #${d.number}`),
+        h('span', { class: 'actions' }, d.players ? h('span', { class: 'muted' }, plural(d.players, 'player')) : null, h('span', { class: cls }, label))),
+      d.relaxed.length ? h('p', { class: 'warn', style: 'margin:0' }, `Rules relaxed to fill it: ${d.relaxed.map(r => RELAXED[r] || r).join(', ')}.`) : null,
+      d.swaps ? h('p', { class: 'muted', style: 'margin:0' }, `${plural(d.swaps, 'question')} swapped.`) : null,
+      h('ol', { class: 'day-list' }, d.questions.map(q => h('li', {},
+        h('a', { href: `#question/${q.id}` }, q.text), h('span', { class: 'muted' }, ` · ${q.category} · ${DIFF[q.difficulty] || ''}`)))),
+      h('div', { class: 'actions' }, h('a', { class: 'btn btn-small', href: `#day/${d.day}` }, d.canSwap ? 'Preview or swap a question' : 'Preview')));
+  };
+  const coming = s.days.filter(d => d.day >= s.today);
+  const earlier = s.days.filter(d => d.day < s.today).reverse();
+  return [
+    h('h1', {}, 'Daily schedule'),
+    h('p', { class: 'muted' }, 'Days are scheduled a few days ahead and locked the day before: a locked day\'s scoring is fixed and its question file is published, so it stays as it is. A day marked Can change can still have a question swapped.'),
+    coming.length ? coming.map(card) : h('p', { class: 'empty' }, 'No days scheduled yet. The daily job schedules them every night.'),
+    earlier.length ? [h('h2', {}, 'Earlier days'), earlier.map(card)] : null,
+  ];
+}
+
+// One day as players get it, with every answer's tier. On a day that can still change, each
+// question can be swapped: for one the scheduler picks, or one chosen from those meeting every rule.
+async function viewDay(day) {
+  const p = await api('dailyPreview', { day });
+  const reload = () => route();
+  const swapper = q => {
+    const box = h('div', { class: 'stack', hidden: true });
+    const swap = (btn, questionId) => act(btn, () => api('swapDailyQuestion', { day, position: q.position, questionId }),
+      r => (r.relaxed.length ? `Swapped. Rules relaxed: ${r.relaxed.map(x => RELAXED[x] || x).join(', ')}.` : 'Swapped.')).then(r => r && reload());
+    const open = async btn => {
+      if (!box.hidden) { box.hidden = true; btn.setAttribute('aria-expanded', 'false'); return; }
+      const c = await act(btn, () => api('swapChoices', { day, position: q.position }));
+      if (!c) return;
+      box.replaceChildren(
+        h('div', { class: 'actions' }, h('button', { class: 'btn btn-small btn-main', type: 'button', onclick: e => swap(e.currentTarget) }, 'Let the scheduler pick'),
+          h('span', { class: 'muted', style: 'align-self:center' }, 'It picks the way it builds a day, never brings back a question taken off this day, and says if it had to relax a rule.')),
+        c.choices.length
+          ? table(['Question', 'Category', 'Difficulty', 'Last used', ''], c.choices.map(x => h('tr', {},
+            h('td', {}, h('a', { href: `#question/${x.id}` }, x.text)), h('td', {}, x.category), h('td', {}, DIFF[x.difficulty] || ''),
+            h('td', {}, x.takenOff ? 'Taken off this day' : x.lastUsed ? dayName(x.lastUsed) : 'Never'),
+            h('td', {}, h('button', { class: 'btn btn-small', type: 'button', onclick: e => swap(e.currentTarget, x.id) }, 'Use this')))))
+          : h('p', { class: 'muted', style: 'margin:0' }, 'No question meets every rule for this place. The scheduler can still pick one by relaxing a rule.'));
+      box.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+    };
+    return [h('div', { class: 'actions' }, h('button', { class: 'btn btn-small', type: 'button', 'aria-expanded': 'false', onclick: e => open(e.currentTarget) }, 'Swap')), box];
+  };
+  const tiers = answers => [3, 2, 1, 0].map(t => [t, answers.filter(a => a.tier === t)]).filter(([, list]) => list.length)
+    .map(([t, list]) => h('p', { style: 'margin:0' }, tierChip(t), ' ', list.map(a => a.text).join(', ')));
+  return [
+    h('p', { style: 'margin:0 0 6px' }, h('a', { href: '#schedule' }, '← Daily schedule')),
+    h('h1', {}, `Delve #${p.number}`),
+    h('p', { class: 'muted' }, `${dayName(p.day)} · ${p.locked
+      ? 'Locked: its scoring is fixed and players get it as it is.'
+      : p.canSwap ? 'Not locked yet: the tiers below can still change until it locks the day before, and any question can be swapped.'
+        : 'Not locked yet, and too close to change.'}`),
+    p.prompts.map(q => h('article', { class: 'item' },
+      h('div', { class: 'item-head' }, h('b', {}, `${q.position}. `, h('a', { href: `#question/${q.questionId}` }, q.text)), h('span', { class: 'muted' }, `${q.category} · ${DIFF[q.difficulty] || ''}`)),
+      h('details', {}, h('summary', {}, plural(q.answers.length, 'answer')), h('div', { class: 'stack', style: 'margin-top:8px' }, tiers(q.answers))),
+      p.canSwap ? swapper(q) : null)),
+  ];
+}
+
+// ---------------------------------------------------------------- players & Raids
+const RAID_STATUS = { lobby: 'In the lobby', playing: 'Playing', finished: 'Finished', abandoned: 'Closed early' };
+async function viewPlayers() {
+  const [st, raids] = await Promise.all([api('playStats'), api('raidActivity')]);
+  const t = st.totals;
+  const dash = v => (v == null ? '–' : v);
+  return [
+    h('h1', {}, 'Players & Raids'),
+    h('p', { class: 'muted' }, 'Players are anonymous, and this page keeps them that way: counts and totals only, never who played, the names typed in Raids or room codes.'),
+    h('div', { class: 'cards' },
+      h('div', { class: 'card' }, h('b', {}, t.dailyWeek), h('span', {}, 'Daily players, last 7 days')),
+      h('div', { class: 'card' }, h('b', {}, t.raidWeek), h('span', {}, 'Raid players, last 7 days')),
+      h('div', { class: 'card' }, h('b', {}, t.allTime), h('span', {}, 'Players ever')),
+      h('div', { class: 'card' }, h('b', {}, raids.week.started), h('span', {}, 'Raids started, last 7 days')),
+      h('div', { class: 'card' }, h('b', {}, raids.week.finished), h('span', {}, 'Raids finished, last 7 days'))),
+    h('h2', {}, 'Daily delve, day by day'),
+    h('p', { class: 'muted' }, 'Finished: answered every prompt. Steps: the points of a day\'s answers added up, as in the game; the average is of those who finished.'),
+    table(['Day', { label: 'Players', num: true }, { label: 'Finished', num: true }, { label: 'New', num: true }, { label: 'Returning', num: true }, { label: 'Average steps', num: true }, ''],
+      st.days.map(d => h('tr', {},
+        h('td', {}, `${dayName(d.day)} · #${d.number}`), h('td', { class: 'num' }, d.players), h('td', { class: 'num' }, d.finished),
+        h('td', { class: 'num' }, d.newPlayers), h('td', { class: 'num' }, d.returning), h('td', { class: 'num' }, dash(d.avgSteps)),
+        h('td', {}, d.players ? h('a', { class: 'btn btn-small', href: `#answers/${d.day}` }, 'Answers') : null))),
+      'No daily delves played yet.'),
+    h('h2', {}, 'Raids now'),
+    table(['Status', { label: 'Players', num: true }, 'Round', 'Opened'], raids.live.map(r => h('tr', {},
+      h('td', {}, RAID_STATUS[r.status] || r.status), h('td', { class: 'num' }, r.players),
+      h('td', {}, r.status === 'playing' ? `${r.roundsPlayed} of ${dash(r.rounds)}` : '–'), h('td', {}, when(r.createdAt)))), 'No Raids going on.'),
+    h('h2', {}, 'Recent Raids'),
+    table(['Ended', 'Status', { label: 'Players', num: true }, 'Rounds played', { label: 'Best score', num: true }], raids.recent.map(r => h('tr', {},
+      h('td', {}, when(r.endedAt)), h('td', {}, RAID_STATUS[r.status] || r.status), h('td', { class: 'num' }, r.players),
+      h('td', {}, `${r.roundsPlayed} of ${dash(r.rounds)}`), h('td', { class: 'num' }, dash(r.bestScore)))), 'No Raids yet.'),
+  ];
+}
+
+// A day's prompts with the answers several players gave.
+async function viewAnswers(day) {
+  const a = await api('dayAnswers', { day });
+  return [
+    h('p', { style: 'margin:0 0 6px' }, h('a', { href: '#players' }, '← Players & Raids')),
+    h('h1', {}, `Answers · Delve #${a.number}`),
+    h('p', { class: 'muted' }, `${dayName(a.day)}. Only answers at least ${a.minPlayers} different players gave: matched answers by their name, others as typed (in lower case).`),
+    a.prompts.map(p => h('article', { class: 'item' },
+      h('div', { class: 'item-head' }, h('b', {}, `${p.position}. `, h('a', { href: `#question/${p.questionId}` }, p.text)),
+        h('span', { class: 'muted' }, `${plural(p.players, 'player')} · ${p.found} found an answer`)),
+      p.common.length
+        ? h('ul', { class: 'common' }, p.common.map(c => h('li', {}, h('b', {}, c.answer), ' ',
+          h('span', { class: `chip ${c.correct ? 's-approved' : 's-rejected'}` }, c.correct ? 'Found' : 'Not an answer'), h('span', { class: 'muted' }, ` · ${plural(c.players, 'player')}`))))
+        : h('p', { class: 'muted', style: 'margin:0' }, `No answer given by ${a.minPlayers} or more players yet.`))),
+  ];
+}
+
+// ---------------------------------------------------------------- game settings
+const SETTING_FIELDS = {
+  daily: [
+    ['cooldown_days', 'Repeat gap', 'days', 'A question waits this long before a daily uses it again.'],
+    ['variant_cooldown_days', 'Gap for close variants', 'days', 'A question close to one used lately waits this long.'],
+    ['raid_cooldown_days', 'Gap after a Raid', 'days', 'A question played in a Raid waits this long, since the Raid showed its answers.'],
+    ['max_per_category', 'Questions per category', '', 'At most this many from one category in a day.'],
+    ['days_ahead', 'Days scheduled ahead', 'days', 'How far ahead days are made. Each locks the day before, so 2 or more leaves days whose questions can still be swapped.'],
+  ],
+  raid: [
+    ['rounds', 'Rounds', '', 'Questions in a Raid.'],
+    ['seconds', 'Round time', 'seconds', 'How long a round stays open.'],
+    ['turn_seconds', 'Turn time', 'seconds', 'How long each player has on their turn.'],
+    ['lives', 'Hearts', '', 'What a new room starts with; the host can still change it in the lobby.'],
+    ['min_players', 'Fewest players', '', 'A Raid can start with this many.'],
+    ['max_players', 'Most players', '', 'A room holds at most this many.'],
+    ['lone_find_bonus', 'Lone find bonus', 'points', 'Extra for an answer nobody else in the room found.'],
+    ['countdown_seconds', 'Countdown', 'seconds', 'Before each round opens.'],
+    ['reveal_seconds', 'Results time', 'seconds', 'How long a round\'s results show before the next one.'],
+    ['lobby_minutes', 'Lobby wait', 'minutes', 'A lobby nobody checks on closes after this.'],
+    ['idle_minutes', 'Idle time', 'minutes', 'A Raid that stops moving closes after this.'],
+  ],
+};
+
+async function viewSettings() {
+  const s = await api('gameSettings');
+  const isAdmin = me.role === 'admin';
+  const field = (group, [key, label, unit, help]) => {
+    const [lo, hi] = s.limits[group][key];
+    const id = `set-${group}-${key}`;
+    return h('div', { class: 'field setting' },
+      h('label', { for: id }, label, unit ? ` (${unit})` : ''),
+      h('input', { id, name: `${group}.${key}`, type: 'number', inputmode: 'numeric', min: lo, max: hi, step: 1, value: s[group][key], required: true, disabled: !isAdmin }),
+      h('span', { class: 'muted small-note' }, `${help} ${lo} to ${hi}.`));
+  };
+  const mix = ['Easy', 'Medium', 'Hard'].map((label, i) => h('div', { class: 'field' },
+    h('label', { for: `set-mix-${i}` }, label), h('input', { id: `set-mix-${i}`, name: `mix.${i}`, type: 'number', inputmode: 'numeric', min: 0, max: s.fixed.questions, step: 1, value: s.daily.difficulty_mix[i], required: true, disabled: !isAdmin, style: 'width:90px' })));
+  // The server checks every value it's sent, so the browser's own checks are off (novalidate):
+  // otherwise one value already out of range would stop any other setting from being saved.
+  // A field left empty is sent empty, for the server to explain.
+  const read = el => (el.value.trim() === '' ? '' : Number(el.value));
+  const form = h('form', { class: 'stack', novalidate: true, onsubmit: e => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    const change = { daily: {}, raid: {} };
+    for (const group of ['daily', 'raid']) {
+      for (const [key] of SETTING_FIELDS[group]) {
+        const v = read(f.elements[`${group}.${key}`]);
+        if (v !== s[group][key]) change[group][key] = v;
+      }
+    }
+    const m = [0, 1, 2].map(i => read(f.elements[`mix.${i}`]));
+    if (m.join() !== s.daily.difficulty_mix.join()) change.daily.difficulty_mix = m;
+    if (!Object.keys(change.daily).length && !Object.keys(change.raid).length) return toast('Nothing changed.');
+    act(e.submitter, () => api('setGameSettings', change), 'Settings saved').then(r => r && route());
+  } },
+    h('section', { class: 'panel stack' },
+      h('h2', {}, 'Daily delve'),
+      h('p', { class: 'muted', style: 'margin:0' }, `Fixed: ${s.fixed.questions} questions a day (the game is built around ${s.fixed.questions}), and a new day at ${String(s.fixed.reset_utc_hour).padStart(2, '0')}:00 UTC. Changes apply to days scheduled from now on; days already scheduled keep their questions.`),
+      h('div', { class: 'settings-grid' }, SETTING_FIELDS.daily.map(f => field('daily', f))),
+      h('fieldset', { class: 'mix' }, h('legend', {}, `Difficulty mix (adds up to ${s.fixed.questions})`), h('div', { class: 'row' }, mix))),
+    h('section', { class: 'panel stack' },
+      h('h2', {}, 'Raid'),
+      h('p', { class: 'muted', style: 'margin:0' }, 'Rounds, times, hearts and the bonus apply to Raids that start from now on. Player limits and the lobby and idle times apply at once, to rooms already open too.'),
+      h('div', { class: 'settings-grid' }, SETTING_FIELDS.raid.map(f => field('raid', f)))),
+    isAdmin ? h('div', {}, h('button', { class: 'btn btn-main', type: 'submit' }, 'Save settings')) : h('p', { class: 'note' }, 'Only full admins can change the settings.'));
+  return [h('h1', {}, 'Game settings'), form];
+}
+
 // ---------------------------------------------------------------- import / export
 async function viewData() {
   const isAdmin = me.role === 'admin';
@@ -901,7 +1105,11 @@ const ACTION_LABEL = {
   import_dataset: 'Imported dataset', queue_ai_batch: 'Queued AI batch',
   checker_run: 'Question checker ran', review_reported: 'Sent reported question back', dismiss_reported: 'Dismissed report',
   set_checker_config: 'Changed checker settings', queue_checker_run: 'Asked for a checker run', undo_checker: 'Undid a checker rejection',
+  swap_daily_question: 'Swapped a daily question', set_game_settings: 'Changed game settings',
 };
+// Game settings by their name on the settings page.
+const settingName = key => (key === 'difficulty_mix' ? 'Difficulty mix'
+  : [...SETTING_FIELDS.daily, ...SETTING_FIELDS.raid].find(([k]) => k === key)?.[1] || key.replace(/_/g, ' '));
 function describe(a) {
   const d = a.details || {};
   if (a.action === 'set_status') return `${d.from} → ${d.to}`;
@@ -911,6 +1119,14 @@ function describe(a) {
   if (a.action === 'accept_as_answer') return d.canonical || '';
   if (a.action === 'checker_run') return checkerSummary(d);
   if (a.action === 'set_checker_config') return Object.entries(d).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`).join(', ');
+  if (a.action === 'swap_daily_question') {
+    const day = isDayKey(a.target_id) ? dayName(a.target_id) : a.target_id;
+    return `${day}, question ${d.position}: ${d.fromText || 'one question'} → ${d.toText || 'another'}${d.relaxed?.length ? ` (relaxed: ${d.relaxed.map(r => RELAXED[r] || r).join(', ')})` : ''}`;
+  }
+  if (a.action === 'set_game_settings') {
+    return [...Object.entries(d.daily || {}), ...Object.entries(d.raid || {})]
+      .map(([k, v]) => `${settingName(k)}: ${Array.isArray(v) ? v.join('/') : v}`).join(', ');
+  }
   return '';
 }
 // One line for a question checker run's result.

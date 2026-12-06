@@ -4,9 +4,11 @@
 //
 // Roles (profiles.role):
 //   player  no access to anything here
-//   editor  browse, edit and review questions, read stats and logs, export
+//   editor  browse, edit and review questions, read stats and logs, export, see the daily schedule
+//           and swap questions on days not yet locked, and see play and Raid totals (never who
+//           played)
 //   admin   everything an editor can, plus delete questions, import datasets, start AI batches and
-//           question checker runs, and change the checker's settings
+//           question checker runs, and change the checker's and the game's settings
 //
 // Requests are JSON objects with an "action" (listed in ACTIONS below) and its fields.
 // Answers are { status, body }; errors are { error: { code, message } } with a 4xx status.
@@ -22,6 +24,10 @@ import {
 } from './admin.js';
 import { botChecks, checkerOverview, setCheckerConfig, queueCheckerRun, undoCheckerAction, CheckerError } from './checker.js';
 import { checkRateLimit, RateLimitError } from './rate-limit.js';
+import { SchedulerError, swapChoices, swapDailyQuestion } from './scheduler.js';
+import {
+  GameAdminError, isDay, dailySchedule, dailyPreview, playStats, dayAnswers, raidActivity, gameSettings, setGameSettings,
+} from './admin-game.js';
 
 export class AdminError extends Error {
   constructor(code, message) {
@@ -43,6 +49,15 @@ const num = (v, what) => {
 };
 const ids = (v, what) => (Array.isArray(v) ? v : []).slice(0, 1000).map(x => num(x, what));
 const text = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : undefined);
+const day = v => {
+  if (!isDay(v)) throw new AdminError('bad_request', 'A day (YYYY-MM-DD) is required');
+  return String(v);
+};
+const position = v => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 20) throw new AdminError('bad_request', 'A valid question position is required');
+  return n;
+};
 
 // Each action: the role it needs and what it does. `actor` is the signed-in user's id.
 const ACTIONS = {
@@ -118,6 +133,18 @@ const ACTIONS = {
   exportQuestions: ['editor', (db, b) => exportQuestions(db, b.status && STATUSES.includes(b.status) ? { status: [b.status] } : {})],
   listActions: ['editor', (db, b) => listActions(db, { limit: b.limit })],
 
+  dailySchedule: ['editor', db => dailySchedule(db)],
+  dailyPreview: ['editor', (db, b) => dailyPreview(db, day(b.day))],
+  swapChoices: ['editor', (db, b) => swapChoices(db, day(b.day), position(b.position))],
+  swapDailyQuestion: ['editor', (db, b, { actor }) => swapDailyQuestion(db, day(b.day), position(b.position), {
+    questionId: b.questionId == null || b.questionId === '' ? null : uuid(b.questionId), actor,
+  })],
+  playStats: ['editor', (db, b) => playStats(db, { days: b.days })],
+  dayAnswers: ['editor', (db, b) => dayAnswers(db, day(b.day))],
+  raidActivity: ['editor', db => raidActivity(db)],
+  gameSettings: ['editor', db => gameSettings(db)],
+  setGameSettings: ['admin', (db, b, { actor }) => setGameSettings(db, { daily: b.daily, raid: b.raid }, { actor })],
+
   checkerOverview: ['editor', db => checkerOverview(db)],
   setCheckerConfig: ['admin', (db, b, { actor }) => setCheckerConfig(db, b.config && typeof b.config === 'object' ? b.config : {}, { actor })],
   queueCheckerRun: ['admin', (db, b, { actor }) => queueCheckerRun(db, { actor })],
@@ -128,7 +155,7 @@ const ACTIONS = {
 
 const STATUS = {
   forbidden: 403, admin_only: 403, signed_out: 401, not_found: 404, already_live: 409,
-  invalid_transition: 409, status_changed: 409, scheduled: 409, cannot_undo: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
+  invalid_transition: 409, status_changed: 409, not_swappable: 409, not_eligible: 409, not_enough_questions: 409, scheduled: 409, cannot_undo: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
 };
 
 export async function handleAdmin(db, userId, body) {
@@ -150,7 +177,7 @@ export async function handleAdmin(db, userId, body) {
     if (e instanceof RateLimitError) {
       return { status: 429, body: { error: { code: e.code, message: e.message, retryAfter: e.retryAfter } } };
     }
-    if (e instanceof AdminError || e instanceof QuestionBankError || e instanceof CheckerError) {
+    if (e instanceof AdminError || e instanceof QuestionBankError || e instanceof CheckerError || e instanceof SchedulerError || e instanceof GameAdminError) {
       return { status: STATUS[e.code] || 400, body: { error: { code: e.code, message: e.message } } };
     }
     throw e;

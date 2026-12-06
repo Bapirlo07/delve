@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@500;700&family=Silkscreen&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/admin.css?v=4">
+  <link rel="stylesheet" href="css/admin.css?v=5">
 </head>
 <body>
   <header class="top">
@@ -68,10 +68,13 @@
       <button type="button" data-view="review"><span class="nav-label">Review</span> <span class="count" id="reviewCount"></span></button>
       <button type="button" data-view="checker">Checker</button>
       <div class="nav-more" id="navMore">
+        <button type="button" data-view="schedule">Daily schedule</button>
+        <button type="button" data-view="players">Players &amp; Raids</button>
         <button type="button" data-view="insights">Insights</button>
         <button type="button" data-view="ai">AI batches</button>
         <button type="button" data-view="data">Import &amp; export</button>
         <button type="button" data-view="activity">Activity</button>
+        <button type="button" data-view="settings">Game settings</button>
       </div>
       <button type="button" class="nav-more-btn" id="navMoreBtn" aria-expanded="false" aria-controls="navMore">More</button>
     </nav>
@@ -81,6 +84,6 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="js/config.js"></script>
-  <script type="module" src="js/admin.js?v=4"></script>
+  <script type="module" src="js/admin.js?v=5"></script>
 </body>
 </html>

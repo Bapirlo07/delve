@@ -7,6 +7,9 @@
 //   deno task admin-dev --checker  also run the question checker's rule checks first
 //   deno task admin-dev --signin   start signed out and sign in like the real page: any email, then
 //                                  the code 123456 (loads the Supabase library from its CDN)
+//   deno task admin-dev --quiet-game  skip the game activity it adds by default (scheduled days,
+//                                  a few daily plays, a Raid lobby), so every approved question stays
+//                                  approved
 //
 // It only listens on 127.0.0.1, so nobody else on the network can reach it. tools/admin-visual.mjs
 // starts it too.
@@ -15,11 +18,36 @@ import { createLocalDb, makeUser } from './local-db.js';
 import { handleAdmin } from '../engine/admin-api.js';
 import { submitAnswer } from '../engine/validate.js';
 import { processCheckerRuns } from '../engine/checker.js';
+import { scheduleAhead, lockDue } from '../engine/scheduler.js';
+import { createRoom, joinRoom } from '../engine/raid.js';
 
 const ROOT = new URL('../', import.meta.url);
 const TYPES = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', webmanifest: 'application/manifest+json' };
 // Only the files the dashboard needs.
 const SERVED = /^\/(admin\.html|admin\.webmanifest|js\/(admin|config)\.js|css\/admin\.css|icons\/[\w.-]+\.(svg|png))$/;
+
+// Some of the game going on, for the Daily schedule and Players & Raids pages: today and the next
+// days scheduled (today and tomorrow locked, as the daily job leaves them), a few players' daily
+// delves today, and a Raid waiting in its lobby. Scheduling publishes the questions it uses.
+export async function addGameActivity(db) {
+  await scheduleAhead(db);
+  await lockDue(db);
+  const { rows: prompts } = await db.query(
+    `select dq.challenge_id, dq.question_id,
+            (select canonical from accepted_answers a where a.question_id = dq.question_id and a.active order by a.id limit 1) as answer
+       from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id
+      where d.day = (select min(day) from daily_challenges) order by dq.position`);
+  // Five players: three finish with the same first answers, one stops halfway, one answers once.
+  for (const [n, upTo] of [[0, 7], [1, 7], [2, 7], [3, 4], [4, 1]]) {
+    const player = crypto.randomUUID();
+    for (const [i, p] of prompts.slice(0, upTo).entries()) {
+      const raw = i % 2 === 0 || n < 2 ? p.answer : `guess ${n} ${i}`;
+      await submitAnswer(db, { questionId: p.question_id, playerId: player, context: 'daily', challengeId: Number(p.challenge_id), raw });
+    }
+  }
+  const { code } = await createRoom(db, { hostId: crypto.randomUUID(), displayName: 'Host' });
+  await joinRoom(db, { code, playerId: crypto.randomUUID(), displayName: 'Guest' });
+}
 
 // Starts the dashboard's server. Returns the database (so tools can set things up or look things
 // up), the signed-in user's id, the page's address and a way to stop.
@@ -107,5 +135,6 @@ export async function startAdmin({ port = 8787, editor = false, checker = false,
 }
 
 if (import.meta.main) {
-  await startAdmin({ editor: Deno.args.includes('--editor'), checker: Deno.args.includes('--checker'), signin: Deno.args.includes('--signin') });
+  const admin = await startAdmin({ editor: Deno.args.includes('--editor'), checker: Deno.args.includes('--checker'), signin: Deno.args.includes('--signin') });
+  if (!Deno.args.includes('--quiet-game')) await addGameActivity(admin.db);
 }

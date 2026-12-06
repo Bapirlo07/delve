@@ -25,7 +25,7 @@ Content-Type: application/json
 | 403 | Not allowed | `forbidden` (players, admin function), `admin_only`, `not_in_room`, `not_host` |
 | 404 | Not found | `room_not_found`, `unknown_round`, `not_found` |
 | 405 | Not a POST | `method` |
-| 409 | Conflicts with the current state | `room_full`, `name_taken`, `already_started`, `round_closed`, `invalid_transition`, `status_changed`, `duplicate`, `already_resolved`, `already_live`, `alias_conflict`, `answer_exists`, `slug_taken`, `in_use` |
+| 409 | Conflicts with the current state | `room_full`, `name_taken`, `already_started`, `round_closed`, `invalid_transition`, `status_changed`, `not_swappable`, `not_eligible`, `not_enough_questions`, `duplicate`, `already_resolved`, `already_live`, `alias_conflict`, `answer_exists`, `slug_taken`, `in_use` |
 | 413 | Body too large | `too_large` |
 | 429 | Too many requests | `rate_limited` |
 | 500 | Server error (logged; no details returned) | `server` |
@@ -79,7 +79,7 @@ Code: `supabase/functions/raid` → `engine/raid-api.js` → `engine/raid.js`. H
 
 ## Admin function (`admin`)
 
-Code: `supabase/functions/admin` → `engine/admin-api.js` → `engine/admin.js`, `engine/question-bank.js`, `engine/review.js`. The role comes from `profiles.role` on every request: players get `403 forbidden` for everything; actions marked *admin* need the admin role (`403 admin_only` for editors). Every change is written to `admin_actions` with the user who made it.
+Code: `supabase/functions/admin` → `engine/admin-api.js` → `engine/admin.js`, `engine/admin-game.js`, `engine/question-bank.js`, `engine/review.js`, `engine/scheduler.js`. The role comes from `profiles.role` on every request: players get `403 forbidden` for everything; actions marked *admin* need the admin role (`403 admin_only` for editors). Every change is written to `admin_actions` with the user who made it.
 
 | Action | Role | Fields | Returns |
 |---|---|---|---|
@@ -110,6 +110,15 @@ Code: `supabase/functions/admin` → `engine/admin-api.js` → `engine/admin.js`
 | `importDataset` | admin | `questions`, `reference` (required), `license`, `attribution` | `created`, `failed` (per question, with reasons) |
 | `exportQuestions` | editor | `status` (default: approved and published) | questions in the dataset format |
 | `listActions` | editor | `limit` | the activity log |
+| `dailySchedule` | editor | – | `today`, and the days from 3 days ago on: `status`, `canSwap`, `relaxed`, `swaps`, `players`, `questions` |
+| `dailyPreview` | editor | `day` | the day's prompts with every active answer and the tier it scores (frozen once locked) |
+| `swapChoices` | editor | `day`, `position` | `current`, and `choices` that meet every rule (the difficulty mix aside), any already taken off the day last and marked `takenOff`; refused with `not_swappable` once the day is locked or is today |
+| `swapDailyQuestion` | editor | `day`, `position`, `questionId` (optional: without it the scheduler picks) | `from`, `to`, `relaxed`; `not_eligible` if the chosen question breaks a rule. The scheduler never picks a question already taken off the day |
+| `playStats` | editor | `days` (default 28) | daily players per day (`players`, `finished`, `newPlayers`, `returning`, `avgSteps`) and `totals`; never a player id |
+| `dayAnswers` | editor | `day` | each prompt's players and finds, and answers at least 3 different players gave |
+| `raidActivity` | editor | – | rooms open now and lately (players, rounds, best score), never a code or a name |
+| `gameSettings` | editor | – | the daily's rules, Raid's settings, the fixed ones and each one's range |
+| `setGameSettings` | admin | `daily`, `raid` (only what changes) | the settings as they now are |
 
 Answers in `createQuestion`, `addAnswers` and datasets are either a string or `{ "canonical": "Sapphire", "tier": 2, "aliases": ["Saphire"] }` (`tier` 0 Copper, 1 Silver, 2 Gold, 3 Relic; `createQuestion` and `addAnswers` call it `provisionalTier`). [examples/approved-questions.json](../examples/approved-questions.json) is a full dataset in this format.
 
@@ -125,11 +134,11 @@ Plain ES modules in `engine/`, used by the functions, the tools in `tools/` and 
 | `validate.js` | `submitAnswer` (daily, practice, Raid), `raidRoundAnswers` |
 | `review.js` | Accept or reject unrecognised player answers |
 | `rarity.js` | Rarity from distinct players, smoothing, snapshots, locked scoring for days and Raid rounds |
-| `scheduler.js` | Daily challenges: selection, scheduling ahead, locking, daily files, practice picks |
+| `scheduler.js` | Daily challenges: selection, scheduling ahead, swapping a question on a day not yet locked, locking, daily files, practice picks |
 | `wikidata.js`, `wikidata-categories.js`, `wikidata-import.js` | Wikidata client, category list and import into the bank |
 | `gemini.js`, `ai-generation.js` | Gemini client and AI batches |
 | `raid.js`, `raid-api.js` | Raid rooms and rounds, and the Raid function's request handling |
-| `admin.js`, `admin-api.js` | Dashboard reads and review decisions, and the admin function's request handling |
+| `admin.js`, `admin-game.js`, `admin-api.js` | Dashboard reads and review decisions, the game pages (schedule, play and Raid totals, settings), and the admin function's request handling |
 | `daily-api.js` | The daily function's request handling |
 | `rate-limit.js` | Per-user request limits |
 | `backup.js` | Back up and restore the question bank |

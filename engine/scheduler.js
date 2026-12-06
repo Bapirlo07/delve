@@ -32,7 +32,7 @@ export class SchedulerError extends Error {
   }
 }
 
-async function dailyConfig(q) {
+export async function dailyConfig(q) {
   const { rows } = await q.query(`select value from scoring_config where key = 'daily'`);
   const c = { ...DEFAULTS, ...(rows[0]?.value || {}) };
   c.questions = Math.max(1, Math.trunc(Number(c.questions)) || 7);
@@ -73,7 +73,11 @@ export function rng(seed) {
 // candidates: [{ id, category, difficulty, uses: [YYYY-MM-DD...], raidUses: [YYYY-MM-DD...], related: [{ id, kind }] }]
 // usage:      Map(questionId -> [days]) for every question (to check related questions' use)
 // yesterday:  category slugs used on the previous day
-// Returns { ids, relaxed: [rule...] } or throws SchedulerError('not_enough_questions').
+// fixed:      questions the day already has and keeps ({ id, category, difficulty, related }), when
+//             only some of its places are being filled (a swap); they count towards the category
+//             limit and the difficulty mix, and nothing related to them is picked
+// Returns { ids, relaxed: [rule...] } (fixed ones included) or throws
+// SchedulerError('not_enough_questions').
 // The Raid cooldown goes last: repeating a daily question is better than one whose answers a
 // Raid has just shown.
 export const RELAXATIONS = ['difficulty_mix', 'category_limit', 'variant_cooldown', 'cooldown', 'raid_cooldown'];
@@ -81,7 +85,7 @@ export const RELAXATIONS = ['difficulty_mix', 'category_limit', 'variant_cooldow
 // Advisory lock held while choosing questions for a daily challenge or a Raid.
 export const QUESTION_PICK_LOCK = 7_271_001;
 
-export function selectQuestions({ day, candidates, usage, yesterday = [], cfg: rawCfg }) {
+export function selectQuestions({ day, candidates, usage, yesterday = [], cfg: rawCfg, fixed = [] }) {
   const cfg = { ...DEFAULTS, ...rawCfg };
   // Tie-breaks come from the date and each question's own id, so the result doesn't depend on
   // the order the database returned candidates in.
@@ -121,11 +125,12 @@ export function selectQuestions({ day, candidates, usage, yesterday = [], cfg: r
     const fits = c => !picked.includes(c) && !conflicts(c)
       && (relax('category_limit') || (perCategory.get(c.category) || 0) < cfg.max_per_category);
     const take = c => { picked.push(c); perCategory.set(c.category, (perCategory.get(c.category) || 0) + 1); };
+    for (const c of fixed) take(c);
 
     if (!relax('difficulty_mix')) {
       const mix = cfg.difficulty_mix;
       for (const [i, want] of mix.entries()) {
-        let n = 0;
+        let n = fixed.filter(c => c.difficulty === i + 1).length;
         for (const c of eligible) {
           if (picked.length >= cfg.questions || n >= want) break;
           if (c.difficulty === i + 1 && fits(c)) { take(c); n++; }
@@ -187,7 +192,7 @@ async function loadCandidates(q, day, cfg) {
     raidUses: raidLast.has(x.id) ? [raidLast.get(x.id)] : [],
     related: related.get(x.id) || [],
   }));
-  return { candidates, usage };
+  return { candidates, usage, related };
 }
 
 // Creates the challenge for a day, or returns the existing one unchanged.
@@ -221,6 +226,164 @@ export async function scheduleDay(db, day) {
           where id = $1`, [id, day]);
     }
     return { day, challengeId: Number(c.id), created: true, relaxed, questions: ids };
+  });
+}
+
+// ---------------------------------------------------------------- swapping one question
+// A day changes only while it's just scheduled: its scoring isn't locked, its file isn't published
+// and nobody has played it. Today and earlier days never change.
+async function swapContext(tx, day, position) {
+  const { rows: [c] } = await tx.query('select id, status, selection from daily_challenges where day = $1 for update', [day]);
+  if (!c) throw new SchedulerError('not_found', `There's no daily challenge for ${day}`);
+  if (c.status !== 'scheduled' || day <= await currentDay(tx)) {
+    throw new SchedulerError('not_swappable', `${day} is locked: its scoring is fixed and players get it as it is`);
+  }
+  // Nobody else picks questions meanwhile (the scheduler, a Raid, another swap).
+  await tx.query('select pg_advisory_xact_lock($1)', [QUESTION_PICK_LOCK]);
+  const { rows: onDay } = await tx.query(
+    `select dq.position, dq.question_id as id, c.slug as category, q.difficulty
+       from daily_challenge_questions dq join questions q on q.id = dq.question_id join categories c on c.id = q.category_id
+      where dq.challenge_id = $1 order by dq.position`, [c.id]);
+  const out = onDay.find(r => r.position === position);
+  if (!out) throw new SchedulerError('not_found', `${day} has no question ${position}`);
+  const cfg = await dailyConfig(tx);
+  const { candidates, usage, related } = await loadCandidates(tx, day, cfg);
+  // The question going out stops counting as used that day.
+  usage.set(out.id, (usage.get(out.id) || []).filter(d => d !== day));
+  const ids = new Set(onDay.map(r => r.id));
+  const fixed = onDay.filter(r => r !== out).map(r => ({ id: r.id, category: r.category, difficulty: r.difficulty, related: related.get(r.id) || [] }));
+  const { rows: prev } = await tx.query(
+    `select distinct c.slug from daily_challenges d join daily_challenge_questions dq on dq.challenge_id = d.id
+       join questions q on q.id = dq.question_id join categories c on c.id = q.category_id where d.day = $1::date - 1`, [day]);
+  // Fills the one free place from `list`, the day's other questions staying as they are.
+  const pick = list => selectQuestions({
+    day, candidates: list, usage, yesterday: prev.map(r => r.slug), fixed, cfg: { ...cfg, questions: fixed.length + 1 },
+  });
+  // The rules the whole day bends once `incoming` is in, for the day's own record. Its questions
+  // are checked as when the day was made, against the days before it only (a later day that
+  // reuses one of them says so itself), and `placeRelaxed`, the rules this swap bent to fill its
+  // place, is added. Both are a run of RELAXATIONS from the start, so the longer one covers both.
+  // Two questions on the day that have since been marked as alike can't be checked that way; the
+  // day then counts as bending every rule.
+  const byId = new Map(candidates.map(x => [x.id, x]));
+  const before = days => (days || []).filter(d => d < day);
+  const dayRelaxed = (incoming, placeRelaxed) => {
+    const own = new Set([...fixed.map(f => f.id), incoming]);
+    const earlier = new Map([...usage].map(([id, days]) => [id, before(days)]));
+    const list = [...own].map(id => {
+      const x = byId.get(id) || fixed.find(f => f.id === id);
+      return { ...x, uses: before(x.uses || usage.get(id)) };
+    });
+    let whole;
+    try {
+      whole = selectQuestions({ day, candidates: list, usage: earlier, yesterday: prev.map(r => r.slug), cfg: { ...cfg, questions: list.length } }).relaxed;
+    } catch (e) {
+      if (!(e instanceof SchedulerError)) throw e;
+      whole = [...RELAXATIONS];
+    }
+    return whole.length >= placeRelaxed.length ? whole : placeRelaxed;
+  };
+  // Questions an editor has taken off this day: the scheduler never puts them back, and they're
+  // offered last when choosing (see swapChoices).
+  const takenOff = new Set((c.selection?.swaps || []).map(x => x.from));
+  return { challengeId: Number(c.id), out, fixed, pick, dayRelaxed, takenOff, pool: candidates.filter(x => !ids.has(x.id)) };
+}
+
+// Whether a question can take the free place without bending any rule. Only the difficulty mix may
+// change: that's the editor's choice to make.
+function meetsRules(pick, c) {
+  try {
+    return pick([c]).relaxed.every(r => r === 'difficulty_mix');
+  } catch (e) {
+    if (e instanceof SchedulerError) return false;
+    throw e;
+  }
+}
+
+// The questions that could replace a day's question at `position` while meeting every rule (the
+// repeat gaps, the category limit, nothing similar on the same day): the same difficulty as the
+// one going out first, then the longest unused, up to `limit` of them. Questions already taken off
+// this day come after those, always (there are only ever a few), marked takenOff, in case an
+// editor wants one back.
+export function swapChoices(db, day, position, { limit = 30 } = {}) {
+  return db.transaction(async tx => {
+    const s = await swapContext(tx, day, position);
+    const lastBefore = c => (c.uses || []).filter(d => d < day).sort().at(-1) || null;
+    const fresh = c => { const l = lastBefore(c); return l ? daysBetween(l, day) : Infinity; };
+    const off = c => s.takenOff.has(c.id);
+    const fits = s.pool.filter(c => meetsRules(s.pick, c))
+      .sort((a, b) => (b.difficulty === s.out.difficulty) - (a.difficulty === s.out.difficulty) || fresh(b) - fresh(a) || (a.id < b.id ? -1 : 1));
+    const ok = [...fits.filter(c => !off(c)).slice(0, limit), ...fits.filter(off)];
+    const ids = [s.out.id, ...ok.map(c => c.id)];
+    const { rows } = await tx.query('select id, text from questions where id = any($1::uuid[])', [`{${ids.join(',')}}`]);
+    const text = new Map(rows.map(r => [r.id, r.text]));
+    return {
+      day, position,
+      current: { id: s.out.id, text: text.get(s.out.id), category: s.out.category, difficulty: s.out.difficulty },
+      choices: ok.map(c => ({ id: c.id, text: text.get(c.id), category: c.category, difficulty: c.difficulty, lastUsed: lastBefore(c), takenOff: off(c) })),
+    };
+  });
+}
+
+// Replaces the question at `position` on a day that's still only scheduled. With questionId, that
+// question goes in, and it must meet every rule (see swapChoices). Without it, the scheduler picks
+// one the way it builds a day, relaxing rules one at a time only if nothing fits otherwise, and
+// never one already taken off this day: an editor took it off for a reason.
+// The question taken out keeps its status: scheduling may have published it, and a published
+// question is still one players can get.
+export function swapDailyQuestion(db, day, position, { questionId = null, actor = null } = {}) {
+  return db.transaction(async tx => {
+    const s = await swapContext(tx, day, position);
+    let incoming;
+    let relaxed;
+    if (questionId) {
+      const c = s.pool.find(x => x.id === questionId);
+      if (!c || !meetsRules(s.pick, c)) {
+        throw new SchedulerError('not_eligible', 'That question can\'t go on this day: it repeats too soon, its category is full that day, or it\'s like another question there. Choose another.');
+      }
+      incoming = c.id;
+      relaxed = s.pick([c]).relaxed;
+    } else {
+      let r;
+      try {
+        r = s.pick(s.pool.filter(x => !s.takenOff.has(x.id)));
+      } catch (e) {
+        if (e instanceof SchedulerError && e.code === 'not_enough_questions') {
+          throw new SchedulerError('not_enough_questions', 'No approved question can go here, even with the rules relaxed. Approve more questions.');
+        }
+        throw e;
+      }
+      incoming = r.ids.find(id => !s.fixed.some(f => f.id === id));
+      relaxed = r.relaxed;
+    }
+    const out = s.out.id;
+    await tx.query('update daily_challenge_questions set question_id = $3 where challenge_id = $1 and position = $2', [s.challengeId, position, incoming]);
+    await tx.query(`delete from question_usage where challenge_id = $1 and question_id = $2 and context = 'daily'`, [s.challengeId, out]);
+    await tx.query(`insert into question_usage (question_id, used_on, context, challenge_id) values ($1, $2, 'daily', $3)`, [incoming, day, s.challengeId]);
+    await tx.query(
+      `update questions set times_used = greatest(times_used - 1, 0),
+              last_used_on = (select max(used_on) from question_usage where question_id = $1 and context = 'daily')
+        where id = $1`, [out]);
+    await tx.query(
+      `update questions set times_used = times_used + 1,
+              last_used_on = greatest(coalesce(last_used_on, $2::date), $2::date),
+              status = case when status = 'approved' then 'published'::question_status else status end
+        where id = $1`, [incoming, day]);
+    const swap = { position, from: out, to: incoming, relaxed };
+    // The day's own list of bent rules is what the schedule and the overview show, so it's
+    // brought up to date: a swap can mend a rule the day bent, or bend one.
+    await tx.query(
+      `update daily_challenges
+          set selection = jsonb_set(jsonb_set(selection, '{swaps}', coalesce(selection->'swaps', '[]'::jsonb) || $2::jsonb), '{relaxed}', $3::jsonb)
+        where id = $1`,
+      [s.challengeId, JSON.stringify([{ ...swap, by: actor, at: new Date().toISOString() }]), JSON.stringify(s.dayRelaxed(incoming, relaxed))]);
+    // The activity log names the questions as well, so it reads without looking them up.
+    const { rows: texts } = await tx.query('select id, text from questions where id = any($1::uuid[])', [`{${out},${incoming}}`]);
+    const text = id => texts.find(t => t.id === id)?.text || null;
+    await tx.query(
+      `insert into admin_actions (actor_id, action, target_type, target_id, details) values ($1, 'swap_daily_question', 'daily_challenge', $2, $3)`,
+      [actor, day, JSON.stringify({ ...swap, fromText: text(out), toText: text(incoming) })]);
+    return { day, ...swap };
   });
 }
 
