@@ -4,7 +4,7 @@ import { assert, assertEquals } from '@std/assert';
 import { createTestDb, makeUser } from './helpers/db.js';
 import { createQuestion, setStatus, approveQuestion } from '../engine/question-bank.js';
 import { submitAnswer } from '../engine/validate.js';
-import { selectQuestions, scheduleAhead, scheduleDay, lockDue, currentDay, addDays } from '../engine/scheduler.js';
+import { selectQuestions, scheduleAhead, scheduleDay, lockDue, currentDay, addDays, swapChoices } from '../engine/scheduler.js';
 import { raidConfig, createRoom, joinRoom } from '../engine/raid.js';
 import { handleAdmin } from '../engine/admin-api.js';
 import { isDay } from '../engine/admin-game.js';
@@ -165,6 +165,9 @@ Deno.test('a question taken off a day isn\'t put back by the scheduler, and is o
   const s = await setup();
   const day = addDays(s.today, 2);
   const first = await s.ok(s.editor, 'swapDailyQuestion', { day, position: 1 });
+  // However many other questions fit, it's still offered, after them.
+  const few = await swapChoices(s.db, day, 2, { limit: 1 });
+  assertEquals(few.choices.map(c => [c.id === first.from, c.takenOff]), [[false, false], [true, true]]);
   // Nothing else fresh is left: the question just taken off would be the scheduler's best pick.
   await s.db.query(`update questions set status = 'archived' where id <> $1 and id not in (select question_id from daily_challenge_questions)`, [first.from]);
   const { choices } = await s.ok(s.editor, 'swapChoices', { day, position: 2 });

@@ -302,17 +302,18 @@ function meetsRules(pick, c) {
 
 // The questions that could replace a day's question at `position` while meeting every rule (the
 // repeat gaps, the category limit, nothing similar on the same day): the same difficulty as the
-// one going out first, then the longest unused. Questions already taken off this day come last,
-// marked takenOff, in case an editor wants one back.
+// one going out first, then the longest unused, up to `limit` of them. Questions already taken off
+// this day come after those, always (there are only ever a few), marked takenOff, in case an
+// editor wants one back.
 export function swapChoices(db, day, position, { limit = 30 } = {}) {
   return db.transaction(async tx => {
     const s = await swapContext(tx, day, position);
     const lastBefore = c => (c.uses || []).filter(d => d < day).sort().at(-1) || null;
     const fresh = c => { const l = lastBefore(c); return l ? daysBetween(l, day) : Infinity; };
     const off = c => s.takenOff.has(c.id);
-    const ok = s.pool.filter(c => meetsRules(s.pick, c))
-      .sort((a, b) => off(a) - off(b) || (b.difficulty === s.out.difficulty) - (a.difficulty === s.out.difficulty) || fresh(b) - fresh(a) || (a.id < b.id ? -1 : 1))
-      .slice(0, limit);
+    const fits = s.pool.filter(c => meetsRules(s.pick, c))
+      .sort((a, b) => (b.difficulty === s.out.difficulty) - (a.difficulty === s.out.difficulty) || fresh(b) - fresh(a) || (a.id < b.id ? -1 : 1));
+    const ok = [...fits.filter(c => !off(c)).slice(0, limit), ...fits.filter(off)];
     const ids = [s.out.id, ...ok.map(c => c.id)];
     const { rows } = await tx.query('select id, text from questions where id = any($1::uuid[])', [`{${ids.join(',')}}`]);
     const text = new Map(rows.map(r => [r.id, r.text]));
