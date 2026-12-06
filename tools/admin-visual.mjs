@@ -13,7 +13,7 @@
 
 import puppeteer from 'npm:puppeteer-core@23.11.1';
 import { startAdmin, SIGNIN_CODE } from './admin-dev.mjs';
-import { setStatus } from '../engine/question-bank.js';
+import { createQuestion, setStatus } from '../engine/question-bank.js';
 
 const OUT = new URL('../test-results/admin-visual/', import.meta.url);
 const PORT = 8791;
@@ -293,6 +293,33 @@ async function staleQuestionPage() {
   await p.ctx.close();
 }
 
+// The last page of a filtered list, emptied by a bulk move: the list comes back on the last page
+// that still has questions, not on an empty page past the end.
+async function lastPageEmptied() {
+  for (let i = 1; i <= 55; i++) {
+    await createQuestion(db, { text: `Name a paging test thing number ${i}`, category: 'general-knowledge', answers: [`Paging thing ${i}`] }, { actor: admin.user });
+  }
+  const pending = Number((await db.query(`select count(*) as n from questions where status = 'pending'`)).rows[0].n);
+  check(pending > 50 && pending <= 100, `paging: two pages of pending questions (${pending})`);
+  const p = await open('desktop');
+  const { page } = p;
+  await go(p, 'questions');
+  await page.select('#qStatus', 'pending');
+  await page.click('#main form button[type="submit"]');
+  await page.waitForFunction(() => /^Page 1 of 2/.test(document.querySelector('.pager span')?.textContent), { timeout: 10000 });
+  for (const b of await page.$$('.pager button')) if ((await b.evaluate(x => x.textContent)) === 'Next') { await b.click(); break; }
+  await page.waitForFunction(() => /^Page 2 of 2/.test(document.querySelector('.pager span')?.textContent), { timeout: 10000 });
+  const onPage2 = await page.$$eval('#main tbody tr', trs => trs.length);
+  check(onPage2 === pending - 50, `paging: page 2 has the other ${pending - 50}`);
+  await page.click('.bulk-head .pick input');
+  await bulkButton(page, 'Start review');
+  await page.waitForFunction(() => /Moved to review/.test(document.querySelector('#toast').textContent), { timeout: 20000 });
+  await page.waitForFunction(() => /^Page 1 of 1/.test(document.querySelector('.pager span')?.textContent), { timeout: 10000 });
+  const after = await page.evaluate(() => ({ rows: document.querySelectorAll('#main tbody tr .pick').length, pager: document.querySelector('.pager span').textContent }));
+  check(after.rows === 50 && after.pager === 'Page 1 of 1 · 50 questions', `paging: after page 2 is moved out, the list shows the page that's left (${JSON.stringify(after)})`);
+  await p.ctx.close();
+}
+
 // Signing in as on the live site, with the code from the email, which is how a dashboard on a
 // home screen signs in (there the email's link opens the browser instead).
 async function signinWithCode() {
@@ -375,6 +402,7 @@ try {
   await bulkReview();
   await bulkFailures();
   await staleQuestionPage();
+  await lastPageEmptied();
   await signinWithCode();
 } catch (e) {
   failed = e;

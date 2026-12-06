@@ -388,7 +388,14 @@ const qState = { search: '', category: '', difficulty: '', status: '', offset: 0
 
 async function viewQuestions() {
   const limit = 50;
-  const res = await api('listQuestions', { ...qState, difficulty: qState.difficulty || undefined, limit, offset: qState.offset });
+  const list = () => api('listQuestions', { ...qState, difficulty: qState.difficulty || undefined, limit, offset: qState.offset });
+  let res = await list();
+  // Past the end, say after the last page's questions were moved out of this filter: show the last
+  // page there is (or the first, if none are left).
+  if (!res.questions.length && qState.offset > 0) {
+    qState.offset = Math.max(0, Math.ceil(res.total / limit) - 1) * limit;
+    if (res.total) res = await list();
+  }
   const reload = () => { qState.offset = 0; route(); };
   const form = h('form', { class: 'row panel', onsubmit: e => { e.preventDefault(); qState.search = $('#qSearch').value; qState.category = $('#qCat').value; qState.difficulty = $('#qDiff').value; qState.status = $('#qStatus').value; reload(); } },
     h('div', { class: 'field grow' }, h('label', { for: 'qSearch' }, 'Search question text'), h('input', { id: 'qSearch', type: 'search', value: qState.search, placeholder: 'e.g. planet' })),
