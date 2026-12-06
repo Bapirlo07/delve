@@ -109,9 +109,11 @@ function rememberSent(email) {
   try { localStorage.setItem(SENT_KEY, JSON.stringify({ email, at: Date.now() })); } catch { /* private mode: this page load only */ }
 }
 function forgetSent() {
+  sentTo = '';
   try { localStorage.removeItem(SENT_KEY); } catch { /* nothing kept */ }
 }
-// Shows the code field if an email went out in the last hour.
+// Shows the code field if an email went out in the last hour, and hides it otherwise (say the
+// sign-in that code was for has since run out).
 function offerCode() {
   if (!sentTo) {
     try {
@@ -119,9 +121,8 @@ function offerCode() {
       if (s?.email && Date.now() - s.at < 3600e3) sentTo = s.email;
     } catch { /* nothing kept */ }
   }
-  if (!sentTo) return;
-  $('#codeForm').hidden = false;
-  if (!$('#email').value) $('#email').value = sentTo;
+  $('#codeForm').hidden = !sentTo;
+  if (sentTo && !$('#email').value) $('#email').value = sentTo;
 }
 
 async function start() {
@@ -205,7 +206,10 @@ $('#btnSignOut').addEventListener('click', async () => {
 // #overview, #questions, #question/<id>, #new, #review/<kind>, #insights, #ai, #checker, #data, #activity
 const VIEWS = { overview: viewOverview, questions: viewQuestions, question: viewQuestion, new: viewNew, review: viewReview, insights: viewInsights, ai: viewAi, checker: viewChecker, data: viewData, activity: viewActivity };
 document.querySelectorAll('.nav [data-view]').forEach(b => b.addEventListener('click', () => { location.hash = b.dataset.view; setMore(false); }));
-window.addEventListener('hashchange', () => me && route());
+// While ticked items are being worked through, a change of address (Back, say) waits: the run
+// shows that section when it ends.
+let bulkRunning = false;
+window.addEventListener('hashchange', () => me && !bulkRunning && route());
 
 // More, on a phone: the sections that don't fit in the bottom bar. It closes on a choice, a tap
 // outside it, or Escape.
@@ -276,6 +280,7 @@ function bulk(noun, actions) {
     if (!items.length) return toast(a.none || `That doesn't apply to any of the selected ${noun}s.`, true);
     if (a.confirm && !confirm(a.confirm(plural(items.length)))) return;
     busy = true;
+    bulkRunning = true;
     for (const b of [...btns, clear, allBox, ...boxes.map(([x]) => x)]) b.disabled = true;
     // The rest of the dashboard waits too: an item's own buttons, or another section's, used
     // meanwhile would act on items this run is about to reach. The bar itself stays readable,
@@ -301,6 +306,7 @@ function bulk(noun, actions) {
     } finally {
       for (const el of waiting) el.inert = false;
       document.body.classList.remove('bulk-busy');
+      bulkRunning = false;
     }
     // Every ticked item is accounted for: done, skipped, failed, or left when the run stopped
     // (the one it stopped on included).
@@ -451,7 +457,11 @@ async function viewQuestion(id) {
 
   const statusBtns = (MOVES[q.status] || []).map(([to, label]) => h('button', {
     class: `btn ${to === 'approved' || to === 'published' ? 'btn-good' : to === 'rejected' || to === 'archived' ? 'btn-quiet' : ''}`, type: 'button',
-    onclick: e => act(e.currentTarget, () => api('setStatus', { id, status: to, from: q.status }), `${STATUS_LABEL[to]}`).then(r => r && reload()),
+    onclick: e => act(e.currentTarget, () => api('setStatus', { id, status: to, from: q.status }).catch(err => {
+      // Someone else moved it meanwhile: show it as it is now, with the moves it really has.
+      if (err.code === 'status_changed') reload();
+      throw err;
+    }), `${STATUS_LABEL[to]}`).then(r => r && reload()),
   }, label));
   if (me.role === 'admin') statusBtns.push(h('button', { class: 'btn btn-danger', type: 'button', onclick: e => {
     if (!confirm('Delete this question for good? Questions that have been played can only be archived.')) return;

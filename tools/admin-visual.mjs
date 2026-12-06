@@ -124,7 +124,9 @@ async function phoneNav() {
   check(more.length === 4 && await page.$eval('#navMoreBtn', b => b.getAttribute('aria-expanded')) === 'true', `phone: More opens with ${more.join(', ')}`);
   await shot(p, 'more-open');
   await page.click('#navMore [data-view="activity"]');
-  await page.waitForFunction(() => location.hash === '#activity' && !document.querySelector('#nav').classList.contains('open'));
+  // The address changes at once; the section follows when the browser gets to the change.
+  await page.waitForFunction(() => location.hash === '#activity' && !document.querySelector('#nav').classList.contains('open')
+    && document.querySelector('#navMore [data-view="activity"]').getAttribute('aria-current') === 'page');
   check(await page.$eval('#navMoreBtn', b => b.classList.contains('here')), 'phone: choosing Activity goes there, closes More and marks More as where you are');
   await page.click('#navMoreBtn');
   await page.keyboard.press('Escape');
@@ -246,7 +248,7 @@ async function bulkFailures() {
   page.on('request', r => {
     if (r.method() !== 'POST' || !r.url().endsWith('/functions/v1/admin') || !/"setStatus"/.test(r.postData() || '')) return r.continue();
     n++;
-    if (n === 2) return setTimeout(() => r.continue(), 800);
+    if (n === 2) return setTimeout(() => r.continue(), 2000);
     if (n === 3) return r.respond({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: { code: 'signed_out', message: 'Sign in first' } }) });
     return r.continue();
   });
@@ -259,6 +261,11 @@ async function bulkFailures() {
     progressRole: document.querySelector('.bulk b').getAttribute('role'),
   }));
   check(mid.navWaits && mid.listWaits && mid.barReadable && mid.progressRole === 'status', `failures: mid-run the rest waits while the bar's progress stays readable (${JSON.stringify(mid)})`);
+  // Back (or any change of address) mid-run doesn't swap in a section whose buttons work.
+  await page.evaluate(() => { location.hash = 'review'; });
+  await sleep(200);
+  check(await page.evaluate(() => !!document.querySelector('#main .table-wrap')?.closest('[inert]') && document.querySelector('#main h1').textContent === 'Questions'),
+    'failures: going to another section mid-run waits for the run');
   await shot(p, 'bulk-running');
   await page.waitForFunction(() => /stopped/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
   const msg = await page.$eval('#toast', t => t.textContent);
@@ -267,6 +274,22 @@ async function bulkFailures() {
   const { rows: st } = await db.query('select id, status from questions where id = any($1::uuid[])', [ids]);
   const statuses = ids.map(id => st.find(r => r.id === id).status);
   check(statuses.join() === 'published,published,approved,approved', `failures: only the one this page could move was published by it (${statuses.join(', ')})`);
+  await p.ctx.close();
+}
+
+// On a question's own page: someone else publishes it meanwhile, so Publish is refused, and the
+// page then shows it as it is now.
+async function staleQuestionPage() {
+  const p = await open('desktop');
+  const { page } = p;
+  const { rows: [q] } = await db.query(`select id from questions where status = 'approved' order by text limit 1`);
+  await go(p, `question/${q.id}`);
+  await setStatus(db, q.id, 'published', { actor: admin.user });
+  for (const b of await page.$$('#main .btn')) if ((await b.evaluate(x => x.textContent)) === 'Publish') { await b.click(); break; }
+  await page.waitForFunction(() => /someone else changed it/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+  await page.waitForFunction(() => !!document.querySelector('#main .item-head .s-published'), { timeout: 10000 });
+  const btns = await page.$$eval('#main .btn', bs => bs.map(b => b.textContent));
+  check(!btns.includes('Publish') && btns.includes('Send back for review'), `question page: a refused move shows the question as it is now (${btns.filter(b => !/Save|Add|Switch/.test(b)).join(', ')})`);
   await p.ctx.close();
 }
 
@@ -298,6 +321,18 @@ async function signinWithCode() {
     await page.waitForSelector('#shell:not([hidden])', { timeout: 10000 });
     check(await page.$eval('#whoRole', r => r.textContent) === 'Admin' && await page.evaluate(() => localStorage.getItem('delve-admin-sent')) === null,
       'sign-in: the right code, spaces and all, opens the dashboard');
+    // Later the sign-in runs out (in the same page load): the sign-in screen asks for a new email,
+    // not for the old code.
+    const expired = r => (r.method() === 'POST' && r.url().endsWith('/functions/v1/admin')
+      ? r.respond({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: { code: 'signed_out', message: 'Sign in first' } }) })
+      : r.continue());
+    await page.setRequestInterception(true);
+    page.on('request', expired);
+    await page.evaluate(() => { location.hash = 'activity'; });
+    await page.waitForSelector('#signin:not([hidden])', { timeout: 10000 });
+    check(await page.$eval('#codeForm', f => f.hidden), 'sign-in: when the sign-in runs out later, the old code field isn\'t offered again');
+    page.off('request', expired);
+    await page.setRequestInterception(false);
     await page.reload({ waitUntil: 'networkidle0' });
     await page.waitForSelector('#shell:not([hidden])', { timeout: 10000 });
     check(true, 'sign-in: it stays signed in after a reload');
@@ -339,6 +374,7 @@ try {
   await bulkQuestions();
   await bulkReview();
   await bulkFailures();
+  await staleQuestionPage();
   await signinWithCode();
 } catch (e) {
   failed = e;
