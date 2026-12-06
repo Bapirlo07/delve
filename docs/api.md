@@ -25,7 +25,7 @@ Content-Type: application/json
 | 403 | Not allowed | `forbidden` (players, admin function), `admin_only`, `not_in_room`, `not_host` |
 | 404 | Not found | `room_not_found`, `unknown_round`, `not_found` |
 | 405 | Not a POST | `method` |
-| 409 | Conflicts with the current state | `room_full`, `name_taken`, `already_started`, `round_closed`, `invalid_transition`, `duplicate`, `already_resolved`, `already_live`, `alias_conflict`, `answer_exists`, `slug_taken`, `in_use` |
+| 409 | Conflicts with the current state | `room_full`, `name_taken`, `already_started`, `round_closed`, `invalid_transition`, `status_changed`, `duplicate`, `already_resolved`, `already_live`, `alias_conflict`, `answer_exists`, `slug_taken`, `in_use` |
 | 413 | Body too large | `too_large` |
 | 429 | Too many requests | `rate_limited` |
 | 500 | Server error (logged; no details returned) | `server` |
@@ -92,7 +92,7 @@ Code: `supabase/functions/admin` → `engine/admin-api.js` → `engine/admin.js`
 | `questionHistory` | editor | `id` | the question's change log |
 | `createQuestion` | editor | `text`, `category`, `difficulty`, `answers`, `notes`, `sourceReference` | `id`, added and merged answer counts, `related` (similar questions) |
 | `updateQuestion` | editor | `id`, `text`, `category`, `difficulty`, `notes` | `changed`, `status` (wording or category changes on a live question send it back to `reviewing`) |
-| `setStatus` | editor | `id`, `status`, `note` | `{ from, to }` |
+| `setStatus` | editor | `id`, `status`, `note`, `from` (the status the editor saw: refused with `status_changed` if it has moved since) | `{ from, to }` |
 | `deleteQuestion` | admin | `id` | `deleted` (refused with `in_use` once played or scheduled) |
 | `addAnswers` | editor | `id`, `answers` | added, merged, conflicts |
 | `addAlias` | editor | `answerId`, `text`, `kind` | `added` |

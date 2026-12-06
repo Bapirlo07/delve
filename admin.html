@@ -42,7 +42,7 @@
          which signs in only the browser, so the code from the same email signs in here. -->
     <form id="codeForm" class="stack code-form" hidden>
       <label for="code">Or type the code from the email</label>
-      <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10" required>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" required>
       <button class="btn" type="submit">Sign in with the code</button>
       <p class="note">Use the code if you opened the dashboard from your home screen: there the link signs in your browser, not the app.</p>
       <p class="note" id="codeNote" role="status"></p>

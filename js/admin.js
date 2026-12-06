@@ -97,6 +97,31 @@ async function act(btn, fn, done) {
 function show(id) {
   for (const s of ['#signin', '#setup', '#denied', '#shell']) $(s).hidden = s !== id;
   $('#who').hidden = !me;
+  if (id === '#signin') offerCode();
+}
+
+// The address the last sign-in email went to. Kept for an hour, how long its code lasts, so the
+// code can still be typed after the page reloads (a phone may reload a home-screen app while
+// you're in your email, and a new email can't be asked for straight away).
+const SENT_KEY = 'delve-admin-sent';
+let sentTo = '';
+function rememberSent(email) {
+  try { localStorage.setItem(SENT_KEY, JSON.stringify({ email, at: Date.now() })); } catch { /* private mode: this page load only */ }
+}
+function forgetSent() {
+  try { localStorage.removeItem(SENT_KEY); } catch { /* nothing kept */ }
+}
+// Shows the code field if an email went out in the last hour.
+function offerCode() {
+  if (!sentTo) {
+    try {
+      const s = JSON.parse(localStorage.getItem(SENT_KEY) || 'null');
+      if (s?.email && Date.now() - s.at < 3600e3) sentTo = s.email;
+    } catch { /* nothing kept */ }
+  }
+  if (!sentTo) return;
+  $('#codeForm').hidden = false;
+  if (!$('#email').value) $('#email').value = sentTo;
 }
 
 async function start() {
@@ -122,6 +147,7 @@ async function enter() {
     $('#setup p').textContent = e.message;
     return;
   }
+  forgetSent();
   $('#whoName').textContent = me.name || session?.user?.email || 'Signed in';
   $('#whoRole').textContent = me.role === 'admin' ? 'Admin' : 'Editor';
   document.body.classList.toggle('is-admin', me.role === 'admin');
@@ -142,18 +168,24 @@ $('#signinForm').addEventListener('submit', async e => {
   note.textContent = error ? `Couldn't send the link: ${error.message}` : 'Check your email for the sign-in link.';
   if (!error) {
     sentTo = email;
-    $('#codeForm').hidden = false;
+    rememberSent(email);
+    offerCode();
   }
 });
 // The code goes with the address the email went to, even if the field was changed since.
-let sentTo = '';
 $('#codeForm').addEventListener('submit', async e => {
   e.preventDefault();
   const note = $('#codeNote');
+  // Spaces from copying it out of the email don't matter.
+  const token = $('#code').value.replace(/\s+/g, '');
+  if (!/^\d{6,10}$/.test(token)) {
+    note.textContent = 'The code is the number in the sign-in email, 6 digits or more.';
+    return;
+  }
   const btn = e.submitter;
   btn.disabled = true;
   note.textContent = '';
-  const { data, error } = await supabase.auth.verifyOtp({ email: sentTo, token: $('#code').value.trim(), type: 'email' });
+  const { data, error } = await supabase.auth.verifyOtp({ email: sentTo, token, type: 'email' });
   btn.disabled = false;
   if (error || !data?.session) {
     note.textContent = `That code didn't work: ${error?.message || 'ask for a new email and try again'}.`;
@@ -202,7 +234,8 @@ function bulk(noun, actions) {
   const picked = new Map();
   const boxes = [];
   const plural = n => `${n} ${noun}${n === 1 ? '' : 's'}`;
-  const count = h('b', {});
+  // Says how many are ticked, then how far a run has got; read out as it changes.
+  const count = h('b', { role: 'status' });
   let busy = false;
   const btns = actions.map(a => h('button', { class: `btn btn-small ${a.cls || ''}`, type: 'button', onclick: () => run(a) }, a.label));
   const clear = h('button', { class: 'btn btn-small btn-quiet', type: 'button', onclick: () => setAll(false) }, 'Clear');
@@ -245,10 +278,11 @@ function bulk(noun, actions) {
     busy = true;
     for (const b of [...btns, clear, allBox, ...boxes.map(([x]) => x)]) b.disabled = true;
     // The rest of the dashboard waits too: an item's own buttons, or another section's, used
-    // meanwhile would act on items this run is about to reach.
-    const shell = $('#shell');
-    shell.inert = true;
-    shell.setAttribute('aria-busy', 'true');
+    // meanwhile would act on items this run is about to reach. The bar itself stays readable,
+    // with the run's progress.
+    const waiting = [$('#nav'), ...main.children].filter(el => el !== bar);
+    for (const el of waiting) el.inert = true;
+    document.body.classList.add('bulk-busy');
     let ok = 0;
     const failed = [];
     let stopped = null;
@@ -265,14 +299,17 @@ function bulk(noun, actions) {
         }
       }
     } finally {
-      shell.inert = false;
-      shell.removeAttribute('aria-busy');
+      for (const el of waiting) el.inert = false;
+      document.body.classList.remove('bulk-busy');
     }
-    const left = items.length - ok - failed.length;
+    // Every ticked item is accounted for: done, skipped, failed, or left when the run stopped
+    // (the one it stopped on included).
+    const failedEarlier = failed.length - (stopped ? 1 : 0);
+    const left = items.length - ok - failedEarlier;
     const parts = [`${a.done} ${plural(ok)}`];
     if (skipped) parts.push(`${skipped} skipped (${a.skipNote || 'not possible for them'})`);
-    if (failed.length && !stopped) parts.push(`${failed.length} couldn't be done: ${failed[0]}`);
-    if (stopped) parts.push(`stopped: ${stopped}${left ? ` (${left} not tried)` : ''}`);
+    if (failedEarlier) parts.push(`${failedEarlier} couldn't be done: ${failed[0]}`);
+    if (stopped) parts.push(`stopped: ${stopped} (${left} left undone)`);
     toast(parts.join(' · '), failed.length > 0);
     busy = false;
     if (!me) return;
@@ -354,12 +391,13 @@ async function viewQuestions() {
     h('button', { class: 'btn btn-main', type: 'submit' }, 'Filter'));
   // Ticked questions move together; each only where the database allows that move from its status,
   // and only from the statuses the button is meant for (from): Start review is for pending
-  // questions, never a way to take live ones out of play.
+  // questions, never a way to take live ones out of play. Each move also sends the status shown
+  // here, and the server refuses it if the question has moved since.
   const move = (to, label, extra = {}) => ({
     label, doing: extra.doing, done: extra.done, cls: extra.cls,
     applies: q => (!extra.from || extra.from.includes(q.status)) && (MOVES[q.status] || []).some(([t]) => t === to),
     skipNote: extra.skipNote || `can't go to ${STATUS_LABEL[to].toLowerCase()} from their status`,
-    confirm: extra.confirm, run: q => api('setStatus', { id: q.id, status: to }),
+    confirm: extra.confirm, run: q => api('setStatus', { id: q.id, status: to, from: q.status }),
   });
   const pick = bulk('question', [
     move('reviewing', 'Start review', { from: ['pending'], skipNote: 'only pending questions start review', doing: 'Moving', done: 'Moved to review' }),
@@ -413,7 +451,7 @@ async function viewQuestion(id) {
 
   const statusBtns = (MOVES[q.status] || []).map(([to, label]) => h('button', {
     class: `btn ${to === 'approved' || to === 'published' ? 'btn-good' : to === 'rejected' || to === 'archived' ? 'btn-quiet' : ''}`, type: 'button',
-    onclick: e => act(e.currentTarget, () => api('setStatus', { id, status: to }), `${STATUS_LABEL[to]}`).then(r => r && reload()),
+    onclick: e => act(e.currentTarget, () => api('setStatus', { id, status: to, from: q.status }), `${STATUS_LABEL[to]}`).then(r => r && reload()),
   }, label));
   if (me.role === 'admin') statusBtns.push(h('button', { class: 'btn btn-danger', type: 'button', onclick: e => {
     if (!confirm('Delete this question for good? Questions that have been played can only be archived.')) return;

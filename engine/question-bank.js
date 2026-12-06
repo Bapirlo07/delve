@@ -197,8 +197,8 @@ export async function insertSource(q, questionId, source) {
 }
 
 // ---------------------------------------------------------------- questions
-async function requireQuestion(q, id) {
-  const row = await one(q, 'select * from questions where id = $1', [id]);
+async function requireQuestion(q, id, { lock = false } = {}) {
+  const row = await one(q, `select * from questions where id = $1${lock ? ' for update' : ''}`, [id]);
   if (!row) throw new QuestionBankError('not_found', `Question ${id} not found`);
   return row;
 }
@@ -259,10 +259,17 @@ export async function updateQuestion(db, id, patch, { actor } = {}) {
 
 // Moves a question through the review workflow. The database trigger enforces which moves are
 // allowed; this adds the content checks that need more than one row.
-export async function setStatus(db, id, status, { actor, note, force = false } = {}) {
+// from: the status the editor saw. If the question has moved since (someone else acted on it),
+// nothing changes: a move meant for a pending question must never pull a live one out of play.
+export async function setStatus(db, id, status, { actor, note, force = false, from } = {}) {
   if (!STATUSES.includes(status)) throw new QuestionBankError('invalid_status', `Unknown status "${status}"`);
+  if (from !== undefined && !STATUSES.includes(from)) throw new QuestionBankError('invalid_status', `Unknown status "${from}"`);
   return db.transaction(async tx => {
-    const cur = await requireQuestion(tx, id);
+    // Locked, so nobody else can move it between this check and the update.
+    const cur = await requireQuestion(tx, id, { lock: true });
+    if (from !== undefined && cur.status !== from) {
+      throw new QuestionBankError('status_changed', `It's ${cur.status} now, not ${from}: someone else changed it`);
+    }
     if (status === 'approved') {
       const min = (await config(tx, 'questions')).min_answers_to_approve ?? 8;
       if (cur.answer_diversity < min) {

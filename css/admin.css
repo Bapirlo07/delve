@@ -171,7 +171,8 @@ pre.json { max-height: 240px; overflow: auto; padding: 10px; background: #100c17
      screen when hidden. */
   bottom: calc(20px + var(--bulk-space, 0px)); transform: translate(-50%, calc(100% + 40px + var(--bulk-space, 0px)));
   max-width: min(92vw, 520px); padding: 10px 16px; background: var(--stone-3); box-shadow: 0 0 0 2px var(--line);
-  transition: transform 200ms ease;
+  /* Both move together when the bulk bar comes or goes, so a hidden message never rises into view. */
+  transition: transform 200ms ease, bottom 200ms ease;
 }
 .toast.show { transform: translate(-50%, 0); }
 .toast.error { background: #5a1f1f; }
@@ -182,7 +183,7 @@ pre.json { max-height: 240px; overflow: auto; padding: 10px; background: #100c17
 td .pick, .item-head .pick { margin-right: 8px; vertical-align: middle; }
 .alias-input { width: 150px; min-height: 32px; }
 /* While ticked items are being worked through, the rest of the page waits. */
-.shell[inert] .main { opacity: 0.75; }
+.bulk-busy .nav, .bulk-busy .main > :not(.bulk) { opacity: 0.75; }
 .bulk-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .bulk {
   position: fixed; left: 50%; bottom: 16px; z-index: 15; transform: translateX(-50%);

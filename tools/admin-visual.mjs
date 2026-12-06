@@ -135,6 +135,16 @@ async function phoneNav() {
   await p.ctx.close();
 }
 
+// Ticks the box of the question or item called text.
+async function tick(page, text) {
+  const boxes = await page.$$(`input[aria-label="Select ${text.replace(/"/g, '\\"')}"]`);
+  if (!boxes.length) throw new Error(`no box for ${text}`);
+  // Mid-screen first: near the bottom, the bulk bar or the section bar floats over it and would
+  // take the tap.
+  await boxes[0].evaluate(b => b.scrollIntoView({ block: 'center' }));
+  await boxes[0].click();
+}
+
 // Taps a button in the bulk bar by its label.
 async function bulkButton(page, label) {
   for (const b of await page.$$('.bulk button')) if ((await b.evaluate(x => x.textContent)) === label) return b.click();
@@ -151,12 +161,20 @@ async function bulkQuestions() {
   const [pending, ...reviewing] = waiting;
   await setStatus(db, pending.id, 'pending', { actor: admin.user });
   await go(p, 'questions');
-  const tick = async text => {
-    const boxes = await page.$$(`input[aria-label="Select ${text.replace(/"/g, '\\"')}"]`);
-    if (!boxes.length) throw new Error(`no box for ${text}`);
-    await boxes[0].click();
-  };
-  await tick(reviewing[0].text);
+  // Ticking the first one brings up the bar; the hidden message box must not rise into view as
+  // the page makes room for it.
+  const flash = await page.evaluate(async label => {
+    const t = document.querySelector('#toast');
+    [...document.querySelectorAll('td .pick input')].find(b => b.getAttribute('aria-label') === label).click();
+    const tops = [];
+    const t0 = performance.now();
+    await new Promise(done => {
+      const f = () => { tops.push(t.getBoundingClientRect().top); if (performance.now() - t0 < 500) requestAnimationFrame(f); else done(); };
+      requestAnimationFrame(f);
+    });
+    return { frames: tops.length, onScreen: tops.filter(y => y < innerHeight).length, highest: Math.round(Math.min(...tops)) };
+  }, `Select ${reviewing[0].text}`);
+  check(!flash.onScreen, `questions: the hidden message stays off the screen as the bar comes up (${JSON.stringify(flash)})`);
   check(await page.evaluate(() => location.hash) === '#questions', 'questions: ticking a row doesn\'t open it');
   check(await page.$eval('.bulk', b => !b.hidden && b.textContent.includes('1 question selected')), 'questions: the action bar shows 1 selected');
 
@@ -173,9 +191,9 @@ async function bulkQuestions() {
   });
   check(clear.pagerBottom <= clear.barTop && clear.lastBottom <= clear.barTop, `questions: scrolled to the end, the pager and the last question are above the bulk bar (${JSON.stringify(clear)})`);
 
-  await tick(reviewing[1].text);
-  await tick(live.text);
-  await tick(pending.text);
+  await tick(page, reviewing[1].text);
+  await tick(page, live.text);
+  await tick(page, pending.text);
   await shot(p, 'questions-ticked');
   // Start review is only for pending questions: the live one and the ones in review stay put.
   await bulkButton(page, 'Start review');
@@ -184,12 +202,12 @@ async function bulkQuestions() {
   check(/Moved to review 1 question/.test(msg) && /3 skipped \(only pending questions start review\)/.test(msg), `questions: Start review moved only the pending one ("${msg}")`);
   const status = async id => (await db.query('select status from questions where id = $1', [id])).rows[0].status;
   check(await status(live.id) === 'approved' && await status(pending.id) === 'reviewing', 'questions: the live question is still approved, the pending one is in review');
-  check(!await page.$eval('#shell', s => s.inert), 'questions: the dashboard is usable again after the run');
+  check(await page.evaluate(() => !document.querySelector('[inert]') && !document.body.classList.contains('bulk-busy')), 'questions: the dashboard is usable again after the run');
 
   await go(p, 'questions');
-  await tick(reviewing[0].text);
-  await tick(reviewing[1].text);
-  await tick(live.text);
+  await tick(page, reviewing[0].text);
+  await tick(page, reviewing[1].text);
+  await tick(page, live.text);
   await sleep(200);
   const overlap = await page.evaluate(() => {
     const t = document.querySelector('#toast').getBoundingClientRect();
@@ -203,6 +221,52 @@ async function bulkQuestions() {
   check(/Approved 2 questions/.test(msg) && /1 skipped/.test(msg), `questions: Approve did the 2 it could and skipped the one already approved ("${msg}")`);
   const { rows: after } = await db.query(`select status from questions where id = any($1::uuid[])`, [reviewing.map(w => w.id)]);
   check(after.every(r => r.status === 'approved'), 'questions: both are approved in the database');
+  await p.ctx.close();
+}
+
+// A run where things go wrong: one question was moved by someone else after the list loaded, and
+// the sign-in runs out partway. Every ticked question is accounted for in the message, and while
+// it runs the rest of the dashboard waits but the bar's progress stays readable.
+async function bulkFailures() {
+  const p = await open('phone');
+  const { page } = p;
+  await go(p, 'questions');
+  const shown = await page.$$eval('#main tbody tr', trs => trs.filter(tr => tr.querySelector('.s-approved'))
+    .map(tr => tr.querySelector('td .pick input').getAttribute('aria-label').replace(/^Select /, '')).slice(0, 4));
+  check(shown.length === 4, `failures: 4 approved questions on the page to tick (${shown.length})`);
+  const { rows } = await db.query('select id, text from questions where text = any($1::text[])', [shown]);
+  const ids = shown.map(t => rows.find(r => r.text === t).id);
+  for (const t of shown) await tick(page, t);
+  check(await page.$eval('.bulk', b => b.textContent.includes('4 questions selected')), 'failures: all 4 ticked');
+  // Someone else publishes the first one meanwhile; this page still says approved.
+  await setStatus(db, ids[0], 'published', { actor: admin.user });
+  // The second move is slow, to look at the page mid-run; the third finds the sign-in gone.
+  let n = 0;
+  await page.setRequestInterception(true);
+  page.on('request', r => {
+    if (r.method() !== 'POST' || !r.url().endsWith('/functions/v1/admin') || !/"setStatus"/.test(r.postData() || '')) return r.continue();
+    n++;
+    if (n === 2) return setTimeout(() => r.continue(), 800);
+    if (n === 3) return r.respond({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: { code: 'signed_out', message: 'Sign in first' } }) });
+    return r.continue();
+  });
+  await bulkButton(page, 'Publish');
+  await page.waitForFunction(() => /Publishing 2 of 4/.test(document.querySelector('.bulk b')?.textContent), { timeout: 5000 });
+  const mid = await page.evaluate(() => ({
+    navWaits: document.querySelector('#nav').inert,
+    listWaits: !!document.querySelector('.table-wrap').closest('[inert]'),
+    barReadable: !document.querySelector('.bulk').closest('[inert]'),
+    progressRole: document.querySelector('.bulk b').getAttribute('role'),
+  }));
+  check(mid.navWaits && mid.listWaits && mid.barReadable && mid.progressRole === 'status', `failures: mid-run the rest waits while the bar's progress stays readable (${JSON.stringify(mid)})`);
+  await shot(p, 'bulk-running');
+  await page.waitForFunction(() => /stopped/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+  const msg = await page.$eval('#toast', t => t.textContent);
+  check(/^Published 1 question/.test(msg) && /1 couldn't be done: It's published now, not approved/.test(msg) && /stopped: Sign in first \(2 left undone\)/.test(msg),
+    `failures: the message accounts for all 4 ("${msg}")`);
+  const { rows: st } = await db.query('select id, status from questions where id = any($1::uuid[])', [ids]);
+  const statuses = ids.map(id => st.find(r => r.id === id).status);
+  check(statuses.join() === 'published,published,approved,approved', `failures: only the one this page could move was published by it (${statuses.join(', ')})`);
   await p.ctx.close();
 }
 
@@ -224,11 +288,16 @@ async function signinWithCode() {
     await page.click('#codeForm button');
     await page.waitForFunction(() => /didn't work/.test(document.querySelector('#codeNote').textContent));
     check(!await page.$eval('#signin', s => s.hidden), 'sign-in: a wrong code is refused');
-    await page.$eval('#code', i => { i.value = ''; });
-    await page.type('#code', SIGNIN_CODE);
+    // A phone may reload the app while you're in your email: the code field is still there.
+    await page.reload({ waitUntil: 'networkidle0' });
+    await page.waitForSelector('#codeForm:not([hidden])', { timeout: 10000 });
+    check(await page.$eval('#email', i => i.value) === 'editor@example.com', 'sign-in: after a reload the code field is still there, for the same address');
+    // Copied out of the email with spaces around and in it.
+    await page.type('#code', ` ${SIGNIN_CODE.slice(0, 3)} ${SIGNIN_CODE.slice(3)} `);
     await page.click('#codeForm button');
     await page.waitForSelector('#shell:not([hidden])', { timeout: 10000 });
-    check(await page.$eval('#whoRole', r => r.textContent) === 'Admin', 'sign-in: the right code opens the dashboard');
+    check(await page.$eval('#whoRole', r => r.textContent) === 'Admin' && await page.evaluate(() => localStorage.getItem('delve-admin-sent')) === null,
+      'sign-in: the right code, spaces and all, opens the dashboard');
     await page.reload({ waitUntil: 'networkidle0' });
     await page.waitForSelector('#shell:not([hidden])', { timeout: 10000 });
     check(true, 'sign-in: it stays signed in after a reload');
@@ -269,6 +338,7 @@ try {
   await phoneNav();
   await bulkQuestions();
   await bulkReview();
+  await bulkFailures();
   await signinWithCode();
 } catch (e) {
   failed = e;
