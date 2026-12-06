@@ -407,12 +407,17 @@ kbd {
 
 .toast {
   position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); z-index: 40;
-  transform: translate(-50%, 200%);
-  background: var(--stone-3); padding: 10px 16px; font-size: 16px; white-space: nowrap; --b: var(--layer);
-  transition: transform 240ms steps(4), visibility 0s 240ms;
-  visibility: hidden;
+  /* Hidden below the screen, never with visibility: it is the page's live region (role=status),
+     so it must stay in the accessibility tree for screen readers to hear each new message. It
+     moves down by its own height plus its gap from the bottom and its border, so it never peeks
+     out, even above a phone's home bar. */
+  transform: translate(-50%, calc(100% + 36px + env(safe-area-inset-bottom)));
+  background: var(--stone-3); padding: 10px 16px; font-size: 16px; --b: var(--layer);
+  /* As wide as its message, wrapping before it reaches the screen's edges */
+  width: max-content; max-width: calc(100vw - 32px); text-align: center;
+  transition: transform 240ms steps(4);
 }
-.toast.show { transform: translate(-50%, 0); visibility: visible; transition: transform 240ms steps(4), visibility 0s; }
+.toast.show { transform: translate(-50%, 0); }
 
 dialog {
   border: 0; margin: auto; padding: 22px 22px 18px;
