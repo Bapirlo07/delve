@@ -103,7 +103,8 @@ Only admins and editors can manage questions. Players can never change their own
    ```
 
 3. In **Authentication → URL Configuration**, add the dashboard's address (for example `https://<your-username>.github.io/delve/admin.html`) to **Redirect URLs**, so sign-in links can return to it.
-4. Open `admin.html` on the site, enter the email of the account you made an admin in step 6, and follow the link you're sent.
+4. In **Authentication → Email Templates → Magic Link**, add the one-time code to the email, for example `<p>Or type this code: {{ .Token }}</p>` under the link. The dashboard installed on a phone's home screen signs in with the code, because there the link opens the browser instead of the app.
+5. Open `admin.html` on the site, enter the email of the account you made an admin in step 6, and follow the link you're sent (or type the code from it).
 
 To try the dashboard without a Supabase project:
 
@@ -111,7 +112,7 @@ To try the dashboard without a Supabase project:
 deno task admin-dev
 ```
 
-Then open http://127.0.0.1:8787/admin.html. It uses an in-memory copy of the starting questions and you're signed in as an admin (`deno task admin-dev --editor` for an editor). Nothing is saved.
+Then open http://127.0.0.1:8787/admin.html. It uses an in-memory copy of the starting questions and you're signed in as an admin (`deno task admin-dev --editor` for an editor). Nothing is saved. `deno task admin-dev --signin` starts at the sign-in page instead, with any email and the code `123456`.
 
 ## Environment variables
 

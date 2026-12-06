@@ -108,6 +108,11 @@ async function start() {
     supabase.auth.onAuthStateChange((_e, s) => { session = s; });
     if (!session) return show('#signin');
   }
+  return enter();
+}
+
+// Signed in: who is this, and in they go.
+async function enter() {
   try {
     me = await api('me');
   } catch (e) {
@@ -135,6 +140,28 @@ $('#signinForm').addEventListener('submit', async e => {
   const { error } = await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href.split('#')[0], shouldCreateUser: false } });
   btn.disabled = false;
   note.textContent = error ? `Couldn't send the link: ${error.message}` : 'Check your email for the sign-in link.';
+  if (!error) {
+    sentTo = email;
+    $('#codeForm').hidden = false;
+  }
+});
+// The code goes with the address the email went to, even if the field was changed since.
+let sentTo = '';
+$('#codeForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const note = $('#codeNote');
+  const btn = e.submitter;
+  btn.disabled = true;
+  note.textContent = '';
+  const { data, error } = await supabase.auth.verifyOtp({ email: sentTo, token: $('#code').value.trim(), type: 'email' });
+  btn.disabled = false;
+  if (error || !data?.session) {
+    note.textContent = `That code didn't work: ${error?.message || 'ask for a new email and try again'}.`;
+    return;
+  }
+  session = data.session;
+  $('#code').value = '';
+  enter();
 });
 $('#btnSignOut').addEventListener('click', async () => {
   if (supabase) await supabase.auth.signOut();
@@ -163,6 +190,8 @@ document.addEventListener('keydown', e => {
 });
 
 // ---------------------------------------------------------------- ticking several items
+const setBulkSpace = px => document.documentElement.style.setProperty('--bulk-space', `${px}px`);
+
 // Tick items, then act on all of them at once. Each item is still its own request, checked by
 // the server exactly like a single click, so one that can't be done (handled meanwhile, a move
 // the database doesn't allow) is reported and the rest go ahead.
@@ -178,6 +207,9 @@ function bulk(noun, actions) {
   const btns = actions.map(a => h('button', { class: `btn btn-small ${a.cls || ''}`, type: 'button', onclick: () => run(a) }, a.label));
   const clear = h('button', { class: 'btn btn-small btn-quiet', type: 'button', onclick: () => setAll(false) }, 'Clear');
   const bar = h('div', { class: 'bulk', hidden: true }, count, h('div', { class: 'actions' }, btns, clear));
+  // The bar floats over the page, so the page gets that much more room at the bottom while it
+  // shows: the last item and the pager can still be scrolled clear of it.
+  new ResizeObserver(() => setBulkSpace(bar.isConnected && !bar.hidden ? bar.offsetHeight : 0)).observe(bar);
   const allBox = h('input', { type: 'checkbox', onchange: e => setAll(e.currentTarget.checked) });
 
   function update() {
@@ -212,19 +244,29 @@ function bulk(noun, actions) {
     if (a.confirm && !confirm(a.confirm(plural(items.length)))) return;
     busy = true;
     for (const b of [...btns, clear, allBox, ...boxes.map(([x]) => x)]) b.disabled = true;
+    // The rest of the dashboard waits too: an item's own buttons, or another section's, used
+    // meanwhile would act on items this run is about to reach.
+    const shell = $('#shell');
+    shell.inert = true;
+    shell.setAttribute('aria-busy', 'true');
     let ok = 0;
     const failed = [];
     let stopped = null;
-    for (const [i, it] of items.entries()) {
-      count.textContent = `${a.doing} ${i + 1} of ${items.length}…`;
-      try {
-        await a.run(it);
-        ok++;
-      } catch (e) {
-        failed.push(e.message);
-        // Signed out, no longer staff or too many requests: the rest would fail the same way.
-        if (['signed_out', 'forbidden', 'admin_only', 'rate_limited'].includes(e.code)) { stopped = e.message; break; }
+    try {
+      for (const [i, it] of items.entries()) {
+        count.textContent = `${a.doing} ${i + 1} of ${items.length}…`;
+        try {
+          await a.run(it);
+          ok++;
+        } catch (e) {
+          failed.push(e.message);
+          // Signed out, no longer staff or too many requests: the rest would fail the same way.
+          if (['signed_out', 'forbidden', 'admin_only', 'rate_limited'].includes(e.code)) { stopped = e.message; break; }
+        }
       }
+    } finally {
+      shell.inert = false;
+      shell.removeAttribute('aria-busy');
     }
     const left = items.length - ok - failed.length;
     const parts = [`${a.done} ${plural(ok)}`];
@@ -246,6 +288,7 @@ async function route() {
   const navName = { question: 'questions', new: 'questions' }[view] || view;
   document.querySelectorAll('.nav [data-view]').forEach(b => { if (b.dataset.view === navName) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   setMore(false);
+  setBulkSpace(0);
   $('#navMoreBtn').classList.toggle('here', !!$('#navMore').querySelector('[aria-current]'));
   main.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
   try {
@@ -309,15 +352,17 @@ async function viewQuestions() {
     h('div', { class: 'field' }, h('label', { for: 'qDiff' }, 'Difficulty'), h('select', { id: 'qDiff' }, h('option', { value: '' }, 'Any'), [1, 2, 3].map(d => h('option', { value: d, selected: String(d) === String(qState.difficulty) }, DIFF[d])))),
     h('div', { class: 'field' }, h('label', { for: 'qStatus' }, 'Status'), h('select', { id: 'qStatus' }, h('option', { value: '' }, 'Any'), Object.entries(STATUS_LABEL).map(([k, v]) => h('option', { value: k, selected: k === qState.status }, v)))),
     h('button', { class: 'btn btn-main', type: 'submit' }, 'Filter'));
-  // Ticked questions move together; each only where the database allows that move from its status.
+  // Ticked questions move together; each only where the database allows that move from its status,
+  // and only from the statuses the button is meant for (from): Start review is for pending
+  // questions, never a way to take live ones out of play.
   const move = (to, label, extra = {}) => ({
     label, doing: extra.doing, done: extra.done, cls: extra.cls,
-    applies: q => (MOVES[q.status] || []).some(([t]) => t === to),
-    skipNote: `can't go to ${STATUS_LABEL[to].toLowerCase()} from their status`,
+    applies: q => (!extra.from || extra.from.includes(q.status)) && (MOVES[q.status] || []).some(([t]) => t === to),
+    skipNote: extra.skipNote || `can't go to ${STATUS_LABEL[to].toLowerCase()} from their status`,
     confirm: extra.confirm, run: q => api('setStatus', { id: q.id, status: to }),
   });
   const pick = bulk('question', [
-    move('reviewing', 'Start review', { doing: 'Moving', done: 'Moved to review' }),
+    move('reviewing', 'Start review', { from: ['pending'], skipNote: 'only pending questions start review', doing: 'Moving', done: 'Moved to review' }),
     move('approved', 'Approve', { cls: 'btn-good', doing: 'Approving', done: 'Approved', confirm: p => `Approve ${p}? Approved questions can be picked for the daily and Raids.` }),
     move('published', 'Publish', { cls: 'btn-good', doing: 'Publishing', done: 'Published', confirm: p => `Publish ${p}?` }),
     move('rejected', 'Reject', { cls: 'btn-danger', doing: 'Rejecting', done: 'Rejected', confirm: p => `Reject ${p}? You can reopen them later.` }),
@@ -392,7 +437,7 @@ async function viewQuestion(id) {
   const pop = new Map(stats.answers.map(a => [a.id, a]));
   const answerRows = q.answers.map(a => {
     const p = pop.get(Number(a.id));
-    const aliasInput = h('input', { 'aria-label': `New spelling for ${a.canonical}`, placeholder: 'Add a spelling', style: 'min-height:32px;width:150px' });
+    const aliasInput = h('input', { 'aria-label': `New spelling for ${a.canonical}`, placeholder: 'Add a spelling', class: 'alias-input' });
     return h('tr', {},
       h('td', {}, h('b', {}, a.canonical), h('div', { class: 'aliases' }, a.aliases.map(al => h('span', { class: 'chip', title: al.kind }, al.text)))),
       h('td', {}, tierChip(a.provisional_tier, a.active)),

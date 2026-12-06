@@ -7,11 +7,13 @@
 //   deno task admin-visual            needs Google Chrome or Chromium; CHROME=/path/to/chrome to choose
 //
 // It checks as it goes (nothing wider than the screen, the bottom bar and More on phones, buttons
-// big enough for a thumb, the sidebar on a desktop, ticking several items and acting on them) and
-// stops with an error if a check fails.
+// and fields big enough for a thumb, the sidebar on a desktop, ticking several items and acting on
+// them, signing in with the emailed code) and stops with an error if a check fails. The sign-in
+// check loads the Supabase library from its CDN, like the real page, so it needs the internet.
 
 import puppeteer from 'npm:puppeteer-core@23.11.1';
-import { startAdmin } from './admin-dev.mjs';
+import { startAdmin, SIGNIN_CODE } from './admin-dev.mjs';
+import { setStatus } from '../engine/question-bank.js';
 
 const OUT = new URL('../test-results/admin-visual/', import.meta.url);
 const PORT = 8791;
@@ -38,15 +40,18 @@ const problems = [];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const check = (ok, what) => { if (!ok) throw new Error(`Check failed: ${what}`); console.log(`  ok  ${what}`); };
 
-async function open(view) {
+async function open(view, url = admin.url) {
   const ctx = await browser.createBrowserContext();
   const page = await ctx.newPage();
   await page.setViewport(VIEWS[view]);
   page.on('pageerror', e => problems.push(`${view}: page error: ${e.message}`));
-  page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) problems.push(`${view}: console: ${m.text()}`); });
+  // Errors, and warnings about anything deprecated (a page meta tag, say).
+  page.on('console', m => {
+    if ((m.type() === 'error' && !/Failed to load resource/.test(m.text())) || /deprecated/i.test(m.text())) problems.push(`${view}: console: ${m.text()}`);
+  });
   // Bulk actions ask first; say yes.
   page.on('dialog', d => d.accept());
-  await page.goto(admin.url, { waitUntil: 'networkidle0' });
+  await page.goto(url, { waitUntil: 'networkidle0' });
   return { page, ctx, view };
 }
 
@@ -73,9 +78,9 @@ const measure = p => p.page.evaluate(() => {
     .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.right > vw + 1; })
     .map(e => `${e.tagName.toLowerCase()}.${e.className || ''}`.slice(0, 60));
   const scrollingTables = [...document.querySelectorAll('.table-wrap')].filter(w => w.scrollWidth > w.clientWidth + 1).length;
-  const smallButtons = [...document.querySelectorAll('#main .btn, .bulk .btn')]
+  const smallButtons = [...document.querySelectorAll('#main .btn, .bulk .btn, #main input:not([type=checkbox]):not([type=radio]), #main select, #main textarea')]
     .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height < 40; })
-    .map(e => e.textContent.trim().slice(0, 30));
+    .map(e => (e.textContent.trim() || e.getAttribute('aria-label') || e.id || e.tagName).slice(0, 30));
   return {
     scrollWidth: document.documentElement.scrollWidth, vw, tooWide: tooWide.slice(0, 5), smallButtons, scrollingTables,
     nav: { top: nav.top, bottom: nav.bottom, height: nav.height, position: getComputedStyle(document.querySelector('#nav')).position },
@@ -99,7 +104,7 @@ async function sections(view) {
     if (PHONE.has(view)) {
       check(!m.scrollingTables, `${view} · ${s}: tables show as cards, with no sideways scrolling`);
       check(m.nav.position === 'fixed' && Math.abs(m.nav.bottom - m.innerHeight) < 2 && m.nav.height < 80, `${view} · ${s}: the section bar sits along the bottom (${Math.round(m.nav.height)}px tall)`);
-      check(!m.smallButtons.length, `${view} · ${s}: buttons are big enough for a thumb${m.smallButtons.length ? ` (${m.smallButtons.join(', ')})` : ''}`);
+      check(!m.smallButtons.length, `${view} · ${s}: buttons and fields are big enough for a thumb${m.smallButtons.length ? ` (${m.smallButtons.join(', ')})` : ''}`);
     } else if (view === 'desktop') {
       check(m.nav.position !== 'fixed' && m.nav.height > 300 && m.sections === 8 && !m.more, `${view} · ${s}: the sidebar shows all 8 sections and no More`);
     }
@@ -130,32 +135,107 @@ async function phoneNav() {
   await p.ctx.close();
 }
 
+// Taps a button in the bulk bar by its label.
+async function bulkButton(page, label) {
+  for (const b of await page.$$('.bulk button')) if ((await b.evaluate(x => x.textContent)) === label) return b.click();
+  throw new Error(`no ${label} button in the bulk bar`);
+}
+
 async function bulkQuestions() {
   const p = await open('phone');
   const { page } = p;
-  const { rows: waiting } = await db.query(`select id, text from questions where status = 'reviewing' order by text limit 2`);
+  const { rows: waiting } = await db.query(`select id, text from questions where status = 'reviewing' order by text limit 3`);
   const { rows: [live] } = await db.query(`select id, text from questions where status = 'approved' order by text limit 1`);
-  check(waiting.length === 2 && !!live, 'the seed has questions waiting and approved to tick');
+  check(waiting.length === 3 && !!live, 'the seed has questions waiting and approved to tick');
+  // One waiting question goes back to pending, so Start review has one it's meant for.
+  const [pending, ...reviewing] = waiting;
+  await setStatus(db, pending.id, 'pending', { actor: admin.user });
   await go(p, 'questions');
   const tick = async text => {
     const boxes = await page.$$(`input[aria-label="Select ${text.replace(/"/g, '\\"')}"]`);
     if (!boxes.length) throw new Error(`no box for ${text}`);
     await boxes[0].click();
   };
-  await tick(waiting[0].text);
+  await tick(reviewing[0].text);
   check(await page.evaluate(() => location.hash) === '#questions', 'questions: ticking a row doesn\'t open it');
   check(await page.$eval('.bulk', b => !b.hidden && b.textContent.includes('1 question selected')), 'questions: the action bar shows 1 selected');
-  await tick(waiting[1].text);
+
+  // The bar floats over the page; the end of the list must still scroll clear of it. (The page
+  // makes room once the bar has been laid out, a frame after the tick.)
+  await sleep(200);
+  await page.evaluate(() => document.scrollingElement.scrollTo(0, document.scrollingElement.scrollHeight));
+  await sleep(200);
+  const clear = await page.evaluate(() => {
+    const bar = document.querySelector('.bulk').getBoundingClientRect();
+    const pager = document.querySelector('.pager').getBoundingClientRect();
+    const last = [...document.querySelectorAll('.table-wrap tr')].at(-1).getBoundingClientRect();
+    return { barTop: Math.round(bar.top), pagerBottom: Math.round(pager.bottom), lastBottom: Math.round(last.bottom) };
+  });
+  check(clear.pagerBottom <= clear.barTop && clear.lastBottom <= clear.barTop, `questions: scrolled to the end, the pager and the last question are above the bulk bar (${JSON.stringify(clear)})`);
+
+  await tick(reviewing[1].text);
   await tick(live.text);
+  await tick(pending.text);
   await shot(p, 'questions-ticked');
-  const approve = await page.$$('.bulk button');
-  for (const b of approve) if ((await b.evaluate(x => x.textContent)) === 'Approve') { await b.click(); break; }
+  // Start review is only for pending questions: the live one and the ones in review stay put.
+  await bulkButton(page, 'Start review');
+  await page.waitForFunction(() => /Moved to review/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+  let msg = await page.$eval('#toast', t => t.textContent);
+  check(/Moved to review 1 question/.test(msg) && /3 skipped \(only pending questions start review\)/.test(msg), `questions: Start review moved only the pending one ("${msg}")`);
+  const status = async id => (await db.query('select status from questions where id = $1', [id])).rows[0].status;
+  check(await status(live.id) === 'approved' && await status(pending.id) === 'reviewing', 'questions: the live question is still approved, the pending one is in review');
+  check(!await page.$eval('#shell', s => s.inert), 'questions: the dashboard is usable again after the run');
+
+  await go(p, 'questions');
+  await tick(reviewing[0].text);
+  await tick(reviewing[1].text);
+  await tick(live.text);
+  await sleep(200);
+  const overlap = await page.evaluate(() => {
+    const t = document.querySelector('#toast').getBoundingClientRect();
+    const b = document.querySelector('.bulk').getBoundingClientRect();
+    return { showing: document.querySelector('#toast').classList.contains('show'), toastBottom: Math.round(t.bottom), barTop: Math.round(b.top) };
+  });
+  check(overlap.showing && overlap.toastBottom <= overlap.barTop, `questions: the last run's message sits above the bulk bar, not over its buttons (${JSON.stringify(overlap)})`);
+  await bulkButton(page, 'Approve');
   await page.waitForFunction(() => /Approved/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
-  const msg = await page.$eval('#toast', t => t.textContent);
+  msg = await page.$eval('#toast', t => t.textContent);
   check(/Approved 2 questions/.test(msg) && /1 skipped/.test(msg), `questions: Approve did the 2 it could and skipped the one already approved ("${msg}")`);
-  const { rows: after } = await db.query(`select status from questions where id = any($1::uuid[])`, [waiting.map(w => w.id)]);
+  const { rows: after } = await db.query(`select status from questions where id = any($1::uuid[])`, [reviewing.map(w => w.id)]);
   check(after.every(r => r.status === 'approved'), 'questions: both are approved in the database');
   await p.ctx.close();
+}
+
+// Signing in as on the live site, with the code from the email, which is how a dashboard on a
+// home screen signs in (there the email's link opens the browser instead).
+async function signinWithCode() {
+  const live = await startAdmin({ port: PORT + 1, signin: true, quiet: true });
+  try {
+    const p = await open('phone', live.url);
+    const { page } = p;
+    await page.waitForSelector('#signin:not([hidden])', { timeout: 15000 });
+    check(await page.$eval('#codeForm', f => f.hidden), 'sign-in: the code field waits until an email is sent');
+    await page.type('#email', 'editor@example.com');
+    await page.click('#signinForm button');
+    await page.waitForSelector('#codeForm:not([hidden])');
+    check(/Check your email/.test(await page.$eval('#signinNote', n => n.textContent)), 'sign-in: sending the email shows the code field');
+    await shot(p, 'sign-in-code');
+    await page.type('#code', '000000');
+    await page.click('#codeForm button');
+    await page.waitForFunction(() => /didn't work/.test(document.querySelector('#codeNote').textContent));
+    check(!await page.$eval('#signin', s => s.hidden), 'sign-in: a wrong code is refused');
+    await page.$eval('#code', i => { i.value = ''; });
+    await page.type('#code', SIGNIN_CODE);
+    await page.click('#codeForm button');
+    await page.waitForSelector('#shell:not([hidden])', { timeout: 10000 });
+    check(await page.$eval('#whoRole', r => r.textContent) === 'Admin', 'sign-in: the right code opens the dashboard');
+    await page.reload({ waitUntil: 'networkidle0' });
+    await page.waitForSelector('#shell:not([hidden])', { timeout: 10000 });
+    check(true, 'sign-in: it stays signed in after a reload');
+    await p.ctx.close();
+  } finally {
+    await live.stop();
+  }
 }
 
 async function bulkReview() {
@@ -189,6 +269,7 @@ try {
   await phoneNav();
   await bulkQuestions();
   await bulkReview();
+  await signinWithCode();
 } catch (e) {
   failed = e;
   console.error(e);

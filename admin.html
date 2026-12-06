@@ -10,6 +10,7 @@
   <!-- Installable on a phone's home screen as its own app, apart from the game. -->
   <link rel="manifest" href="admin.webmanifest">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Delve admin">
@@ -36,6 +37,15 @@
       <input id="email" type="email" autocomplete="email" required>
       <button class="btn btn-main" type="submit">Send sign-in link</button>
       <p class="note" id="signinNote" role="status"></p>
+    </form>
+    <!-- Shown once the email is sent. On a home-screen app the link opens the browser instead,
+         which signs in only the browser, so the code from the same email signs in here. -->
+    <form id="codeForm" class="stack code-form" hidden>
+      <label for="code">Or type the code from the email</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10" required>
+      <button class="btn" type="submit">Sign in with the code</button>
+      <p class="note">Use the code if you opened the dashboard from your home screen: there the link signs in your browser, not the app.</p>
+      <p class="note" id="codeNote" role="status"></p>
     </form>
   </main>
 

@@ -37,6 +37,9 @@ code { font-family: ui-monospace, monospace; font-size: 0.92em; background: var(
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   padding: 10px 18px; background: var(--stone); border-bottom: 4px solid var(--line);
   position: sticky; top: 0; z-index: 10;
+  /* An installed app draws under the status bar and beside a notch (viewport-fit=cover). */
+  padding-top: calc(10px + env(safe-area-inset-top));
+  padding-left: max(18px, env(safe-area-inset-left)); padding-right: max(18px, env(safe-area-inset-right));
 }
 .brand { font: 700 24px var(--pixel); color: var(--amber-hi); text-decoration: none; letter-spacing: 1px; }
 .brand span { font: 12px var(--small); color: var(--muted); letter-spacing: 0; margin-left: 4px; }
@@ -92,10 +95,11 @@ label { font-size: 13px; color: var(--muted); }
 /* ---------- sign-in ---------- */
 .signin { max-width: 420px; margin: 10vh auto; padding: 24px; background: var(--stone); box-shadow: 0 0 0 4px var(--line); }
 .signin h1 { margin: 0 0 8px; font: 700 28px var(--pixel); color: var(--amber-hi); }
+.code-form { margin-top: 18px; padding-top: 16px; border-top: 2px solid var(--stone-3); }
 
 /* ---------- layout ---------- */
 .shell { display: grid; grid-template-columns: 200px minmax(0, 1fr); min-height: calc(100vh - 60px); }
-.nav { display: flex; flex-direction: column; gap: 2px; padding: 14px 10px; background: var(--stone); border-right: 4px solid var(--line); }
+.nav { display: flex; flex-direction: column; gap: 2px; padding: 14px 10px; padding-left: max(10px, env(safe-area-inset-left)); background: var(--stone); border-right: 4px solid var(--line); }
 .nav button {
   display: flex; justify-content: space-between; align-items: center; gap: 8px;
   min-height: 40px; padding: 8px 12px; border: 0; background: transparent; color: var(--muted); text-align: left; cursor: pointer; font-weight: 600;
@@ -104,7 +108,11 @@ label { font-size: 13px; color: var(--muted); }
 .nav button[aria-current="page"] { background: var(--stone-3); color: var(--amber-hi); box-shadow: inset 3px 0 0 var(--amber); }
 .count { font: 11px var(--small); color: #2a1806; background: var(--amber); padding: 1px 6px; }
 .count:empty { display: none; }
-.main { padding: 22px clamp(14px, 3vw, 32px) 110px; min-width: 0; outline: none; }
+.main {
+  padding: 22px clamp(14px, 3vw, 32px) calc(110px + var(--bulk-space, 0px));
+  padding-right: max(clamp(14px, 3vw, 32px), env(safe-area-inset-right));
+  min-width: 0; outline: none;
+}
 .main h1 { margin: 0 0 16px; font: 700 28px var(--pixel); color: var(--amber-hi); }
 .main h2 { margin: 26px 0 10px; font: 700 20px var(--pixel); color: var(--text); }
 .main h3 { margin: 18px 0 8px; font-size: 15px; color: var(--muted); }
@@ -158,7 +166,10 @@ tr.clickable:hover td { background: var(--stone-2); }
 pre.json { max-height: 240px; overflow: auto; padding: 10px; background: #100c17; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
 
 .toast {
-  position: fixed; left: 50%; bottom: 20px; z-index: 50; transform: translate(-50%, calc(100% + 40px));
+  position: fixed; left: 50%; z-index: 50;
+  /* Above the bulk bar while it shows, so a message never covers its buttons; well below the
+     screen when hidden. */
+  bottom: calc(20px + var(--bulk-space, 0px)); transform: translate(-50%, calc(100% + 40px + var(--bulk-space, 0px)));
   max-width: min(92vw, 520px); padding: 10px 16px; background: var(--stone-3); box-shadow: 0 0 0 2px var(--line);
   transition: transform 200ms ease;
 }
@@ -169,6 +180,9 @@ pre.json { max-height: 240px; overflow: auto; padding: 10px; background: #100c17
 .pick { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; color: var(--muted); font-size: 13px; cursor: pointer; }
 .pick input { width: 18px; height: 18px; min-height: 0; margin: 0; box-shadow: none; accent-color: var(--amber); cursor: pointer; }
 td .pick, .item-head .pick { margin-right: 8px; vertical-align: middle; }
+.alias-input { width: 150px; min-height: 32px; }
+/* While ticked items are being worked through, the rest of the page waits. */
+.shell[inert] .main { opacity: 0.75; }
 .bulk-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .bulk {
   position: fixed; left: 50%; bottom: 16px; z-index: 15; transform: translateX(-50%);
@@ -182,7 +196,7 @@ td .pick, .item-head .pick { margin-right: 8px; vertical-align: middle; }
   .top { padding: 8px 12px; padding-top: calc(8px + env(safe-area-inset-top)); }
   .brand { font-size: 20px; }
   #whoName { display: none; }
-  .main { padding: 16px 12px calc(150px + env(safe-area-inset-bottom)); }
+  .main { padding: 16px 12px calc(150px + var(--bulk-space, 0px) + env(safe-area-inset-bottom)); }
   .main h1 { font-size: 24px; overflow-wrap: anywhere; }
 
   /* The sections as a bar along the bottom, within thumb reach. */
@@ -226,7 +240,10 @@ td .pick, .item-head .pick { margin-right: 8px; vertical-align: middle; }
   .item-head b { font-size: 16px; }
   .item .actions > .btn, .bulk .btn { flex: 1 1 auto; }
   .bulk { bottom: calc(70px + env(safe-area-inset-bottom)); }
-  .toast { bottom: calc(76px + env(safe-area-inset-bottom)); transform: translate(-50%, calc(100% + 100px + env(safe-area-inset-bottom))); }
+  .toast {
+    bottom: calc(76px + var(--bulk-space, 0px) + env(safe-area-inset-bottom));
+    transform: translate(-50%, calc(100% + 100px + var(--bulk-space, 0px) + env(safe-area-inset-bottom)));
+  }
   .toast.show { transform: translate(-50%, 0); }
   .table-wrap td.with-pick { display: flex; align-items: center; gap: 4px; }
   .grid2 { grid-template-columns: minmax(0, 1fr); }
@@ -236,7 +253,7 @@ td .pick, .item-head .pick { margin-right: 8px; vertical-align: middle; }
 @media (max-width: 760px), (pointer: coarse) {
   .btn-small { min-height: 42px; padding: 6px 12px; font-size: 14px; }
   input, select, textarea { font-size: 16px; }
-  .pick { min-height: 42px; }
+  .pick, .alias-input { min-height: 42px; }
   .pick input, .checks input { width: 22px; height: 22px; }
   .checks label { min-height: 42px; }
 }
