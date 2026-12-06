@@ -80,8 +80,9 @@ export function rarityFrom(answers, counts, rarityCfg, tiersCfg) {
 }
 
 // Distinct players per answer for one question, each player once (first correct answer).
-// Only daily and raid answers count: those allow one answer per player per prompt, while practice
-// is unlimited and could be used to steer rarity. Only active answers count, so a switched-off
+// Only daily and raid answers count: the daily allows one answer per player per prompt, and a
+// Raid player, who answers many times a round, counts only with their first correct answer;
+// practice is unlimited and could be used to steer rarity. Only active answers count, so a switched-off
 // answer's players don't inflate the total.
 async function playerCounts(q, questionId, windowDays) {
   const { rows } = await q.query(

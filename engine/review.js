@@ -51,11 +51,18 @@ async function close(tx, item, status, actor) {
   await tx.query(`update question_review_queue set status = $2, resolved_at = now(), resolved_by = $3 where id = $1`, [item.id, status, actor || null]);
 }
 
-// Re-labels earlier unmatched submissions of this text as correct for the answer.
+// Re-labels earlier unmatched submissions of this text as correct for the answer. In a Raid a
+// player answers many times a round: if they also gave that answer in the same round, this one
+// becomes their repeat (a duplicate), so the find isn't counted twice.
 async function regrade(tx, item, answerId) {
   const { rows } = await tx.query(
-    `update player_submissions set answer_id = $3, outcome = 'correct'
-      where question_id = $1 and normalized = $2 and outcome in ('incorrect', 'unrecognised') returning id`,
+    `update player_submissions s set answer_id = $3,
+            outcome = case when s.context = 'raid' and exists (
+                        select 1 from player_submissions o
+                         where o.raid_round_id = s.raid_round_id and o.player_id = s.player_id
+                           and o.answer_id = $3 and o.outcome = 'correct')
+                      then 'duplicate'::submission_outcome else 'correct'::submission_outcome end
+      where s.question_id = $1 and s.normalized = $2 and s.outcome in ('incorrect', 'unrecognised') returning s.id`,
     [item.question_id, item.normalized, answerId]);
   return rows.length;
 }

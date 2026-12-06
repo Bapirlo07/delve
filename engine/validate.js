@@ -74,10 +74,8 @@ async function previousSubmission(q, { questionId, playerId, context, challengeI
       [challengeId, questionId, playerId]);
     return rows[0] || null;
   }
-  if (context === 'raid') {
-    const { rows } = await q.query(`select * from player_submissions where context = 'raid' and raid_round_id = $1 and player_id = $2`, [raidRoundId, playerId]);
-    return rows[0] || null;
-  }
+  // raid: players answer many times a round; a repeat of their own answer is caught after the
+  // answer is judged (raidRepeat), since it depends on which answer it is.
   return null; // practice: players may try a prompt again
 }
 
@@ -159,7 +157,22 @@ function tierFor(answer, scoring, tiersCfg) {
 
 // scoring (optional, practice only): a scoring table { tiers: { [answerId]: tier }, points }.
 // Points per tier come from scoring_config and never exceed 100.
-export async function submitAnswer(db, input, { scoring = null } = {}) {
+export async function submitAnswer(db, input, opts = {}) {
+  return db.transaction(tx => submitAnswerTx(tx, input, opts));
+}
+
+// A Raid answer this player already gave this round: the same accepted answer (any spelling of
+// it) or the same text. It scores nothing and costs nothing.
+async function raidRepeat(q, { raidRoundId, playerId, answerId, norm }) {
+  const { rows } = await q.query(
+    `select * from player_submissions where context = 'raid' and raid_round_id = $1 and player_id = $2
+        and ((answer_id is not null and answer_id = $3) or normalized = $4) order by id limit 1`,
+    [raidRoundId, playerId, answerId, norm]);
+  return rows[0] || null;
+}
+
+// The same, inside a transaction the caller holds (Raid turns lock the round first).
+export async function submitAnswerTx(tx, input, { scoring = null } = {}) {
   const { questionId, playerId, context, challengeId = null, raidRoundId = null } = input;
   if (!CONTEXTS.includes(context)) throw new ValidationError('invalid_context', `Unknown context "${context}"`);
   if (!UUID.test(String(playerId || ''))) throw new ValidationError('invalid_player', 'A valid player id is required');
@@ -170,7 +183,7 @@ export async function submitAnswer(db, input, { scoring = null } = {}) {
   if (context !== 'raid' && raidRoundId != null) throw new ValidationError('unexpected_round', 'Only raid answers name a round');
   const raw = cleanInput(input.raw);
 
-  return db.transaction(async tx => {
+  {
     const vcfg = await config(tx, 'validation');
     if (raw.length > (vcfg.max_answer_length ?? 80)) throw new ValidationError('too_long', `Answers can be at most ${vcfg.max_answer_length ?? 80} characters`);
     const { rows: [question] } = await tx.query('select id, status, match_plurals from questions where id = $1', [questionId]);
@@ -215,6 +228,11 @@ export async function submitAnswer(db, input, { scoring = null } = {}) {
       }
     }
 
+    if (context === 'raid' && raw) {
+      const again = await raidRepeat(tx, { raidRoundId, playerId, answerId: answer ? answer.id : null, norm });
+      if (again) return { ...resultOf(again), outcome: 'duplicate', points: 0, previousOutcome: again.outcome, display: answer ? answer.canonical : null };
+    }
+
     const { rows: [row] } = await tx.query(
       `insert into player_submissions (question_id, player_id, context, challenge_id, raid_round_id, raw_text, normalized, answer_id, outcome, tier, points)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -228,7 +246,7 @@ export async function submitAnswer(db, input, { scoring = null } = {}) {
     // Queued only once the submission is really stored, so review counts match real answers.
     const reviewId = review ? await queueForReview(tx, questionId, norm, raw, review) : null;
     return { ...resultOf(row), display: answer ? answer.canonical : null, matchedBy, reviewId };
-  });
+  }
 }
 
 // Answers given in a raid round, counted per answer (spelling variants of one answer count as

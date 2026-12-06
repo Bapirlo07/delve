@@ -133,6 +133,9 @@
       start: roomId => call('raid', { action: 'start', roomId }, 10000),
       tick: roomId => call('raid', { action: 'tick', roomId }, 5000),
       submit: ({ roomId, roundId, answer }) => call('raid', { action: 'submit', roomId, roundId, answer }, 8000),
+      pass: ({ roomId, roundId }) => call('raid', { action: 'pass', roomId, roundId }, 6000),
+      continue: roomId => call('raid', { action: 'continue', roomId }, 6000),
+      again: roomId => call('raid', { action: 'again', roomId }, 8000),
     },
   };
 })();
