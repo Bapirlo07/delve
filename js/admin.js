@@ -31,9 +31,13 @@ const DIFF = { 1: 'Easy', 2: 'Medium', 3: 'Hard' };
 const statusChip = s => h('span', { class: `chip s-${s}` }, STATUS_LABEL[s] || s);
 const tierChip = (t, active = true) => h('span', { class: `chip ${active ? 't' + t : 'off'}` }, t == null ? 'No tier' : TIERS[t]);
 const when = iso => iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
-const table = (head, rows, empty = 'Nothing here yet.') => rows.length
-  ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, head.map(c => h('th', { class: c.num ? 'num' : null, scope: 'col' }, c.label ?? c)))), h('tbody', {}, rows)))
-  : h('p', { class: 'empty' }, empty);
+// On a phone each row shows as a card, so every cell carries its column's name (data-label).
+function table(head, rows, empty = 'Nothing here yet.') {
+  if (!rows.length) return h('p', { class: 'empty' }, empty);
+  const labels = head.map(c => c.label ?? c);
+  for (const tr of rows) [...tr.children].forEach((td, i) => { if (labels[i]) td.dataset.label = labels[i]; });
+  return h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, head.map(c => h('th', { class: c.num ? 'num' : null, scope: 'col' }, c.label ?? c)))), h('tbody', {}, rows)));
+}
 
 let toastTimer;
 function toast(msg, error = false) {
@@ -141,14 +145,108 @@ $('#btnSignOut').addEventListener('click', async () => {
 // ---------------------------------------------------------------- routing
 // #overview, #questions, #question/<id>, #new, #review/<kind>, #insights, #ai, #checker, #data, #activity
 const VIEWS = { overview: viewOverview, questions: viewQuestions, question: viewQuestion, new: viewNew, review: viewReview, insights: viewInsights, ai: viewAi, checker: viewChecker, data: viewData, activity: viewActivity };
-document.querySelectorAll('.nav button').forEach(b => b.addEventListener('click', () => { location.hash = b.dataset.view; }));
+document.querySelectorAll('.nav [data-view]').forEach(b => b.addEventListener('click', () => { location.hash = b.dataset.view; setMore(false); }));
 window.addEventListener('hashchange', () => me && route());
+
+// More, on a phone: the sections that don't fit in the bottom bar. It closes on a choice, a tap
+// outside it, or Escape.
+function setMore(open) {
+  $('#nav').classList.toggle('open', open);
+  $('#navMoreBtn').setAttribute('aria-expanded', String(open));
+}
+$('#navMoreBtn').addEventListener('click', () => setMore(!$('#nav').classList.contains('open')));
+document.addEventListener('click', e => { if ($('#nav').classList.contains('open') && !$('#nav').contains(e.target)) setMore(false); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !$('#nav').classList.contains('open')) return;
+  setMore(false);
+  $('#navMoreBtn').focus();
+});
+
+// ---------------------------------------------------------------- ticking several items
+// Tick items, then act on all of them at once. Each item is still its own request, checked by
+// the server exactly like a single click, so one that can't be done (handled meanwhile, a move
+// the database doesn't allow) is reported and the rest go ahead.
+//   noun     what an item is called ("question")
+//   actions  [{ label, cls, doing, done, applies(item), skipNote, none, confirm("3 questions"), run(item) }]
+// Returns { box(item, name) for each item, all (a Select all box), bar (the action bar) }.
+function bulk(noun, actions) {
+  const picked = new Map();
+  const boxes = [];
+  const plural = n => `${n} ${noun}${n === 1 ? '' : 's'}`;
+  const count = h('b', {});
+  let busy = false;
+  const btns = actions.map(a => h('button', { class: `btn btn-small ${a.cls || ''}`, type: 'button', onclick: () => run(a) }, a.label));
+  const clear = h('button', { class: 'btn btn-small btn-quiet', type: 'button', onclick: () => setAll(false) }, 'Clear');
+  const bar = h('div', { class: 'bulk', hidden: true }, count, h('div', { class: 'actions' }, btns, clear));
+  const allBox = h('input', { type: 'checkbox', onchange: e => setAll(e.currentTarget.checked) });
+
+  function update() {
+    bar.hidden = !picked.size;
+    if (!busy) count.textContent = `${plural(picked.size)} selected`;
+    allBox.checked = boxes.length > 0 && picked.size === boxes.length;
+    allBox.indeterminate = picked.size > 0 && picked.size < boxes.length;
+  }
+  function setAll(on) {
+    for (const [b, item] of boxes) {
+      b.checked = on;
+      if (on) picked.set(item.id, item); else picked.delete(item.id);
+    }
+    update();
+  }
+  // A click on the box must not also open the row it sits in.
+  const stop = e => e.stopPropagation();
+  function box(item, name) {
+    const b = h('input', { type: 'checkbox', 'aria-label': `Select ${name}`, onchange: e => {
+      if (e.currentTarget.checked) picked.set(item.id, item); else picked.delete(item.id);
+      update();
+    } });
+    boxes.push([b, item]);
+    return h('label', { class: 'pick', onclick: stop }, b);
+  }
+  async function run(a) {
+    if (busy) return;
+    const chosen = [...picked.values()];
+    const items = a.applies ? chosen.filter(a.applies) : chosen;
+    const skipped = chosen.length - items.length;
+    if (!items.length) return toast(a.none || `That doesn't apply to any of the selected ${noun}s.`, true);
+    if (a.confirm && !confirm(a.confirm(plural(items.length)))) return;
+    busy = true;
+    for (const b of [...btns, clear, allBox, ...boxes.map(([x]) => x)]) b.disabled = true;
+    let ok = 0;
+    const failed = [];
+    let stopped = null;
+    for (const [i, it] of items.entries()) {
+      count.textContent = `${a.doing} ${i + 1} of ${items.length}…`;
+      try {
+        await a.run(it);
+        ok++;
+      } catch (e) {
+        failed.push(e.message);
+        // Signed out, no longer staff or too many requests: the rest would fail the same way.
+        if (['signed_out', 'forbidden', 'admin_only', 'rate_limited'].includes(e.code)) { stopped = e.message; break; }
+      }
+    }
+    const left = items.length - ok - failed.length;
+    const parts = [`${a.done} ${plural(ok)}`];
+    if (skipped) parts.push(`${skipped} skipped (${a.skipNote || 'not possible for them'})`);
+    if (failed.length && !stopped) parts.push(`${failed.length} couldn't be done: ${failed[0]}`);
+    if (stopped) parts.push(`stopped: ${stopped}${left ? ` (${left} not tried)` : ''}`);
+    toast(parts.join(' · '), failed.length > 0);
+    busy = false;
+    if (!me) return;
+    refreshReviewCount();
+    route();
+  }
+  return { box, all: h('label', { class: 'pick' }, allBox, 'Select all'), bar };
+}
 
 async function route() {
   const [name, arg] = (location.hash.slice(1) || 'overview').split('/');
   const view = VIEWS[name] ? name : 'overview';
   const navName = { question: 'questions', new: 'questions' }[view] || view;
-  document.querySelectorAll('.nav button').forEach(b => { if (b.dataset.view === navName) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  document.querySelectorAll('.nav [data-view]').forEach(b => { if (b.dataset.view === navName) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  setMore(false);
+  $('#navMoreBtn').classList.toggle('here', !!$('#navMore').querySelector('[aria-current]'));
   main.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
   try {
     const content = await VIEWS[view](arg ? decodeURIComponent(arg) : undefined);
@@ -211,8 +309,22 @@ async function viewQuestions() {
     h('div', { class: 'field' }, h('label', { for: 'qDiff' }, 'Difficulty'), h('select', { id: 'qDiff' }, h('option', { value: '' }, 'Any'), [1, 2, 3].map(d => h('option', { value: d, selected: String(d) === String(qState.difficulty) }, DIFF[d])))),
     h('div', { class: 'field' }, h('label', { for: 'qStatus' }, 'Status'), h('select', { id: 'qStatus' }, h('option', { value: '' }, 'Any'), Object.entries(STATUS_LABEL).map(([k, v]) => h('option', { value: k, selected: k === qState.status }, v)))),
     h('button', { class: 'btn btn-main', type: 'submit' }, 'Filter'));
+  // Ticked questions move together; each only where the database allows that move from its status.
+  const move = (to, label, extra = {}) => ({
+    label, doing: extra.doing, done: extra.done, cls: extra.cls,
+    applies: q => (MOVES[q.status] || []).some(([t]) => t === to),
+    skipNote: `can't go to ${STATUS_LABEL[to].toLowerCase()} from their status`,
+    confirm: extra.confirm, run: q => api('setStatus', { id: q.id, status: to }),
+  });
+  const pick = bulk('question', [
+    move('reviewing', 'Start review', { doing: 'Moving', done: 'Moved to review' }),
+    move('approved', 'Approve', { cls: 'btn-good', doing: 'Approving', done: 'Approved', confirm: p => `Approve ${p}? Approved questions can be picked for the daily and Raids.` }),
+    move('published', 'Publish', { cls: 'btn-good', doing: 'Publishing', done: 'Published', confirm: p => `Publish ${p}?` }),
+    move('rejected', 'Reject', { cls: 'btn-danger', doing: 'Rejecting', done: 'Rejected', confirm: p => `Reject ${p}? You can reopen them later.` }),
+    move('archived', 'Archive', { cls: 'btn-quiet', doing: 'Archiving', done: 'Archived', confirm: p => `Archive ${p}? Live ones go out of play. You can restore them later.` }),
+  ]);
   const rows = res.questions.map(q => h('tr', { class: 'clickable', onclick: () => { location.hash = `question/${q.id}`; } },
-    h('td', {}, h('button', { class: 'row-link', type: 'button' }, q.text)),
+    h('td', { class: 'with-pick' }, pick.box(q, q.text), h('button', { class: 'row-link', type: 'button' }, q.text)),
     h('td', {}, q.category), h('td', {}, DIFF[q.difficulty]), h('td', {}, statusChip(q.status)),
     h('td', { class: 'num' }, q.answer_diversity), h('td', { class: 'num' }, q.times_used)));
   const page = Math.floor(qState.offset / limit) + 1;
@@ -220,7 +332,9 @@ async function viewQuestions() {
   return [
     h('div', { class: 'item-head' }, h('h1', {}, 'Questions'), h('button', { class: 'btn btn-main', type: 'button', onclick: () => { location.hash = 'new'; } }, 'Add a question')),
     form,
+    rows.length ? h('div', { class: 'bulk-head' }, pick.all, h('span', { class: 'muted' }, 'Tick questions to move several at once.')) : null,
     table(['Question', 'Category', 'Difficulty', 'Status', { label: 'Answers', num: true }, { label: 'Days used', num: true }], rows, 'No questions match.'),
+    pick.bar,
     h('div', { class: 'pager' },
       h('button', { class: 'btn btn-small', type: 'button', disabled: qState.offset === 0, onclick: () => { qState.offset = Math.max(0, qState.offset - limit); route(); } }, 'Previous'),
       h('span', {}, `Page ${page} of ${pages} · ${res.total} questions`),
@@ -387,19 +501,60 @@ async function viewReview(kind = 'generated_question') {
   const done = () => { refreshReviewCount(); route(); };
   const tabs = h('div', { class: 'actions', role: 'tablist', style: 'margin-bottom:14px' },
     REVIEW_KINDS.map(([k, label]) => h('button', { class: `btn btn-small ${k === kind ? 'btn-main' : ''}`, type: 'button', role: 'tab', 'aria-selected': String(k === kind), onclick: () => { location.hash = `review/${k}`; } }, label)));
+  const pick = REVIEW_BULK[kind] ? bulk(REVIEW_BULK[kind].noun, REVIEW_BULK[kind].actions) : null;
   let list;
-  if (kind === 'generated_question') list = items.map(it => generatedItem(it, done));
-  else if (kind === 'unrecognised_answer') list = await Promise.all(items.map(it => unrecognisedItem(it, done)));
-  else if (kind === 'reported_question') list = items.map(it => reportedItem(it, done));
+  if (kind === 'generated_question') list = items.map(it => generatedItem(it, done, pick));
+  else if (kind === 'unrecognised_answer') list = await Promise.all(items.map(it => unrecognisedItem(it, done, pick)));
+  else if (kind === 'reported_question') list = items.map(it => reportedItem(it, done, pick));
   else list = items.map(it => importedItem(it, done));
-  return [h('h1', {}, 'Review'), tabs, list.length ? list : h('p', { class: 'empty' }, 'Nothing waiting. Nice.')];
+  return [
+    h('h1', {}, 'Review'), tabs,
+    pick && list.length ? h('div', { class: 'bulk-head' }, pick.all, h('span', { class: 'muted' }, REVIEW_BULK[kind].hint)) : null,
+    list.length ? list : h('p', { class: 'empty' }, 'Nothing waiting. Nice.'),
+    pick ? pick.bar : null,
+  ];
 }
 
-function generatedItem(it, done) {
+// What ticked review items can have done to them together. Wikidata changes have their own
+// ticks inside each item, so they're handled one at a time.
+const REVIEW_BULK = {
+  generated_question: {
+    noun: 'question', hint: 'Tick questions to approve or reject several at once.',
+    actions: [
+      { label: 'Approve', cls: 'btn-good', doing: 'Approving', done: 'Approved', confirm: p => `Approve ${p}? They can then be picked for the daily and Raids.`,
+        run: it => api('resolveGenerated', { itemId: it.id, decision: 'approve' }) },
+      { label: 'Reject', cls: 'btn-danger', doing: 'Rejecting', done: 'Rejected', confirm: p => `Reject ${p}?`,
+        run: it => api('resolveGenerated', { itemId: it.id, decision: 'reject' }) },
+    ],
+  },
+  unrecognised_answer: {
+    noun: 'answer', hint: 'Tick answers to decide several at once.',
+    actions: [
+      { label: 'Accept the checker\'s spellings', cls: 'btn-good', doing: 'Accepting', done: 'Accepted as spellings:',
+        applies: it => it.bot?.verdict === 'spelling' && !!it.bot.details?.suggestedAnswerId,
+        skipNote: 'the checker didn\'t match them to an answer', none: 'The checker didn\'t match any of these to a known answer.',
+        confirm: p => `Accept ${p} as spellings of the answers the checker picked? Past answers with them will count.`,
+        run: it => api('acceptAsAlias', { itemId: it.id, answerId: it.bot.details.suggestedAnswerId }) },
+      { label: 'Not correct', cls: 'btn-danger', doing: 'Rejecting', done: 'Rejected', confirm: p => `Mark ${p} as not correct? They won't be raised again.`,
+        run: it => api('rejectAnswer', { itemId: it.id }) },
+    ],
+  },
+  reported_question: {
+    noun: 'question', hint: 'Tick reports to handle several at once.',
+    actions: [
+      { label: 'Send back for review', doing: 'Sending back', done: 'Sent back', confirm: p => `Send ${p} back for review? They go out of play until approved again.`,
+        run: it => api('resolveReported', { itemId: it.id, decision: 'review' }) },
+      { label: 'Dismiss', cls: 'btn-quiet', doing: 'Dismissing', done: 'Dismissed', confirm: p => `Dismiss the reports on ${p}?`,
+        run: it => api('resolveReported', { itemId: it.id, decision: 'dismiss' }) },
+    ],
+  },
+};
+
+function generatedItem(it, done, pick) {
   const p = it.payload || {};
   const v = p.verification;
   return h('article', { class: 'item' },
-    h('div', { class: 'item-head' }, h('b', {}, it.question || '(deleted question)'), h('span', { class: 'muted' }, `${p.model || 'AI'} · ${when(it.created_at)}`)),
+    h('div', { class: 'item-head' }, h('span', {}, pick?.box(it, it.question || 'this question'), h('b', {}, it.question || '(deleted question)')), h('span', { class: 'muted' }, `${p.model || 'AI'} · ${when(it.created_at)}`)),
     botNote(it.bot),
     (p.warnings || []).length ? h('ul', { class: 'reasons warn' }, p.warnings.map(w => h('li', {}, w))) : h('p', { class: 'muted', style: 'margin:0' }, 'No warnings from the checks.'),
     v ? h('p', { class: v.share < 0.5 ? 'warn' : 'muted', style: 'margin:0' }, `Wikidata confirmed ${Math.round((v.share || 0) * 100)}% of the answers.`) : null,
@@ -410,7 +565,7 @@ function generatedItem(it, done) {
       h('button', { class: 'btn btn-small btn-danger', type: 'button', onclick: e => act(e.currentTarget, () => api('resolveGenerated', { itemId: it.id, decision: 'reject' }), 'Rejected').then(r => r && done()) }, 'Reject')));
 }
 
-async function unrecognisedItem(it, done) {
+async function unrecognisedItem(it, done, pick) {
   const p = it.payload || {};
   const closest = [...(p.closest || [])];
   const suggested = it.bot?.details?.suggestedAnswerId;
@@ -419,7 +574,7 @@ async function unrecognisedItem(it, done) {
   }
   const tier = h('select', { 'aria-label': 'Tier for the new answer' }, TIERS.map((t, i) => h('option', { value: i, selected: i === 3 }, t)));
   return h('article', { class: 'item' },
-    h('div', { class: 'item-head' }, h('b', {}, `“${it.sample_text}”`), h('span', { class: 'muted' }, `${it.occurrences} time${it.occurrences === 1 ? '' : 's'}`)),
+    h('div', { class: 'item-head' }, h('span', {}, pick?.box(it, `“${it.sample_text}”`), h('b', {}, `“${it.sample_text}”`)), h('span', { class: 'muted' }, `${it.occurrences} time${it.occurrences === 1 ? '' : 's'}`)),
     h('p', { class: 'muted', style: 'margin:0' }, 'For ', h('a', { href: `#question/${it.question_id}` }, it.question || 'a deleted question'),
       p.reason ? ` · ${{ close_to_known_answer: 'close to a known answer', answer_pending_review: 'matches an answer waiting for review', given_by_several_players: 'given by several players' }[p.reason] || p.reason}` : ''),
     botNote(it.bot),
@@ -429,10 +584,10 @@ async function unrecognisedItem(it, done) {
       h('button', { class: 'btn btn-small btn-danger', type: 'button', onclick: e => act(e.currentTarget, () => api('rejectAnswer', { itemId: it.id }), 'Rejected. It won\'t be raised again.').then(r => r && done()) }, 'Not correct')));
 }
 
-function reportedItem(it, done) {
+function reportedItem(it, done, pick) {
   const p = it.payload || {};
   return h('article', { class: 'item' },
-    h('div', { class: 'item-head' }, h('a', { href: `#question/${it.question_id}` }, h('b', {}, it.question || 'Question')), h('span', { class: 'muted' }, `${p.source === 'bot' ? 'Question checker' : 'Reported'} · ${when(it.created_at)}`)),
+    h('div', { class: 'item-head' }, h('span', {}, pick?.box(it, it.question || 'this question'), h('a', { href: `#question/${it.question_id}` }, h('b', {}, it.question || 'Question'))), h('span', { class: 'muted' }, `${p.source === 'bot' ? 'Question checker' : 'Reported'} · ${when(it.created_at)}`)),
     (p.reasons || []).length ? h('ul', { class: 'reasons warn' }, p.reasons.map(r => h('li', {}, r.text || r))) : null,
     h('p', { class: 'note', style: 'margin:0' }, 'Sending it back for review takes it out of play until it\'s approved again.'),
     h('div', { class: 'actions' },

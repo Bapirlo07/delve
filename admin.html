@@ -7,10 +7,16 @@
   <title>Delve admin</title>
   <meta name="theme-color" content="#14101c">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <!-- Installable on a phone's home screen as its own app, apart from the game. -->
+  <link rel="manifest" href="admin.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Delve admin">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@500;700&family=Silkscreen&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/admin.css?v=3">
+  <link rel="stylesheet" href="css/admin.css?v=4">
 </head>
 <body>
   <header class="top">
@@ -44,15 +50,20 @@
   </div>
 
   <div class="shell" id="shell" hidden>
-    <nav class="nav" aria-label="Dashboard sections">
+    <!-- A sidebar on wide screens. On a phone, a bar along the bottom with the four sections
+         used most, and the rest under More. -->
+    <nav class="nav" id="nav" aria-label="Dashboard sections">
       <button type="button" data-view="overview">Overview</button>
       <button type="button" data-view="questions">Questions</button>
-      <button type="button" data-view="review">Review <span class="count" id="reviewCount"></span></button>
-      <button type="button" data-view="insights">Insights</button>
-      <button type="button" data-view="ai">AI batches</button>
+      <button type="button" data-view="review"><span class="nav-label">Review</span> <span class="count" id="reviewCount"></span></button>
       <button type="button" data-view="checker">Checker</button>
-      <button type="button" data-view="data">Import &amp; export</button>
-      <button type="button" data-view="activity">Activity</button>
+      <div class="nav-more" id="navMore">
+        <button type="button" data-view="insights">Insights</button>
+        <button type="button" data-view="ai">AI batches</button>
+        <button type="button" data-view="data">Import &amp; export</button>
+        <button type="button" data-view="activity">Activity</button>
+      </div>
+      <button type="button" class="nav-more-btn" id="navMoreBtn" aria-expanded="false" aria-controls="navMore">More</button>
     </nav>
     <main class="main" id="main" tabindex="-1"></main>
   </div>
@@ -60,6 +71,6 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="js/config.js"></script>
-  <script type="module" src="js/admin.js?v=3"></script>
+  <script type="module" src="js/admin.js?v=4"></script>
 </body>
 </html>
