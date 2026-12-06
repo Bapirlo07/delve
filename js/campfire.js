@@ -185,7 +185,8 @@ const Campfire = (() => {
   // ---------- each frame ----------
   function drawHero(p, i, at, dt) {
     const isActive = mode === 'camp' && p.playerId === active;
-    const img = p.out ? greys[p.hero] || greys.knight : sprites[p.hero] || sprites.knight;
+    const id = Object.hasOwn(HEROES, p.hero) ? p.hero : 'knight';
+    const img = p.out ? greys[id] : sprites[id];
     let bob = 0;
     if (!rm && !p.out) bob = Math.floor((t * (isActive ? 3.3 : 1.6) + i * 0.37) % 2);
     let dx = 0;
@@ -370,11 +371,16 @@ const Campfire = (() => {
     return at ? { x: offX + at.x * S, y: (at.y - 22) * S + offY } : null;
   }
 
-  // A player's answer was wrong: their hero shakes and one heart cracks.
-  function hurt(playerId) {
+  // A player's answer was wrong: their hero shakes and the heart they just lost cracks. lives is
+  // what they have left now, so the lost heart is the one at that index.
+  function hurt(playerId, lives) {
     if (!rm) shakes.set(playerId, 0.4);
     const p = players.find(x => x.playerId === playerId);
-    if (p && p.lives != null) { broken.set(playerId, p.lives); layoutOverlay(); setTimeout(() => { broken.delete(playerId); layoutOverlay(); }, 900); }
+    if (!p || lives == null) return;
+    p.lives = lives;
+    broken.set(playerId, lives);
+    layoutOverlay();
+    setTimeout(() => { if (broken.get(playerId) === lives) { broken.delete(playerId); layoutOverlay(); } }, 900);
   }
 
   return {

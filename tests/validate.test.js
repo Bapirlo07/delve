@@ -249,6 +249,22 @@ Deno.test('spelling variants of one answer are the same answer for lone finds', 
   assertEquals((await r.answer('Saturn', r.ids[0])).outcome, 'correct');
 });
 
+Deno.test('accepting a Raid answer a player also gave another way that round doesn\'t count it twice', async () => {
+  const s = await setup();
+  const r = await raidRound(s, { players: 2 });
+  await r.answer('Neptun', r.ids[0]); // unrecognised for now
+  await r.answer('Neptune', r.ids[0]);
+  await r.answer('Neptun', r.ids[1]);
+  const [item] = await listReviewItems(s.db, { kind: 'unrecognised_answer' });
+  const neptune = (await getQuestion(s.db, s.questionId)).answers.find(a => a.canonical === 'Neptune');
+  assertEquals((await acceptAsAlias(s.db, item.id, neptune.id)).regraded, 2);
+  const { rows } = await s.db.query(
+    `select player_id, outcome from player_submissions where raid_round_id = $1 and answer_id = $2 order by id`, [r.roundId, neptune.id]);
+  assertEquals(rows.map(x => [x.player_id, x.outcome]), [[r.ids[0], 'duplicate'], [r.ids[0], 'correct'], [r.ids[1], 'correct']]);
+  const counts = await raidRoundAnswers(s.db, r.roundId);
+  assertEquals(counts.map(c => [c.playerId, c.players]), [[r.ids[0], 2], [r.ids[1], 2]]);
+});
+
 Deno.test('a raid answer must be for that round\'s question, in time, from a player in the room', async () => {
   const s = await setup();
   const other = await createQuestion(s.db, { text: 'Name a dog breed', category: 'nature', answers: ['Beagle', 'Poodle', 'Pug', 'Boxer', 'Husky', 'Corgi', 'Akita', 'Whippet'] });

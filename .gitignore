@@ -6,3 +6,6 @@ backups/
 
 # Supabase command-line tool's local link details
 supabase/.temp/
+
+# Screenshots and reports from the visual runs (tools/raid-visual.mjs)
+test-results/

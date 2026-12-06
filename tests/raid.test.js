@@ -265,6 +265,31 @@ Deno.test('a turn passes on when its player is idle for 20 seconds or stops chec
   assertEquals(turnOf(st), p1);
 });
 
+Deno.test('a turn held by a dropped player waits while nobody who can take it is here', async () => {
+  const db = await setup();
+  const r = await room(db, 2);
+  await setLives(db, { roomId: r.roomId, playerId: r.host, lives: 1 });
+  await startRaid(db, { roomId: r.roomId, playerId: r.host });
+  const [h, p1, p2] = r.players;
+  let st = await open(db, r);
+  assertEquals(turnOf(st), h);
+  st = (await takeTurn(db, r, st, 'wrong')).state; // the host is out, and watches
+  assertEquals(turnOf(st), p1);
+  await wait(db, r.roomId, 16); // P1 and P2 lose their connection
+  st = await tick(db, r, h);
+  assertEquals([byName(st).P1.connected, byName(st).P2.connected], [false, false]);
+  const { turnNo } = st.round;
+  for (let i = 0; i < 3; i++) st = await tick(db, r, h);
+  assertEquals([turnOf(st), st.round.turnNo], [p1, turnNo], 'the turn rests with P1');
+  await wait(db, r.roomId, 21); // P1's turn runs out: it passes on once, then rests again
+  st = await tick(db, r, h);
+  assertEquals([turnOf(st), st.round.turnNo], [p2, turnNo + 1]);
+  st = await tick(db, r, h);
+  assertEquals([turnOf(st), st.round.turnNo], [p2, turnNo + 1]);
+  st = await tick(db, r, p1); // P1 is back: the turn goes to whoever is here
+  assertEquals(turnOf(st), p1);
+});
+
 Deno.test('the clock ends the round: nobody loses a heart for running out of time', async () => {
   const db = await setup();
   const r = await started(db, 1);
@@ -485,7 +510,8 @@ Deno.test('names, codes and heroes are checked; a player is in one Raid at a tim
   const taken = await assertRejects(() => joinRoom(db, { code: r.code, playerId: player(), displayName: ' host ' }), RaidError);
   assertEquals(taken.code, 'name_taken');
   for (const [input, code] of [[{ displayName: '' }, 'invalid_name'], [{ displayName: 'x'.repeat(25) }, 'invalid_name'],
-    [{ displayName: 'Ok', hero: '<script>' }, 'invalid_hero'], [{ displayName: 'Ok', code: 'AB1' }, 'invalid_code']]) {
+    [{ displayName: 'Ok', hero: '<script>' }, 'invalid_hero'], [{ displayName: 'Ok', hero: 'constructor' }, 'invalid_hero'],
+    [{ displayName: 'Ok', hero: 'paladin' }, 'invalid_hero'], [{ displayName: 'Ok', code: 'AB1' }, 'invalid_code']]) {
     const e = await assertRejects(() => joinRoom(db, { code: r.code, playerId: player(), ...input }), RaidError);
     assertEquals(e.code, code);
   }
@@ -635,7 +661,7 @@ Deno.test('Raid again: the same party goes to a new lobby, with the same names a
   const first = await handleRaid(db, r.players[1], { action: 'again', roomId: r.roomId });
   assertEquals([first.status, first.body.state.status, first.body.state.hostId], [200, 'lobby', r.players[1]]);
   const old = await tick(db, r, r.host);
-  assertEquals(old.next.code, first.body.code);
+  assertEquals([old.next.code, old.next.by], [first.body.code, 'P1'], 'the others see who lit the new fire');
   const second = await handleRaid(db, r.host, { action: 'again', roomId: r.roomId });
   assertEquals(second.body.roomId, first.body.roomId);
   assertEquals(second.body.state.players.map(p => p.name).sort(), ['Host', 'P1']);

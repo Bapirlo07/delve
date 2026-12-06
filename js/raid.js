@@ -16,6 +16,9 @@
   const O = window.DelveOnline;
   const $ = s => document.querySelector(s);
   const TICK_MS = 1000;
+  // After the last round the game still asks now and then, for a while, so the players hear when
+  // someone lights a new fire (Raid again).
+  const FINAL_TICK_MS = 3000, FINAL_WATCH_MS = 10 * 60 * 1000;
   const STORE = 'delve.raid';
   const TIERS = () => G.TIERS;
 
@@ -37,7 +40,7 @@
   // ---------- heroes and hearts ----------
   const HERO_IDS = ['knight', 'ranger', 'mage', 'rogue', 'dwarf'];
   const heroSvg = (id, size = 28) => {
-    const rects = (Campfire.HEROES[id] || Campfire.HEROES.knight).map(([x, y, w, hh, c]) => `<rect x="${x}" y="${y}" width="${w}" height="${hh}" fill="${c}"/>`).join('');
+    const rects = Campfire.HEROES[Object.hasOwn(Campfire.HEROES, id) ? id : 'knight'].map(([x, y, w, hh, c]) => `<rect x="${x}" y="${y}" width="${w}" height="${hh}" fill="${c}"/>`).join('');
     return h('span', { class: 'hero', 'aria-hidden': 'true', html: `<svg viewBox="0 0 12 16" width="${Math.round(size * 0.75)}" height="${size}" shape-rendering="crispEdges">${rects}</svg>` });
   };
   // of = 0: unlimited hearts.
@@ -135,9 +138,10 @@
 
   // Asks the server for the room's state, one request at a time, until the room is left.
   async function loop(r) {
-    while (room === r && !r.finished) {
-      await G.wait(TICK_MS);
-      if (room !== r || r.finished) return;
+    while (room === r) {
+      if (r.finished && (r.state.next || Date.now() > r.finishedAt + FINAL_WATCH_MS)) return;
+      await G.wait(r.finished ? FINAL_TICK_MS : TICK_MS);
+      if (room !== r) return;
       try {
         const res = await O.raid.tick(r.id);
         r.failures = 0;
@@ -145,6 +149,7 @@
         if (room === r) apply(res.state);
       } catch (e) {
         if (room !== r) return;
+        if (r.finished) return; // the Raid is over: stop asking, quietly
         if (['not_in_room', 'room_not_found', 'forbidden'].includes(e.code)) {
           G.toast('You are no longer in this Raid');
           forget();
@@ -180,7 +185,7 @@
       for (const p of state.players) {
         const was = room.lives.get(p.playerId);
         if (was != null && p.lives != null && p.lives < was && p.playerId !== state.you) {
-          Campfire.hurt(p.playerId);
+          Campfire.hurt(p.playerId, p.lives);
           floatOver(p.playerId, '−1 ♥', 'bad');
           if (p.out) announce(`${p.name} is out of hearts`);
         }
@@ -195,7 +200,9 @@
       return;
     }
     if (state.status === 'finished') {
+      if (room.finished) return showNewFire();
       room.finished = true;
+      room.finishedAt = Date.now();
       remember({ roomId: null, code: null });
       return renderFinal();
     }
@@ -508,7 +515,9 @@
     } catch (e) {
       if (room !== r) return;
       err.textContent = message(e);
-      if (e.code === 'network' || e.status >= 500) { input.disabled = false; input.form.querySelector('.btn-go').disabled = false; }
+      // The box opens again with the answer still in it; the next check-in closes it if the
+      // turn has moved on.
+      input.disabled = false; input.form.querySelector('.btn-go').disabled = false;
     } finally {
       r.sending = false;
     }
@@ -535,7 +544,7 @@
         h('span', { class: 'small' }, res.lives == null ? 'no hearts to lose' : res.out ? 'out of hearts' : '−1 heart'));
       Sfx.wrong();
       G.retrigger($('#raidAnswer'), 'shake');
-      if (res.lives != null) { Campfire.hurt(you); floatOver(you, '−1 ♥', 'bad'); }
+      if (res.lives != null) { Campfire.hurt(you, res.lives); floatOver(you, '−1 ♥', 'bad'); }
       if (res.out) G.toast('You\'re out of hearts. Watch the rest from the fire.');
     }
     fb.replaceChildren(card);
@@ -589,8 +598,9 @@
       h('div', { class: 'next' }, h('span', { class: 'field-l next-label' }, last ? 'Deep Vault in' : 'Next round in'), h('b', { class: 'next-count' }, ''),
         h('div', { class: 'drain', 'aria-hidden': 'true' }, h('i')),
         h('button', { class: 'btn btn-quiet btn-small cont', type: 'button', hidden: !isHost(st), onclick: e => {
-          e.currentTarget.disabled = true; Sfx.click();
-          O.raid.continue(room.id).then(res => apply(res.state)).catch(x => G.toast(message(x)));
+          const btn = e.currentTarget;
+          btn.disabled = true; Sfx.click();
+          O.raid.continue(room.id).then(res => apply(res.state)).catch(x => { btn.disabled = false; G.toast(message(x)); });
         } }, 'Continue')),
       h('p', { class: 'raid-offline', hidden: true }, 'Reconnecting…'),
     );
@@ -633,7 +643,12 @@
       btn.setAttribute('aria-busy', 'true');
       Sfx.click();
       const old = room;
-      O.raid.again(room.id).then(res => { if (room === old) forget(); enter(res.state); })
+      O.raid.again(room.id).then(res => {
+        // Left the Raid while waiting: give the new seat back instead of pulling them in.
+        if (room !== old) { O.raid.leave(res.roomId).catch(() => {}); return; }
+        forget();
+        enter(res.state);
+      })
         .catch(x => G.toast(message(x))).finally(() => btn.removeAttribute('aria-busy'));
     };
     el.replaceChildren(...[
@@ -662,8 +677,9 @@
         h('button', { class: 'btn btn-raid', type: 'button', onclick: () => { Sfx.click(); forget(); open(); } }, h('span', { class: 'btn-label' }, 'New Raid')),
         h('button', { class: 'btn', type: 'button', onclick: () => share(`Delve Raid: ${place ? `I came ${ordinal(place)} of ${st.players.length}` : 'finished'} at ${you ? total(you) : 0} steps deep`, `${location.origin}${location.pathname}`) }, h('span', { class: 'btn-label' }, 'Share result')),
         h('button', { class: 'btn btn-quiet', type: 'button', onclick: () => { Sfx.click(); G.goHome(); } }, h('span', { class: 'btn-label' }, 'Return home'))),
-      st.next ? h('p', { class: 'small hint' }, `${st.players.find(p => p.host)?.name || 'Someone'} has lit a new fire: room ${st.next.code}`) : null,
+      h('p', { class: 'small hint new-fire', hidden: true }),
     ].filter(Boolean));
+    showNewFire();
     if (el.hidden) G.show('screenRaidFinal');
     if (!room.finalShown) {
       room.finalShown = true;
@@ -671,6 +687,14 @@
       if (place === 1) G.flash();
       announce(`The Raid is over. ${el.querySelector('.final-title').textContent}. You came ${ordinal(place)} of ${st.players.length}`);
     }
+  }
+  // Someone pressed Raid again: their new room, which Raid again now joins.
+  function showNewFire() {
+    const p = $('#screenRaidFinal .new-fire'), next = room?.state?.next;
+    if (!p || !next || !p.hidden) return;
+    p.textContent = `${next.by || 'Someone'} has lit a new fire: room ${next.code}. Raid again to join them.`;
+    p.hidden = false;
+    announce(p.textContent);
   }
   const ordinal = n => n + (['th', 'st', 'nd', 'rd'][(n % 100 > 10 && n % 100 < 14) ? 0 : Math.min(n % 10, 4) % 4] || 'th');
 

@@ -121,6 +121,12 @@ const heartsOf = async (p, name) => p.page.$$eval('.camp-over .plate', (ps, n) =
   return pl ? pl.querySelector('.hearts')?.getAttribute('aria-label') : null;
 }, name);
 
+// Which heart on a player's nameplate shows the crack (-1: none).
+const crackedHeart = async (p, name) => p.page.$$eval('.camp-over .plate', (ps, n) => {
+  const pl = ps.find(x => x.querySelector('b').textContent === n);
+  return pl ? [...pl.querySelectorAll('.hearts svg')].findIndex(svg => svg.querySelector('rect[fill="#1b1624"]')) : -1;
+}, name);
+
 // ---------------------------------------------------------------- scenarios
 async function duo() {
   const S = 'duo';
@@ -139,6 +145,7 @@ async function duo() {
   check(q !== first, 'the turn passes to the other player after an answer');
   await answer(q, 'zzzz not a thing');
   check(/2 of 3/.test(await heartsOf(q, q.name) || ''), 'a wrong answer costs a heart');
+  check(await crackedHeart(q, q.name) === 2, 'the heart just lost is the one that cracks');
   await shot(S, 'wrong', list);
   p = await waitTurn(list);
   await answer(p, answers[0]);
@@ -159,6 +166,12 @@ async function duo() {
   await waitScreen(list, 'screenRaidFinal');
   await sleep(600);
   await shot(S, 'vault', list);
+  // the first to press Raid again lights a new fire; the other hears of it on the Deep Vault
+  await list[0].page.click('#screenRaidFinal .btn-main');
+  await list[0].page.waitForSelector('#screenRaidLobby .code-tiles', { visible: true });
+  const hint = await waitFor(() => list[1].page.$eval('#screenRaidFinal .new-fire', el => !el.hidden && el.textContent).catch(() => false), 'the new fire hint', 10000);
+  check(hint.startsWith(`${list[0].name} has lit a new fire`), 'the others see who lit a new fire');
+  await shot(S, 'new-fire', [list[1]]);
   for (const x of list) await x.ctx.close();
 }
 

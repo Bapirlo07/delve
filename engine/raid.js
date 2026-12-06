@@ -24,7 +24,8 @@ import { raidRoundAnswers, submitAnswerTx, cleanInput } from './validate.js';
 import { currentDay, QUESTION_PICK_LOCK } from './scheduler.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const HERO = /^[a-z][a-z-]{0,19}$/;
+// The heroes the game can draw (js/campfire.js); anything else is refused.
+export const HEROES = ['knight', 'ranger', 'mage', 'rogue', 'dwarf'];
 // No I or O, which are easy to misread as 1 and 0.
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const DEFAULTS = {
@@ -81,7 +82,7 @@ function cleanName(name) {
 
 function cleanHero(hero) {
   if (hero == null || hero === '') return 'knight';
-  if (!HERO.test(String(hero))) throw new RaidError('invalid_hero', 'Unknown hero');
+  if (!HEROES.includes(String(hero))) throw new RaidError('invalid_hero', 'Unknown hero');
   return String(hero);
 }
 
@@ -249,7 +250,7 @@ export async function raidAgain(db, { roomId, playerId: rawPlayerId }) {
     }
     const r = await createRoomTx(tx, { hostId: playerId, name: me.display_name, hero: me.hero });
     await tx.query(`update raid_rooms set settings = settings || $2::jsonb, version = version + 1 where id = $1`,
-      [roomId, JSON.stringify({ next: { roomId: r.roomId, code: r.code } })]);
+      [roomId, JSON.stringify({ next: { roomId: r.roomId, code: r.code, by: me.display_name } })]);
     return { ...r, rejoined: false };
   });
 }
@@ -430,7 +431,9 @@ async function openRound(tx, roomId, position, questionId, rules) {
 // Passes the turn to the next player in the round's order who can take it: still in the room,
 // with a heart left, and connected. If nobody else can, the same player goes again; if nobody
 // at all can, the turn is empty and the round waits for its clock (or ends, see advance).
-async function nextTurn(tx, round, from) {
+// connectedOnly: move the turn only to a connected player; with none, it stays where it is (so a
+// turn held by a dropped player doesn't hop between dropped players every second).
+async function nextTurn(tx, round, from, { connectedOnly = false } = {}) {
   const order = round.turn_order || [];
   const alive = new Map((await alivePlayers(tx, round.room_id)).map(p => [p.player_id, p.connected]));
   const at = Math.max(0, order.indexOf(from));
@@ -439,10 +442,12 @@ async function nextTurn(tx, round, from) {
     const id = order[(at + k) % order.length];
     if (alive.get(id)) next = id; // alive and connected
   }
+  if (!next && connectedOnly) return from;
   if (!next) for (let k = 1; k <= order.length && !next; k++) {
     const id = order[(at + k) % order.length];
     if (alive.has(id)) next = id; // alive, though their game isn't checking in
   }
+  if (!next && !from) return null; // still nobody to take it
   await tx.query(
     `update raid_rounds set turn_player_id = $2, turn_started_at = greatest(clock_timestamp(), started_at), turn_no = turn_no + 1 where id = $1`,
     [round.id, next]);
@@ -637,7 +642,9 @@ export async function advance(db, { roomId, playerId: rawPlayerId }) {
             [roomId, round.turn_player_id]);
           if (!t || !t.alive || !t.connected || round.turn_over) {
             const before = round.turn_player_id;
-            const after = await nextTurn(tx, round, before);
+            // Only the holder's game has stopped checking in: wait for someone who is here.
+            const connectedOnly = !!t && t.alive && !t.connected && !round.turn_over;
+            const after = await nextTurn(tx, round, before, { connectedOnly });
             if (after !== before || round.turn_over) changed = true;
           }
         }

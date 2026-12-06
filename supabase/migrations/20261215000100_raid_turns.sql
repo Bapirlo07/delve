@@ -18,6 +18,17 @@ alter table raid_rounds add column turn_player_id uuid;
 alter table raid_rounds add column turn_started_at timestamptz;
 alter table raid_rounds add column turn_no integer not null default 0;
 
+-- A round already in play when this runs gets an order too (the players still in, in the order
+-- they joined), so its players can go on answering instead of waiting out the clock.
+update raid_rounds r
+   set turn_order = o.ids, turn_player_id = o.ids[1], turn_started_at = greatest(now(), r.started_at), turn_no = 1
+  from (select p.room_id, array_agg(p.player_id order by p.joined_at, p.player_id) as ids
+          from raid_participants p
+         where p.left_at is null and (p.lives_left is null or p.lives_left > 0)
+         group by p.room_id) o,
+       raid_rooms m
+ where o.room_id = r.room_id and m.id = r.room_id and m.status = 'playing' and r.revealed_at is null;
+
 -- The round in which a player ran out of hearts (for the final table).
 alter table raid_participants add column eliminated_round smallint;
 
