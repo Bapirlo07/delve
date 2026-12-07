@@ -86,6 +86,7 @@ privacy.html          privacy notice: what's kept, for how long, how to delete i
 admin.html            admin dashboard (js/admin.js, css/admin.css)
 css/style.css         styles
 js/scene.js           pixel dungeon renderer and lighting
+js/heroes.js          the five heroes and the players' colours, shared by the dungeon and the Raid
 js/game.js            game flow, answer matching, results
 js/questions.js       built-in question bank
 js/audio.js           synthesized sound effects

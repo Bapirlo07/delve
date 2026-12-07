@@ -1,5 +1,9 @@
 // The dungeon: a low-resolution canvas scaled up with hard pixels.
 // Everything is drawn in world pixels; 1 step of score = PX world pixels down.
+// The delver is the player's hero (js/heroes.js): at the surface just as it stands around the
+// Raid's campfire, and with a torch in hand once it goes down. Its pixels are finer than the
+// dungeon's, so it has a small canvas of its own, laid over the dungeon and moved with the
+// camera; the dungeon still takes its light from the torch.
 
 const Scene = (() => {
   'use strict';
@@ -66,27 +70,8 @@ const Scene = (() => {
     return c;
   }
 
-  const PPAL = { h: '#7a3b2e', H: '#552820', s: '#e8b796', e: '#2a1a14', c: '#3d5a80', C: '#2a405e', b: '#c9a25b', l: '#3a2f2a', f: '#1f1a17', w: '#8a5a2b' };
-  const PLAYER_A = [
-    '...hh...',
-    '..hhhh..',
-    '..hHss..',
-    '..hsse..',
-    '...cc..w',
-    '..cccc.w',
-    '.ccCccsw',
-    '.ccCcc..',
-    '..cbbc..',
-    '..cccc..',
-    '..l..l..',
-    '.ff..ff.',
-  ];
-  const PLAYER_B = PLAYER_A.slice(0, 10).concat(['...ll...', '..ff.f..']);
-
   const SPR = {};
   function makeSprites() {
-    SPR.pA = sprite(PLAYER_A, PPAL); SPR.pB = sprite(PLAYER_B, PPAL);
-    SPR.pAf = flipped(SPR.pA); SPR.pBf = flipped(SPR.pB);
     SPR.barrel = sprite(['.bBBBb.', 'bBBBBBb', 'kKKKKKk', 'bBBBBBb', 'bBBBBBb', 'kKKKKKk', 'bBBBBBb', '.bBBBb.'],
       { b: '#5e3b1e', B: '#8a5a2e', k: '#3a3a42', K: '#6a6a74' });
     SPR.crate = sprite(['dddddddd', 'dwWWWWwd', 'dWwWWwWd', 'dWWwwWWd', 'dWwWWwWd', 'dwWWWWwd', 'dddddddd'],
@@ -111,7 +96,12 @@ const Scene = (() => {
   let lightBuf, tixBuf, vig;
   let camY = -120, t = 0, last = 0;
   let mode = 'home';
-  let pd = 0, facing = 1, walkFrame = 0;
+  let pd = 0, facing = 1;
+  // The delver is the rogue. Its canvas: the hero with room around it for the flame. hp: screen
+  // pixels to each of the hero's.
+  const HERO = 'rogue';
+  const HPAD = 3, HTOP = 8, HW = Heroes.CW + HPAD * 2, HH = Heroes.CH + HTOP;
+  let hv, hctx, hp = 2, heroAt = '';
   let gateOpen = 0, gateTarget = 0;
   let torchDim = 0, shake = 0, shakeX = 0, shakeY = 0;
   let anim = null, intro = null, smokeT = 0, dragonAwake = 0;
@@ -134,29 +124,47 @@ const Scene = (() => {
     const dir = (f & 1) ? -1 : 1;
     return { x: dir > 0 ? xl + i * TW : xr - i * TW, y: k * PX, dir };
   }
+  // dir: which way the stairs ahead lead. On the last tread of a flight the next one is straight
+  // below, so there it is the way the flight after it runs.
   function posAt(d) {
     const k0 = Math.floor(d), u = d - k0;
     const a = tread(k0), b = tread(k0 + 1);
-    const dir = b.x > a.x ? 1 : b.x < a.x ? -1 : a.dir;
+    const dir = b.x > a.x ? 1 : b.x < a.x ? -1 : b.dir;
     return { x: a.x + (b.x - a.x) * u + TW / 2, y: a.y + (b.y - a.y) * u, dir };
   }
-  function homeX() { return xl - 10; }
-  function idleOffset() {
-    return !rm && !anim && !(intro && intro.phase === 1) ? Math.round(Math.sin(t * 2.2)) : 0;
+  // Where the delver waits at the surface: left of the gate, or right of it, facing it, when
+  // the screen has no room on the left.
+  function homeX() {
+    const half = Math.ceil((Heroes.CW / 2) * hp / scale), l = xl - 8 - half;
+    return l - half >= 1 ? l : xl + TW * 3 + 5 + half;
+  }
+  const homeDir = () => (homeX() < xl ? 1 : -1);
+  // How far down the screen the ground lies on the home page, in world pixels: two thirds of
+  // the way, unless the home page's title or menu would cover the gate and the delver there.
+  // Then it lies just above the menu's buttons if the gate fits between them and the title,
+  // or else along the top edge of the menu's panel if the gate fits above that.
+  let homeMenu = null; // { left, right, top, bottom, panel }, in the stage's CSS pixels: the buttons' sides, the clear gap over them, the panel's top
+  function homeGround() {
+    const base = Math.round(H * 0.68), m = homeMenu, g = base * scale, gate = 30 * scale;
+    if (!m) return base;
+    const x = offX + homeX() * scale, half = (Heroes.CW / 2) * hp;
+    if (x + half <= m.left || x - half >= m.right) return base;
+    if (g <= m.panel || (g - gate >= m.top && g <= m.bottom - 4)) return base;
+    if (m.bottom - m.top >= gate) return Math.floor((m.bottom - 4) / scale);
+    return m.panel >= gate + 40 ? Math.floor(m.panel / scale) : base;
   }
   function playerPos() {
-    if (mode === 'home') return { x: homeX(), y: 0, dir: 1 };
+    if (mode === 'home') return { x: homeX(), y: 0, dir: homeDir() };
     if (intro && intro.phase < 2) {
       const k = intro.phase === 1 ? Math.min(1, intro.t / intro.walk) : 0;
-      return { x: homeX() + (xl + TW / 2 - homeX()) * k, y: 0, dir: 1 };
+      return { x: homeX() + (xl + TW / 2 - homeX()) * k, y: 0, dir: homeDir() };
     }
     return posAt(pd);
   }
+  // The middle of the torch's flame, in world pixels.
   function flamePos(p) {
-    return {
-      x: facing > 0 ? Math.round(p.x) + 3 : Math.round(p.x) - 4,
-      y: Math.round(p.y) - 10 + idleOffset(),
-    };
+    const f = Heroes.flame(HERO), k = hp / scale;
+    return { x: p.x + facing * (f.x + 1 - Heroes.CW / 2) * k, y: p.y - (Heroes.CH - f.y + 3) * k };
   }
 
   // ---------- sizing ----------
@@ -165,6 +173,10 @@ const Scene = (() => {
     if (!r.width || !r.height) return;
     const worldWidth = mode === 'home' && r.width >= 768 ? r.width * 0.62 : r.width;
     scale = Math.max(2, Math.ceil(worldWidth / 180));
+    // Whole screen pixels, but for the smallest dungeon on a sharp screen, where one would
+    // leave the hero too small to make out.
+    hp = scale > 2 ? Math.ceil(scale / 2) : (globalThis.devicePixelRatio || 1) >= 2 ? 1.5 : 1;
+    hv.style.width = HW * hp + 'px'; hv.style.height = HH * hp + 'px';
     W = Math.ceil(r.width / scale);
     H = Math.ceil(r.height / scale);
     cv.width = W; cv.height = H;
@@ -192,8 +204,9 @@ const Scene = (() => {
 
   // ---------- particles ----------
   function addPart(p) { if (parts.length < 320) parts.push(p); }
+  // Dust at the delver's feet, to either side of its boots.
   function puff(x, y) {
-    for (let i = 0; i < 3; i++) addPart({ x: x + (Math.random() * 6 - 3), y, vx: (Math.random() - 0.5) * 14, vy: -4 - Math.random() * 6, g: 20, life: 0, max: 0.45, c: '#b8a68a', em: 0, s: 1 });
+    for (let i = 0; i < 3; i++) addPart({ x: x + (Math.random() < 0.5 ? -1 : 1) * (4 + Math.random() * 4), y, vx: (Math.random() - 0.5) * 14, vy: -4 - Math.random() * 6, g: 20, life: 0, max: 0.45, c: '#b8a68a', em: 0, s: 1 });
   }
   function spawnAmbient(dt, p) {
     if (rm) return;
@@ -204,7 +217,7 @@ const Scene = (() => {
       let n = rate * dt;
       while (n > 0) { if (Math.random() < n) spawnFor(li); n -= 1; }
     }
-    if (Math.random() < dt * 5) {
+    if (mode !== 'home' && Math.random() < dt * 5) {
       const f = flamePos(p);
       addPart({ x: f.x, y: f.y - 2, vx: (Math.random() - 0.5) * 8, vy: -10 - Math.random() * 10, life: 0, max: 0.4 + Math.random() * 0.4, c: Math.random() < 0.5 ? '#ffd35a' : '#ff8a2a', em: 1, s: 1 });
     }
@@ -249,7 +262,7 @@ const Scene = (() => {
         if (intro.t > 0.65) { intro.phase = 1; intro.t = 0; }
       } else if (intro.phase === 1) {
         const step = Math.floor(intro.t * 8);
-        if (step !== intro.step) { intro.step = step; walkFrame ^= 1; intro.onStep && intro.onStep(); }
+        if (step !== intro.step) { intro.step = step; intro.onStep && intro.onStep(); }
         if (intro.t >= intro.walk) { intro.phase = 2; intro.t = 0; pd = 0; }
       } else if (intro.t > 0.25) {
         gateTarget = 0;
@@ -265,7 +278,6 @@ const Scene = (() => {
       const prev = pd;
       pd = anim.d0 + (anim.d1 - anim.d0) * e;
       if (Math.floor(pd) !== Math.floor(prev)) {
-        walkFrame ^= 1;
         anim.onStep && anim.onStep(Math.floor(pd));
         if (!rm && Math.random() < 0.3) { const p = posAt(pd); puff(p.x, p.y); }
       }
@@ -274,9 +286,9 @@ const Scene = (() => {
     }
 
     const p = playerPos();
-    if (anim || (intro && intro.phase === 1)) facing = p.dir;
+    facing = p.dir;
 
-    let target = mode === 'home' ? -Math.round(H * 0.68) : Math.round(p.y - H * 0.46);
+    let target = mode === 'home' ? -homeGround() : Math.round(p.y - H * 0.46);
     const maxCam = floorY() + 30 - H;
     if (target > maxCam) target = maxCam;
     camY += (target - camY) * (1 - Math.exp(-dt * (rm ? 8 : 5)));
@@ -663,11 +675,55 @@ const Scene = (() => {
     }
   }
 
+  // The torch's flame, four pixels wide: outer, middle and core.
+  const FLAME = [
+    ['.o..', '.oo.', '.oyo', 'oyyo', 'oywo', 'oywo', '.yw.'],
+    ['..o.', '.oo.', 'oyo.', 'oyyo', 'owyo', 'oywo', '.wy.'],
+    ['....', '.o..', '.oo.', 'oyyo', 'oywo', 'oywo', '.yw.'],
+    ['..o.', '..o.', '.oyo', 'oyyo', 'owyo', 'owyo', '.wy.'],
+  ];
+  const FLAME_COL = { o: '#ff8a2a', y: '#ffd35a', w: '#fff2b0' };
   function drawPlayer(p, cY, cX) {
-    const img = facing > 0 ? (walkFrame ? SPR.pB : SPR.pA) : (walkFrame ? SPR.pBf : SPR.pAf);
-    const moving = anim || (intro && intro.phase === 1);
-    const bob = moving && walkFrame ? -1 : idleOffset();
-    ctx.drawImage(img, Math.round(p.x) - 4 + cX, Math.round(p.y) - 12 - cY + bob);
+    // At the surface it faces us, as at the campfire. In the dungeon it is seen from the side,
+    // torch out in front, turned the way the stairs ahead lead.
+    const torch = mode !== 'home';
+    const moving = !!((anim && !anim.settling) || (intro && intro.phase === 1));
+    // Walking: mid step, then legs together, the body lowest mid step. Standing: it breathes
+    // and blinks.
+    const stride = moving && !rm && !(Math.floor(t * 10) & 1);
+    const sp = Heroes.sprite(HERO, !torch ? 'front' : stride ? 'stride' : 'side'), CW = Heroes.CW, CH = Heroes.CH, w = sp.waist;
+    // where it stands on screen, to the nearest of its own pixels
+    const k = scale / hp;
+    const at = `translate(${Math.round(offX + (Math.round((p.x + cX) * k) - HW / 2) * hp)}px,${Math.round((Math.round((p.y - cY) * k) - HH) * hp)}px)`;
+    if (at !== heroAt) { heroAt = at; hv.style.transform = at; }
+
+    const dip = rm ? 0 : moving ? +stride : Math.floor((t * 1.5) % 2);
+    const img = !rm && !moving && (t % 4.3) < 0.13 ? sp.blink : sp.img;
+    const g = hctx;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, HW, HH);
+    if (facing < 0) g.setTransform(-1, 0, 0, 1, HW, 0);
+    const put = (im, alpha) => {
+      g.globalAlpha = alpha;
+      g.drawImage(im, 0, w, CW, CH - w, HPAD, HTOP + w, CW, CH - w);
+      g.drawImage(im, 0, 0, CW, w, HPAD, HTOP + dip, CW, w);
+      g.globalAlpha = 1;
+    };
+    put(img, 1);
+    // at the surface the gate's torches catch its edge
+    if (!torch) { put(sp.rimR, 0.4); return; }
+    // a wrong answer makes the torch gutter
+    if (torchDim > 0 && Math.random() < 0.35) return;
+    put(sp.warm, 0.1);
+    put(sp.rimR, rm ? 0.6 : 0.6 + 0.12 * Math.sin(t * 11));
+    const f = Heroes.flame(HERO), rows = FLAME[rm ? 0 : Math.floor(t * 9) & 3];
+    rows.forEach((row, j) => {
+      for (let i = 0; i < row.length; i++) {
+        if (row[i] === '.') continue;
+        g.fillStyle = FLAME_COL[row[i]];
+        g.fillRect(HPAD + f.x - 1 + i, HTOP + f.y + dip - rows.length + j, 1, 1);
+      }
+    });
   }
 
   function drawParts(cY, cX, emissive) {
@@ -715,7 +771,7 @@ const Scene = (() => {
     } else if (f & 1) rect(x, y - 2, 1, 1, c1);
   }
 
-  function drawEmissive(cY, cX, p, ghosts, em) {
+  function drawEmissive(cY, cX, ghosts, em) {
     if (cY < 0) {
       for (let i = 0; i < 46; i++) {
         const x = (hash(i, 1) * W) | 0, sy = -34 - ((hash(i, 2) * 220) | 0) - cY;
@@ -769,8 +825,6 @@ const Scene = (() => {
       rect(dragonEye.eyeX, dragonEye.eyeY, 3, 2, '#ffd84a');
       rect(dragonEye.eyeX + 1, dragonEye.eyeY, 1, 2, '#1a0808');
     }
-    const f = flamePos(p);
-    if (!(torchDim > 0 && Math.random() < 0.35)) flame(f.x + cX, f.y - cY, 1, false);
     for (const m of markers) {
       if (m.tier !== 3) continue;
       const a = tread(Math.floor(m.d));
@@ -851,12 +905,12 @@ const Scene = (() => {
     let r = 48 - Math.min(pd, MAX) * 0.03;
     r *= 1 + Math.sin(t * 11) * 0.04 + Math.sin(t * 23.7) * 0.03;
     if (torchDim > 0) r *= (0.45 + 0.55 * (1 - torchDim)) * (Math.random() < 0.3 ? 0.7 : 1);
-    lights.push({ x: f.x + cX, y: f.y - cY, r, i: 1, k: 0 });
+    if (mode !== 'home') lights.push({ x: f.x + cX, y: f.y - cY, r, i: 1, k: 0 });
     const ghosts = ghostList(cY);
     ghosts.forEach(g => lights.push({ x: g.x + cX + 3, y: g.y - cY + 4, r: 13, i: 0.5, k: 4 }));
 
     applyLight(cY, lights);
-    drawEmissive(cY, cX, p, ghosts, em);
+    drawEmissive(cY, cX, ghosts, em);
     drawParts(cY, cX, true);
     drawCoins();
   }
@@ -882,10 +936,15 @@ const Scene = (() => {
   function init(canvas) {
     cv = canvas;
     ctx = cv.getContext('2d', { willReadFrequently: true });
+    hv = document.createElement('canvas');
+    hv.id = 'delver'; hv.width = HW; hv.height = HH;
+    hv.setAttribute('aria-hidden', 'true');
+    hctx = hv.getContext('2d');
+    cv.after(hv);
     makeSprites();
     resize();
     new ResizeObserver(resize).observe(cv.parentElement);
-    camY = -Math.round(H * 0.68);
+    camY = -homeGround();
     last = performance.now();
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && !raf) {
@@ -940,7 +999,7 @@ const Scene = (() => {
     if (!rm) {
       for (let i = 0; i < n; i++) {
         const a = (i / n) * Math.PI * 2, sp = 18 + Math.random() * 22;
-        addPart({ x: p.x, y: p.y - 7, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 8, g: 30, life: 0, max: 0.8 + Math.random() * 0.4, c: cols[i & 1], em: 1, s: 1 });
+        addPart({ x: p.x, y: p.y - (Heroes.CH / 2) * hp / scale, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 8, g: 30, life: 0, max: 0.8 + Math.random() * 0.4, c: cols[i & 1], em: 1, s: 1 });
       }
     }
     if (tier >= 3) {
@@ -955,13 +1014,20 @@ const Scene = (() => {
 
   function playerScreen() {
     const p = playerPos();
-    return { x: offX + (p.x + shakeX) * scale, y: (p.y - camY - 14) * scale };
+    return { x: offX + (p.x + shakeX) * scale, y: (p.y - camY) * scale - (Heroes.CH + 4) * hp };
   }
 
   return {
     init, home, enter, descend, showDepth, wrong, celebrate, addMarker, clearMarkers, bump, playerScreen, layerIndex,
     LAYERS, MAX,
     setReducedMotion(v) { rm = !!v; },
+    // Where the home page's menu lies over the dungeon (see homeGround), or null.
+    setHomeMenu(m) {
+      const was = homeGround();
+      homeMenu = m;
+      // already resting at the surface: no slow glide to the new height
+      if (mode === 'home' && Math.abs(camY + was) < 1.5) camY = -homeGround();
+    },
     // Stops drawing while another view (the Raid's campfire) covers the dungeon.
     setPaused(v) {
       paused = !!v;

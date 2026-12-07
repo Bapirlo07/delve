@@ -754,6 +754,17 @@
 
   // ---------- boot ----------
   Scene.init($('#scene'));
+  // Tells the dungeon where the home page's menu lies over it, so the ground and the delver at
+  // the gate can sit just above the buttons instead of behind them.
+  const tellHomeMenu = () => {
+    const s = $('#stage').getBoundingClientRect(), menu = $('#screenHome .menu').getBoundingClientRect(), brand = $('#screenHome .brand').getBoundingClientRect();
+    Scene.setHomeMenu(menu.width ? {
+      left: menu.left - s.left, right: menu.right - s.left, top: brand.bottom - s.top, bottom: menu.top - s.top,
+      panel: $('#panel').getBoundingClientRect().top - s.top,
+    } : null);
+  };
+  const homeWatch = new ResizeObserver(tellHomeMenu);
+  [$('#stage'), $('#panel'), $('#screenHome')].forEach(el => homeWatch.observe(el));
   Campfire.init($('#camp'), $('#campOver'));
   applySettings();
   hudOdo.set(0);

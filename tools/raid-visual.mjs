@@ -18,6 +18,7 @@ const PORT = 8790;
 const VIEWS = {
   phone: { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
   small: { width: 360, height: 740, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+  short: { width: 390, height: 664, deviceScaleFactor: 2, isMobile: true, hasTouch: true }, // a phone with the browser's bars showing
   side: { width: 844, height: 390, deviceScaleFactor: 2, isMobile: true, hasTouch: true, isLandscape: true },
   tablet: { width: 820, height: 1180, deviceScaleFactor: 1, isMobile: true, hasTouch: true },
   desktop: { width: 1440, height: 900, deviceScaleFactor: 1 },
@@ -57,8 +58,35 @@ async function shot(scenario, moment, list) {
     const file = `${scenario}-${String(shots.length + 1).padStart(2, '0')}-${moment}-${p.view}-${p.name}.png`;
     await p.page.screenshot({ path: new URL(file, OUT).pathname });
     shots.push({ scenario, moment, view: p.view, name: p.name, file });
+    // Every nameplate and the turn badge must be whole, clear of the others, and off its own
+    // hero's head and the fire.
+    for (const bad of await plateTrouble(p)) problems.push(`${p.name} (${p.view}) at ${scenario} ${moment}: ${bad}`);
   }
 }
+
+// What is wrong with the nameplates over the campfire: cut off by the edge of the scene, one
+// over another, over the head of the hero it names, or over the fire.
+const plateTrouble = p => p.page.evaluate(() => {
+  const stage = document.getElementById('stage').getBoundingClientRect();
+  const boxes = [...document.querySelectorAll('#campOver .plate, #campOver .turnbadge')].map(el => {
+    const r = el.getBoundingClientRect();
+    return { name: el.querySelector('b')?.textContent || el.textContent, plate: el.classList.contains('plate'), x0: r.left, x1: r.right, y0: r.top, y1: r.bottom };
+  }).filter(b => b.x1 > b.x0 && b.y1 > b.y0);
+  // where the heroes and the fire are, moved from the stage's corner to the page's
+  const move = b => b && { ...b, x0: b.x0 + stage.left, x1: b.x1 + stage.left, y0: b.y0 + stage.top, y1: b.y1 + stage.top };
+  const scene = Campfire.boxes(), heroes = scene.heroes.map(move), fire = move(scene.fire);
+  const over = (a, b, by = 2) => Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > by && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > by;
+  const out = [];
+  boxes.forEach((a, i) => {
+    if (a.x0 < stage.left - 0.5 || a.x1 > stage.right + 0.5 || a.y0 < stage.top - 0.5 || a.y1 > stage.bottom + 0.5) out.push(`nameplate "${a.name}" is cut off`);
+    for (const b of boxes.slice(i + 1)) if (over(a, b, 1)) out.push(`nameplates "${a.name}" and "${b.name}" overlap`);
+    if (fire && over(a, fire)) out.push(`nameplate "${a.name}" is over the fire`);
+    // its own hero's head: the top two fifths of the hero
+    const own = a.plate && heroes.find(h => h && h.name === a.name);
+    if (own && over(a, { ...own, y1: own.y0 + (own.y1 - own.y0) * 0.4 })) out.push(`nameplate "${a.name}" covers its own hero`);
+  });
+  return out;
+});
 
 async function enterRaid(p, code) {
   await p.page.goto(code ? `${game.url}?raid=${code}` : game.url, { waitUntil: 'networkidle0' });
@@ -190,8 +218,8 @@ async function duo() {
 
 async function four() {
   const S = 'four';
-  console.log('4 players: phone, tablet, desktop, phone on its side; unlimited hearts');
-  const { list, code } = await party(4, ['phone', 'tablet', 'desktop', 'side'], S);
+  console.log('4 players: short phone, tablet, desktop, phone on its side; unlimited hearts');
+  const { list, code } = await party(4, ['short', 'tablet', 'desktop', 'side'], S);
   await list[0].page.click('.lives-set .chip'); // unlimited
   await waitFor(() => list[1].page.$eval('.lives-set', el => /unlimited/.test(el.textContent)).catch(() => false), 'unlimited hearts in every lobby');
   await sleep(300);
@@ -234,7 +262,7 @@ async function four() {
 async function eight() {
   const S = 'eight';
   console.log('8 players, 1 heart each: eliminations and the last adventurer standing');
-  const { list, code } = await party(8, ['phone', 'desktop', 'small', 'tablet', 'phone', 'phone', 'phone', 'phone'], S);
+  const { list, code } = await party(8, ['phone', 'desktop', 'small', 'tablet', 'short', 'phone', 'phone', 'phone'], S);
   // two quick taps on "Fewer hearts": 3 becomes 1
   await list[0].page.$eval('.lv-step[aria-label="Fewer hearts"]', b => { b.click(); b.click(); });
   await waitFor(() => list[1].page.$eval('.lives-set', el => /1 heart each/.test(el.textContent)).catch(() => false), 'one heart in every lobby');
