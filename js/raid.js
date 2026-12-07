@@ -41,16 +41,20 @@
   const HERO_IDS = ['knight', 'ranger', 'mage', 'rogue', 'dwarf'];
   // A hero as a small picture, in its player's colour (left out: the hero's own). size 30 or 60
   // is the whole hero, pixel for pixel or doubled; bust is just its head and shoulders.
-  const heroSvg = (id, { size = 30, seat, bust = false } = {}) =>
-    h('span', { class: 'hero', 'aria-hidden': 'true', html: Campfire.icon(HERO_IDS.includes(id) ? id : 'knight', seat, size, bust) });
-  // The colour each player wears, from the order they joined, so it stays theirs all Raid.
-  const seatsOf = st => Campfire.seats(st.players);
+  const heroSvg = (id, { size = 30, seat, bust = false, cls = '' } = {}) =>
+    h('span', { class: `hero${cls ? ' ' + cls : ''}`, 'aria-hidden': 'true', html: Heroes.icon(HERO_IDS.includes(id) ? id : 'knight', seat, size, bust) });
+  // The colour each player wears, from the order they joined. In the lobby it can change when
+  // someone who joined earlier leaves; once the Raid starts nobody is taken off the list, so
+  // from then on it stays theirs.
+  const seatsOf = st => Heroes.seats(st.players);
   // of = 0: unlimited hearts.
   const hearts = (left, of, size = 12) => h('span', { class: 'hearts-wrap', html: Campfire.heartsHtml(left, of, size) });
 
   // ---------- what this device remembers: name, hero, the room it is in ----------
   const saved = () => { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } };
   const remember = patch => { try { localStorage.setItem(STORE, JSON.stringify({ ...saved(), ...patch })); } catch { /* private mode */ } };
+  // The hero picked here is also the one who delves the dungeon and waits on the home page.
+  Scene.setHero(saved().hero);
 
   const MESSAGES = {
     room_not_found: 'No Raid with that code. Check the letters.',
@@ -236,15 +240,18 @@
       players: [{ playerId: 'me', name: name.value.trim() || 'You', hero, lives: 3, of: 3, connected: true }] });
     const heroes = h('div', { class: 'heroes', role: 'radiogroup', 'aria-label': 'Your hero' },
       HERO_IDS.map(id => h('button', {
-        type: 'button', class: 'hero-pick', role: 'radio', 'aria-checked': String(id === hero), 'aria-label': Campfire.LABELS[id], 'data-hero': id,
+        type: 'button', class: 'hero-pick', role: 'radio', 'aria-checked': String(id === hero), 'aria-label': Heroes.LABELS[id], 'data-hero': id,
         onclick: e => {
           hero = id;
+          remember({ hero });
+          Scene.setHero(hero);
           heroes.querySelectorAll('.hero-pick').forEach(b => b.setAttribute('aria-checked', String(b.dataset.hero === id)));
           Sfx.click();
           e.currentTarget.focus();
           preview();
         },
-      }, heroSvg(id, { size: 60 }), h('small', {}, Campfire.LABELS[id]))));
+        // the whole hero, or on a short window (see .hero-pick in the stylesheet) its head and shoulders
+      }, heroSvg(id, { size: 60, cls: 'full' }), heroSvg(id, { size: 40, bust: true, cls: 'bust' }), h('small', {}, Heroes.LABELS[id]))));
     const err = h('p', { class: 'err', role: 'alert' });
     const codeIn = h('input', { id: 'raidCode', class: 'code-in', maxlength: 4, value: (code || '').toUpperCase(), placeholder: 'CODE', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Room code' });
     codeIn.addEventListener('input', () => { codeIn.value = codeIn.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4); err.textContent = ''; });

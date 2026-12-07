@@ -34,6 +34,7 @@
   --layer: var(--amber);
   --font: 'Pixelify Sans', ui-monospace, monospace;
   --font-small: 'Silkscreen', 'Pixelify Sans', ui-monospace, monospace;
+  --font-ui: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   color-scheme: dark;
 }
 
@@ -71,6 +72,8 @@ button { font: inherit; color: inherit; }
   position: absolute; top: 0; left: 50%; transform: translateX(-50%);
   image-rendering: pixelated; image-rendering: crisp-edges;
 }
+/* The delver: its own small canvas, placed by the dungeon (js/scene.js). */
+.stage #delver { left: 0; transform: none; pointer-events: none; }
 .panel {
   position: relative;
   background: var(--stone);
@@ -447,7 +450,7 @@ dialog .btn { margin-top: 12px; }
 /* ---------- raid ---------- */
 /* The campfire (js/campfire.js) takes the stage for the whole Raid; the dungeon and its HUD rest. */
 #camp, .camp-over { display: none; }
-.app.raid #scene, .app.raid .hud { display: none; }
+.app.raid #scene, .app.raid #delver, .app.raid .hud { display: none; }
 .app.raid #camp { display: block; }
 .app.raid .camp-over { display: block; position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .app.raid .stage { background: #0b0816; transition: filter 400ms steps(4); }
@@ -465,6 +468,10 @@ dialog .btn { margin-top: 12px; }
 }
 .plate b { font-weight: 700; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .camp-over.many .plate { max-width: 100px; }
+/* a short screen with a full ring: smaller plates, so each still fits over its own hero */
+.camp-over.short.many .plate { font-size: 10px; padding: 1px 4px 2px; gap: 1px; max-width: 84px; }
+.camp-over.short.many .plate.active { font-size: 11px; }
+.camp-over.short.many .plate.is-you > b::after { font-size: 6px; }
 .plate.is-you { box-shadow: 0 0 0 2px var(--violet), inset 0 2px 0 var(--seat, transparent); }
 .plate.active { background: #3a2608; box-shadow: 0 0 0 2px var(--amber), inset 0 2px 0 var(--seat, transparent); color: var(--amber-hi); font-size: 13px; z-index: 2; }
 .plate.is-you > b::after { content: ' (you)'; font-family: var(--font-small); font-size: 7px; color: var(--violet-hi); font-weight: 400; }
@@ -487,6 +494,16 @@ dialog .btn { margin-top: 12px; }
 .hearts .inf { font-size: 12px; line-height: 1; color: var(--rose); margin-left: 1px; }
 .hearts-wrap { display: inline-flex; align-items: center; }
 .float.bad { color: var(--rose); }
+
+@media (max-width: 374px) and (max-height: 600px) and (orientation: portrait) {
+  .app.raid .camp-over:not(.big) .plate {
+    font-size: 10px;
+    padding: 1px 4px 2px;
+    gap: 1px;
+  }
+  .app.raid .camp-over:not(.big) .plate.active { font-size: 11px; }
+  .app.raid .camp-over:not(.big) .plate.is-you > b::after { font-size: 5px; }
+}
 .float.t-relic, .float.t-gold, .float.t-silver, .float.t-copper { font-size: 18px; }
 
 /* entrance */
@@ -516,6 +533,12 @@ dialog .btn { margin-top: 12px; }
 .hero-pick[aria-checked="true"] .hero { animation: bob 1.2s steps(2) infinite; }
 .hero-pick:focus-visible { outline: 3px dashed var(--amber-hi); outline-offset: 4px; }
 .hero { display: inline-grid; line-height: 0; }
+/* The picker shows whole heroes; a short window shows heads and shoulders, so Host and Join stay on screen. */
+.hero-pick .hero.bust { display: none; }
+@media (max-height: 760px) {
+  .hero-pick .hero.full { display: none; }
+  .hero-pick .hero.bust { display: inline-grid; }
+}
 .hero svg { image-rendering: pixelated; }
 .raid .btn-main { margin-top: 16px; }
 .or { display: flex; align-items: center; gap: 10px; margin: 16px 3px 6px; font-family: var(--font-small); font-size: 10px; color: var(--dim); }
@@ -760,7 +783,7 @@ dialog .btn { margin-top: 12px; }
   .raid .foot { margin-top: 6px; }
   .raid-title { font-size: 30px; }
   .raid .field-l { margin-top: 8px; }
-  .hero-pick { min-height: 52px; padding: 4px 2px; }
+  .hero-pick { min-height: 52px; padding: 3px 2px; gap: 2px; }
   .reveal-list { gap: 6px; margin-top: 8px; }
   .rv { padding: 6px 9px; gap: 5px; }
 }
@@ -1263,4 +1286,111 @@ dialog .btn { margin-top: 12px; }
 /* ---------- very wide screens: let the dungeon breathe ---------- */
 @media (min-width: 1600px) {
   .app { max-width: 1600px; }
+}
+
+/* Presentation polish: keep the pixel-art identity while clarifying hierarchy. */
+.btn-teal,
+.btn-raid {
+  background: rgba(36, 30, 48, 0.74);
+  border-left: 3px solid var(--teal);
+  color: #c9f4ed;
+  --b: var(--teal-lo);
+}
+.btn-teal:hover {
+  background: rgba(53, 45, 68, 0.88);
+  border-left-color: var(--teal-hi);
+}
+.btn-raid {
+  border-left-color: var(--violet);
+  color: var(--violet-hi);
+  --b: var(--violet-lo);
+}
+.btn-raid:hover {
+  background: rgba(53, 45, 68, 0.88);
+  border-left-color: #c4a6ff;
+}
+.btn-main {
+  box-shadow:
+    0 -3px 0 0 var(--b), 0 3px 0 0 var(--b), -3px 0 0 0 var(--b), 3px 0 0 0 var(--b),
+    inset 0 3px 0 0 rgba(255, 255, 255, 0.18), inset 0 -4px 0 0 rgba(96, 48, 4, 0.2),
+    0 7px 0 rgba(0, 0, 0, 0.24);
+}
+.btn-main:active {
+  box-shadow:
+    0 -3px 0 0 var(--b), 0 3px 0 0 var(--b), -3px 0 0 0 var(--b), 3px 0 0 0 var(--b),
+    inset 0 3px 0 0 rgba(0, 0, 0, 0.28);
+}
+.stat {
+  background: rgba(36, 30, 48, 0.84);
+}
+.tablet {
+  background-image:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.08), transparent 42%),
+    repeating-linear-gradient(0deg, transparent 0 8px, rgba(94, 68, 38, 0.025) 8px 9px);
+  box-shadow:
+    0 -3px 0 0 var(--b), 0 3px 0 0 var(--b), -3px 0 0 0 var(--b), 3px 0 0 0 var(--b),
+    inset 0 3px 0 0 #f6ecd2, inset 0 -6px 0 0 var(--parch-2),
+    0 8px 0 rgba(0, 0, 0, 0.28);
+}
+.prompt,
+.answer input,
+.raid input:not(.code-in),
+.who-name,
+.v-ans {
+  font-family: var(--font-ui);
+}
+.prompt {
+  font-weight: 700;
+  line-height: 1.28;
+}
+.answer input,
+.raid input:not(.code-in) {
+  font-size: 18px;
+}
+.raid input:focus-visible {
+  outline: 3px dashed var(--amber-hi);
+  outline-offset: 3px;
+}
+.lives-box,
+.mine,
+.rv,
+.standings li,
+.rule {
+  background-color: rgba(36, 30, 48, 0.82);
+}
+.raidbar {
+  background: rgba(18, 14, 30, 0.96);
+}
+
+@media (min-width: 1024px) {
+  .app.home .panel {
+    background: linear-gradient(155deg, rgba(27, 22, 36, 0.82), rgba(20, 16, 28, 0.9));
+  }
+}
+
+@media (min-width: 1024px) and (max-width: 1150px) {
+  .app.play:not(.raid) .panel { padding-inline: 18px; }
+  .app.play:not(.raid) #screenPlay .answer { gap: 6px; }
+  .app.play:not(.raid) #screenPlay .answer input {
+    padding-inline: 8px;
+    font-size: 16px;
+  }
+  .app.play:not(.raid) #screenPlay .btn-go {
+    padding-inline: 9px;
+    font-size: 16px;
+  }
+  .app.play:not(.raid) #screenPlay .btn-go kbd {
+    padding: 2px 3px;
+    font-size: 8px;
+  }
+  .app.raid .panel { --px: 18px; }
+  .app.raid .tablet.q .prompt { font-size: clamp(22px, 2.4vw, 28px); }
+}
+
+@media (max-width: 767px) and (orientation: portrait) {
+  #screenRaid .raid-head { margin: 0 0 4px; }
+  #screenRaid .field-l { margin-top: 8px; }
+  #screenRaid .btn-main { margin-top: 8px; }
+  #screenRaid .or { margin: 8px 3px 4px; }
+  #screenRaid .foot { margin-top: 6px; }
 }
