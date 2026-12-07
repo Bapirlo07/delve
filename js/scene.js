@@ -132,11 +132,11 @@ const Scene = (() => {
     const dir = b.x > a.x ? 1 : b.x < a.x ? -1 : b.dir;
     return { x: a.x + (b.x - a.x) * u + TW / 2, y: a.y + (b.y - a.y) * u, dir };
   }
-  // Where the delver waits at the surface: left of the gate, or right of it, facing it, when
-  // the screen has no room on the left.
+  // Where the delver waits at the surface, looking at the gate: left of it, or right of it when
+  // the screen has no room on the left. Either way its torch stops two pixels short of the gate.
   function homeX() {
     const half = Math.ceil((Heroes.CW / 2) * hp / scale), l = xl - 8 - half;
-    return l - half >= 1 ? l : xl + TW * 3 + 5 + half;
+    return l - half >= 1 ? l : xl + TW * 3 + 7 + half;
   }
   const homeDir = () => (homeX() < xl ? 1 : -1);
   // How far down the screen the ground lies on the home page, in world pixels: two thirds of
@@ -217,7 +217,7 @@ const Scene = (() => {
       let n = rate * dt;
       while (n > 0) { if (Math.random() < n) spawnFor(li); n -= 1; }
     }
-    if (mode !== 'home' && Math.random() < dt * 5) {
+    if (Math.random() < dt * 5) {
       const f = flamePos(p);
       addPart({ x: f.x, y: f.y - 2, vx: (Math.random() - 0.5) * 8, vy: -10 - Math.random() * 10, life: 0, max: 0.4 + Math.random() * 0.4, c: Math.random() < 0.5 ? '#ffd35a' : '#ff8a2a', em: 1, s: 1 });
     }
@@ -684,14 +684,13 @@ const Scene = (() => {
   ];
   const FLAME_COL = { o: '#ff8a2a', y: '#ffd35a', w: '#fff2b0' };
   function drawPlayer(p, cY, cX) {
-    // At the surface it faces us, as at the campfire. In the dungeon it is seen from the side,
-    // torch out in front, turned the way the stairs ahead lead.
-    const torch = mode !== 'home';
+    // Seen from the side, torch out in front: turned toward the gate at the surface, and in the
+    // dungeon the way the stairs ahead lead.
     const moving = !!((anim && !anim.settling) || (intro && intro.phase === 1));
     // Walking: mid step, then legs together, the body lowest mid step. Standing: it breathes
     // and blinks.
     const stride = moving && !rm && !(Math.floor(t * 10) & 1);
-    const sp = Heroes.sprite(HERO, !torch ? 'front' : stride ? 'stride' : 'side'), CW = Heroes.CW, CH = Heroes.CH, w = sp.waist;
+    const sp = Heroes.sprite(HERO, stride ? 'stride' : 'side'), CW = Heroes.CW, CH = Heroes.CH, w = sp.waist;
     // where it stands on screen, to the nearest of its own pixels
     const k = scale / hp;
     const at = `translate(${Math.round(offX + (Math.round((p.x + cX) * k) - HW / 2) * hp)}px,${Math.round((Math.round((p.y - cY) * k) - HH) * hp)}px)`;
@@ -710,8 +709,6 @@ const Scene = (() => {
       g.globalAlpha = 1;
     };
     put(img, 1);
-    // at the surface the gate's torches catch its edge
-    if (!torch) { put(sp.rimR, 0.4); return; }
     // a wrong answer makes the torch gutter
     if (torchDim > 0 && Math.random() < 0.35) return;
     put(sp.warm, 0.1);
@@ -905,7 +902,7 @@ const Scene = (() => {
     let r = 48 - Math.min(pd, MAX) * 0.03;
     r *= 1 + Math.sin(t * 11) * 0.04 + Math.sin(t * 23.7) * 0.03;
     if (torchDim > 0) r *= (0.45 + 0.55 * (1 - torchDim)) * (Math.random() < 0.3 ? 0.7 : 1);
-    if (mode !== 'home') lights.push({ x: f.x + cX, y: f.y - cY, r, i: 1, k: 0 });
+    lights.push({ x: f.x + cX, y: f.y - cY, r, i: 1, k: 0 });
     const ghosts = ghostList(cY);
     ghosts.forEach(g => lights.push({ x: g.x + cX + 3, y: g.y - cY + 4, r: 13, i: 0.5, k: 4 }));
 
