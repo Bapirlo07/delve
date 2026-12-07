@@ -6,6 +6,8 @@
 //   deno task check-questions                 check everything (and any runs asked for from the dashboard)
 //   deno task check-questions --only answers  just one part: answers, questions or health
 //   deno task check-questions --queued-only   only if a run was asked for from the dashboard
+//   deno task check-questions --queued-only --wait   the same, after any run that is going: how
+//                                             Run now on the dashboard starts it
 //   deno task check-questions --local         dry run into an in-memory copy of the seed
 //
 // Needs SUPABASE_DB_URL unless --local. GEMINI_API_KEY is optional: without it only the rule
@@ -13,7 +15,8 @@
 // (no key needed; --no-page-views skips that).
 //
 // If another run is going, this one waits for it (up to ten minutes) instead of giving up, so a
-// run started from the dashboard still does its work. The hourly look (--queued-only) doesn't wait.
+// run started from the dashboard still does its work. The hourly look (--queued-only alone)
+// doesn't wait: it comes round again.
 
 import postgres from 'npm:postgres@4.2.0';
 import { fromPostgresJs, postgresOptions } from '../engine/db.js';
@@ -56,13 +59,14 @@ if (!args.includes('--no-page-views')) {
 }
 
 const queuedOnly = args.includes('--queued-only');
+const waits = !queuedOnly || args.includes('--wait');
 const WAIT_MS = 15_000;
 const WAIT_TRIES = 40;
 let r;
 try {
   for (let i = 0; ; i++) {
     r = await processCheckerRuns(db, deps, { only, queuedOnly });
-    if (r?.status !== 'busy' || queuedOnly || i >= WAIT_TRIES) break;
+    if (r?.status !== 'busy' || !waits || i >= WAIT_TRIES) break;
     if (i === 0) console.log('Another checker run is going; waiting for it to finish.');
     await new Promise(done => setTimeout(done, WAIT_MS));
   }
@@ -74,7 +78,7 @@ if (!r) {
   Deno.exit(0);
 }
 if (r.status === 'busy') {
-  console.log(queuedOnly ? 'Another checker run is going; this one does nothing.' : 'The other checker run is still going after ten minutes; this one does nothing.');
+  console.log(waits ? 'The other checker run is still going after ten minutes; this one does nothing.' : 'Another checker run is going; this one does nothing.');
   Deno.exit(0);
 }
 if (r.status === 'failed') {

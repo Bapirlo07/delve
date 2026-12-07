@@ -14,10 +14,14 @@ import { serveJson } from '../_shared/serve.ts';
 import { handleAdmin } from '../../../engine/admin-api.js';
 import { createWorkflowStarter } from '../../../engine/github.js';
 
-// Read on each request, so secrets set later are used without deploying again.
-const startChecker = () => createWorkflowStarter({
-  token: Deno.env.get('GITHUB_DISPATCH_TOKEN'), repo: Deno.env.get('GITHUB_REPO'), workflow: 'question-checker.yml',
-});
+// Read on each request, so secrets set later are used without deploying again. The workflow is
+// started for the run asked for here and nothing else (its from_dashboard input).
+const startChecker = () => {
+  const start = createWorkflowStarter({
+    token: Deno.env.get('GITHUB_DISPATCH_TOKEN'), repo: Deno.env.get('GITHUB_REPO'), workflow: 'question-checker.yml',
+  });
+  return start && (() => start({ from_dashboard: 'true' }));
+};
 
 // Dataset imports carry up to 500 questions, so this function accepts larger requests.
 serveJson('admin', (db, user, body) => handleAdmin(db, user, body, { startChecker: startChecker() }), { maxBody: 5_000_000 });

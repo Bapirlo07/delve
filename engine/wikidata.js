@@ -30,7 +30,10 @@ export class WikidataError extends Error {
 // Every category query returns: the entity, its English label, its English Wikipedia article
 // (entities without one are too obscure for a quiz) and its other English names and spellings.
 // Entities with a dissolution date (former countries, abolished prefectures) are left out.
-export function buildQuery(def, { limit = 700 } = {}) {
+// The most items one query returns. A result this long was cut off, so it says little about
+// what isn't in it.
+export const QUERY_LIMIT = 700;
+export function buildQuery(def, { limit = QUERY_LIMIT } = {}) {
   const langs = LABEL_LANGUAGES.map(l => `"${l}"`).join(', ');
   // People lists also fetch the recorded family name (P734), so surnames are never guessed from
   // word order ("Tu Youyou" has the family name "Tu", not "Youyou").

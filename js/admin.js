@@ -637,7 +637,9 @@ function botFixes(bot, { id, done, answers = null }) {
   const inPlay = name => !have || !!have.get(key(name))?.active;
   const offs = [
     ...(ai.wrong || []).filter(inPlay).map(name => ({ name, on: true, why: 'the AI says it isn\'t correct' })),
-    ...(ai.disputed || []).filter(inPlay).map(name => ({ name, on: false, why: 'Wikidata lists it and the AI says it\'s wrong; the AI may be out of date' })),
+    ...(ai.disputed || []).filter(inPlay).map(name => ({ name, on: false, why: (ai.matched || []).includes(name)
+      ? 'the question\'s Wikidata cross-check found it and the AI says it\'s wrong; check which is right'
+      : 'Wikidata lists it and the AI says it\'s wrong; the AI may be out of date' })),
     ...(ai.doubtful || []).filter(inPlay).map(name => ({ name, on: false, why: 'the AI isn\'t sure' })),
   ];
   const adds = (ai.missing || []).filter(name => !have || !have.has(key(name)));
@@ -854,19 +856,26 @@ async function viewAi() {
 // ---------------------------------------------------------------- question checker
 const RUN_STATUS = { queued: 'Waiting to start', running: 'Running', succeeded: 'Done', failed: 'Failed' };
 // While a run is waiting or going, the Checker page looks every ten seconds (for up to a quarter
-// of an hour) and shows the new state as soon as it changes, unless you are typing in its settings.
+// of an hour) and shows the new state as soon as it changes, but never while its settings have
+// changes that aren't saved: redrawing the page would undo them.
 let checkerWatch = null;
+let checkerWatchId = 0;
 function watchChecker(o) {
   clearTimeout(checkerWatch);
+  // Only the newest watcher goes on: a look of an older one, still waiting for its reply when the
+  // page was drawn again, stops when the reply comes.
+  const mine = ++checkerWatchId;
   const state = x => `${x.queued}|${x.running}|${x.runs[0]?.id}|${x.runs[0]?.status}|${x.runs.find(r => r.status === 'queued')?.dispatched_at || ''}`;
   if (!o.queued && !o.running) return;
   const was = state(o);
   let looks = 0;
   const look = async () => {
-    if (location.hash !== '#checker' || !me || ++looks > 90) return;
+    if (mine !== checkerWatchId || location.hash !== '#checker' || !me || ++looks > 90) return;
     const now = bulkRunning ? null : await api('checkerOverview').catch(() => null);
-    if (location.hash !== '#checker') return;
-    if (now && state(now) !== was && !main.querySelector('form.panel')?.contains(document.activeElement)) return route();
+    if (mine !== checkerWatchId || location.hash !== '#checker') return;
+    const form = main.querySelector('form.panel');
+    const editing = !!form && (form.dataset.dirty === '1' || form.contains(document.activeElement));
+    if (now && state(now) !== was && !editing) return route();
     checkerWatch = setTimeout(look, 10_000);
   };
   checkerWatch = setTimeout(look, 10_000);
@@ -895,7 +904,10 @@ async function viewChecker() {
   const verdicts = obj => Object.entries(obj || {}).sort((a, b) => b[1] - a[1])
     .map(([v, n]) => h('span', { class: 'chip' }, `${n} ${BOT_VERDICT[v] || v}`));
 
-  const settings = h('form', { class: 'panel stack', onsubmit: e => {
+  // Changed but not saved yet (a tick doesn't always move the focus into the form, so focus
+  // alone can't tell): the page isn't redrawn by itself meanwhile.
+  const touched = e => { e.currentTarget.dataset.dirty = '1'; };
+  const settings = h('form', { class: 'panel stack', oninput: touched, onchange: touched, onsubmit: e => {
     e.preventDefault();
     const f = e.currentTarget;
     const config = { max_items: Number(f.max_items.value), missed_answer_players: Number(f.missed_answer_players.value) };

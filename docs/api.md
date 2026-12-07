@@ -25,7 +25,7 @@ Content-Type: application/json
 | 403 | Not allowed | `forbidden` (players, admin function), `admin_only`, `not_in_room`, `not_host` |
 | 404 | Not found | `room_not_found`, `unknown_round`, `not_found` |
 | 405 | Not a POST | `method` |
-| 409 | Conflicts with the current state | `room_full`, `name_taken`, `already_started`, `round_closed`, `invalid_transition`, `status_changed`, `not_swappable`, `not_eligible`, `not_enough_questions`, `duplicate`, `already_resolved`, `already_live`, `alias_conflict`, `answer_exists`, `slug_taken`, `in_use` |
+| 409 | Conflicts with the current state | `room_full`, `name_taken`, `already_started`, `round_closed`, `invalid_transition`, `status_changed`, `not_swappable`, `not_eligible`, `not_enough_questions`, `duplicate`, `already_resolved`, `already_live`, `not_waiting`, `alias_conflict`, `answer_exists`, `slug_taken`, `in_use` |
 | 413 | Body too large | `too_large` |
 | 429 | Too many requests | `rate_limited` |
 | 500 | Server error (logged; no details returned) | `server` |
@@ -124,7 +124,7 @@ Code: `supabase/functions/admin` → `engine/admin-api.js` → `engine/admin.js`
 | `checkerOverview` | editor | – | the checker's `config`, recent `runs` (with `dispatched_at`: when GitHub was asked to start one), `queued`, `running`, verdicts `waiting`, what it `acted` on by itself, and `instant`: whether **Run now** starts a run at once |
 | `setCheckerConfig` | admin | `config` (only what changes) | the settings as they now are |
 | `queueCheckerRun` | admin | – | `runId`, `already` (a run was waiting), `instant`, `started` (GitHub accepted the request, or was asked in the last 2 minutes), `startError` (why it didn't, in plain words; the run then waits for the hourly look) |
-| `applyCheckerFixes` | editor | `id` (a pending or reviewing question), `switchOff` (answer names), `add` (`[{ name, tier }]`), `tiers` (`[{ answerId, to }]`) | `off`, `added`, `merged`, `conflicts`, `tiers`. Only what the question's verdict suggested is done, the rest is ignored; `already_live` for a live question, `not_found` without a verdict |
+| `applyCheckerFixes` | editor | `id` (a pending or reviewing question), `switchOff` (answer names), `add` (`[{ name, tier }]`), `tiers` (`[{ answerId, to }]`) | `off`, `added`, `merged`, `conflicts`, `tiers`. Only what the question's verdict suggested is done, the rest is ignored. `tier` and `to` are whole numbers 0 to 3: a new answer without one is `bad_request`, a move without one is ignored. `already_live` for a live question, `not_waiting` for a rejected or archived one, `not_found` without a verdict |
 | `undoChecker` | editor | `type` (`answer` or `question`), `id` | puts back what the checker rejected by itself; it isn't touched again |
 
 Answers in `createQuestion`, `addAnswers` and datasets are either a string or `{ "canonical": "Sapphire", "tier": 2, "aliases": ["Saphire"] }` (`tier` 0 Copper, 1 Silver, 2 Gold, 3 Relic; `createQuestion` and `addAnswers` call it `provisionalTier`). [examples/approved-questions.json](../examples/approved-questions.json) is a full dataset in this format.

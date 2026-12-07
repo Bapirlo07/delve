@@ -68,7 +68,7 @@ pg_restore --no-owner --dbname "<new connection string>" delve-full-<date>.dump
 | Rarity refresh | every night | recomputes rarity from players' answers, clears old rate-limit counters, and cleans up old player data: answer text after 90 days, Raid names a day after the Raid, Supabase Auth's sign-in log after 30 days (`engine/privacy.js`). Each part runs even if another fails; any failure fails the run |
 | Wikidata import | every Monday | refreshes Wikidata questions; changes to live questions wait for review |
 | AI question batches | Wednesdays, and hourly for batches queued from the dashboard | asks Gemini for new questions, which wait for review |
-| Question checker | every day at 05:30 UTC, hourly for a run asked for from the dashboard, and at once when **Run now** starts it | leaves a verdict on unrecognised answers, waiting questions and live questions (`engine/checker.js`); compares tiers with Wikipedia page views. A run started while another is going waits for it, up to ten minutes; the hourly look doesn't wait |
+| Question checker | every day at 05:30 UTC, hourly for a run asked for from the dashboard, and at once when **Run now** starts it | leaves a verdict on unrecognised answers, waiting questions and live questions (`engine/checker.js`); compares tiers with Wikipedia page views. The daily run, and a run that Run now started, wait for a run that is going, up to ten minutes; the hourly look doesn't wait. A run that Run now started only does the run that was asked for (`--queued-only --wait`) |
 | Question bank backup | every Sunday | the backup above |
 
 Each does nothing until its secrets are set, and can be started by hand from the **Actions** tab.

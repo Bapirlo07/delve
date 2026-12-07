@@ -132,7 +132,7 @@ Then open http://127.0.0.1:8787/admin.html. It uses an in-memory copy of the sta
    Or add both in the Supabase dashboard under **Edge Functions → Secrets**. The function reads them on its next request; nothing needs deploying again.
 7. Open **Checker** in the dashboard. Its first paragraph now says that Run now starts a run on GitHub. Press **Run now**: the button changes to **Run waiting to start**, and the page shows the run's result by itself a minute or two later.
 
-The Action is started on the `main` branch. If GitHub refuses (the token expired, it lacks the Actions permission, the repository's name is mistyped), the Checker page says which, and the run waits for the hourly look as it would without a token. The token is only ever sent to GitHub: never to the page, the database or a log.
+The Action is started on the `main` branch, told that the dashboard started it (its `from_dashboard` input), so it does the run you asked for and no other. If GitHub refuses (the token expired, it lacks the Actions permission, the repository's name is mistyped), the Checker page says which, and the run waits for the hourly look as it would without a token. The token is only ever sent to GitHub: never to the page, the database or a log.
 
 ## Environment variables
 

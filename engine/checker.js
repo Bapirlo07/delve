@@ -31,7 +31,7 @@ import { createIndex, nearMisses, normalizeAnswer } from './match.js';
 import { acceptAsAlias, rejectItem } from './review.js';
 import { setStatus, addAnswersTx, detectRelated, PLAYABLE } from './question-bank.js';
 import { lowQuality } from './admin.js';
-import { tierCutoffs } from './wikidata.js';
+import { tierCutoffs, QUERY_LIMIT } from './wikidata.js';
 
 export const CHECKER_DEFAULTS = {
   enabled: true, auto_spelling: true, auto_nonsense: true, auto_duplicates: true, tier_checks: true, max_items: 40, missed_answer_players: 5,
@@ -42,6 +42,10 @@ const ANSWER_VERDICTS = ['spelling', 'new_answer', 'wrong', 'nonsense', 'unsure'
 const QUESTION_VERDICTS = ['approve', 'fix', 'reject', 'unsure'];
 const HEALTH_CODES = ['hard_to_answer', 'many_unmatched', 'one_answer'];
 const MAX_TRIES = 3; // runs an answer is asked about again when the AI gives no verdict
+// Raise this when the checker learns something that makes its older verdicts worth making again
+// (2: today's date, answers Wikidata lists, tiers from page views). Every waiting item whose
+// verdict came from an older version is then checked once more, new items first.
+export const CHECK_VERSION = 2;
 const today = deps => (/^\d{4}-\d{2}-\d{2}$/.test(deps.today || '') ? deps.today : new Date().toISOString().slice(0, 10));
 // Postgres array literal, so array parameters work the same with every driver.
 const pgArray = list => '{' + list.map(v => '"' + String(v).replace(/["\\]/g, '\\$&') + '"').join(',') + '}';
@@ -68,7 +72,8 @@ const strList = (v, max = 20) => (Array.isArray(v) ? v : []).map(x => str(x, 80)
 async function previousChecks(db, type, ids) {
   if (!ids.length) return new Map();
   const { rows } = await db.query(
-    `select target_id, fingerprint, verdict, acted, details from bot_checks where target_type = $1 and target_id = any($2::text[])`,
+    `select target_id, fingerprint, verdict, confidence, summary, acted, model, details from bot_checks
+      where target_type = $1 and target_id = any($2::text[])`,
     [type, `{${ids.map(i => `"${i}"`).join(',')}}`]);
   return new Map(rows.map(r => [r.target_id, r]));
 }
@@ -80,23 +85,28 @@ async function saveCheck(db, { type, id, fingerprint, verdict, confidence = null
      on conflict (target_type, target_id) do update set fingerprint = excluded.fingerprint, verdict = excluded.verdict,
        confidence = excluded.confidence, summary = excluded.summary, details = excluded.details, acted = excluded.acted,
        model = excluded.model, checked_at = now()`,
-    [type, String(id), fingerprint, verdict, confidence, str(summary, 500), JSON.stringify(details), acted, model]);
+    [type, String(id), fingerprint, verdict, confidence, str(summary, 500), JSON.stringify({ ...details, v: CHECK_VERSION }), acted, model]);
 }
 
 // Retries. A saved fingerprint ends in "|final" when the verdict can't get better (the AI gave
 // one, a rule decided, or the AI was asked MAX_TRIES times), or "|rules" when only the rules
 // judged it: those are asked about again when the AI is available, after anything new, so they
-// can't take the whole budget run after run. "|views" is a question whose page views couldn't
-// be read (Wikipedia was unreachable): it is checked again, up to MAX_TRIES times, when page
-// views are available.
+// can't take the whole budget run after run. "|views" is a question with its verdict made whose
+// page views couldn't be read (Wikipedia was unreachable): only its page views are read again
+// (viewsOnly), when they are available; a "|rules" one waiting for page views too is checked
+// again for them even without the AI.
+// A verdict made by an older version of the checker (CHECK_VERSION) is made again, as if the item
+// were new, except where an editor undid what the checker did: that one is left alone for good.
 function stateOf(p, base, { ai = false, views = false } = {}) {
   const fresh = { state: 'fresh', tries: 0, viewTries: 0 };
   if (!p) return fresh;
-  if (p.fingerprint === `${base}|final`) return null;
+  const ending = ['final', 'rules', 'views'].find(e => p.fingerprint === `${base}|${e}`);
+  if (!ending) return fresh;
+  if ((Number(p.details?.v) || 1) < CHECK_VERSION && p.acted !== 'undone') return fresh;
+  if (ending === 'final') return null;
   const again = { state: 'retry', tries: Number(p.details?.tries) || 0, viewTries: Number(p.details?.viewTries) || 0 };
-  if (p.fingerprint === `${base}|rules`) return ai ? again : null;
-  if (p.fingerprint === `${base}|views`) return views ? again : null;
-  return fresh;
+  if (ending === 'rules') return ai || (views && p.details?.viewsWaiting) ? again : null;
+  return views ? { ...again, viewsOnly: true } : null;
 }
 // After asking the AI: an AI failure (quota, outage) doesn't use up a try; an item it skipped in
 // a good reply does.
@@ -307,7 +317,12 @@ async function checkAnswers(db, cfg, deps, out) {
 
   const fresh = [], retry = [];
   for (const it of items) {
-    it.base = `${it.normalized}|${bank.get(it.question_id).version}`;
+    // Typed exactly as an answer a Wikidata import added, still switched off until an editor
+    // looks at that import. Part of the fingerprint, so the verdict is made again once the
+    // import is dealt with.
+    const hit = bank.get(it.question_id).index.forms.get(it.normalized);
+    it.listedId = hit && hit.active === false && fromImport.has(hit.id) ? hit.id : null;
+    it.base = `${it.normalized}|${bank.get(it.question_id).version}${it.listedId ? `|import:${it.listedId}` : ''}`;
     const st = stateOf(prev.get(String(it.id)), it.base, { ai: !!deps.gemini });
     if (!st) continue;
     it.tries = st.tries;
@@ -360,8 +375,7 @@ async function checkAnswers(db, cfg, deps, out) {
       let verdict = 'unsure', confidence = 'low', summary = '', acted = null;
       // Typed exactly as an answer Wikidata lists, which is switched off until an editor looks at
       // that import: not something to call wrong or nonsense.
-      const hit = index.forms.get(it.normalized);
-      const listed = hit && hit.active === false && fromImport.has(hit.id) ? answers.find(a => Number(a.id) === hit.id) : null;
+      const listed = it.listedId ? answers.find(a => Number(a.id) === it.listedId) : null;
       if (listed) details.listed = { answerId: Number(listed.id), answer: listed.canonical };
 
       if (listed && !['spelling', 'new_answer'].includes(fromAi?.verdict)) {
@@ -434,20 +448,27 @@ async function loadWaiting(db) {
        from question_relations r join questions qa on qa.id = r.question_id join questions qb on qb.id = r.related_id
       where r.question_id = any($1::uuid[]) or r.related_id = any($1::uuid[])
       order by r.question_id, r.related_id`, [ids]);
-  const byId = new Map(qs.map(q => [q.id, { ...q, answers: [], related: [], listed: new Set() }]));
+  const byId = new Map(qs.map(q => [q.id, { ...q, answers: [], related: [], listed: new Map() }]));
   for (const a of answers) byId.get(a.question_id)?.answers.push(a);
-  // Answers Wikidata lists: ones imported from it, and ones its cross-check confirmed. The
-  // cross-check's list of unconfirmed answers must be complete to count (older ones were cut
-  // short), and it only speaks for the answers the question was written with.
-  for (const q of byId.values()) for (const a of q.answers) if (a.wikidata) q.listed.add(normalizeAnswer(a.canonical));
+  // Answers Wikidata lists (normalised name -> how we know): 'wikidata' for ones imported from
+  // it, 'crosscheck' for ones an AI-made question's cross-check found. A cross-check counts for
+  // less: its query was written by the AI that wrote the question. It is not used at all when
+  // the query was cut off at its limit (too broad to tell anything) or matched under half the
+  // answers (the wrong query), or when its list of unconfirmed answers is incomplete (older ones
+  // were cut short); and it only speaks for the answers the question was written with.
+  for (const q of byId.values()) for (const a of q.answers) if (a.wikidata) q.listed.set(normalizeAnswer(a.canonical), 'wikidata');
   for (const { question_id: id, id: sourceId, v } of verified) {
     const q = byId.get(id);
     const unconfirmed = Array.isArray(v.unconfirmed) ? v.unconfirmed : null;
-    if (!q || !(Number(v.wikidataItems) > 0) || !unconfirmed || unconfirmed.length !== Number(v.total) - Number(v.confirmed)) continue;
+    const items = Number(v.wikidataItems);
+    // Older cross-checks didn't record being cut off: a list near the limit is taken to be.
+    const cutOff = v.truncated === true || items >= QUERY_LIMIT * 0.9;
+    if (!q || !(items > 0) || cutOff || !(Number(v.share) >= 0.5)) continue;
+    if (!unconfirmed || unconfirmed.length !== Number(v.total) - Number(v.confirmed)) continue;
     const not = new Set(unconfirmed.map(normalizeAnswer));
     for (const a of q.answers) {
       const n = normalizeAnswer(a.canonical);
-      if (String(a.source_id) === String(sourceId) && !not.has(n)) q.listed.add(n);
+      if (String(a.source_id) === String(sourceId) && !not.has(n) && !q.listed.has(n)) q.listed.set(n, 'crosscheck');
     }
   }
   for (const r of related) {
@@ -489,12 +510,48 @@ async function checkQuestions(db, cfg, deps, out) {
     const base = hash(JSON.stringify([q.text, q.category, q.answers.map(a => [a.canonical, a.provisional_tier, a.active]), q.related.map(x => [x.id, x.status, x.kind])]));
     const st = stateOf(prev.get(q.id), base, { ai: !!deps.gemini, views: !!deps.wikipedia && cfg.tier_checks });
     if (!st) continue;
-    (st.state === 'fresh' ? fresh : retry).push({ q, base, tries: st.tries, viewTries: st.viewTries });
+    (st.state === 'fresh' ? fresh : retry).push({ q, base, tries: st.tries, viewTries: st.viewTries, viewsOnly: !!st.viewsOnly, kept: prev.get(q.id) });
   }
   const todo = [...fresh, ...retry].slice(0, cfg.max_items);
-  // Page views are looked up until a lookup fails: after that Wikipedia is taken to be
-  // unreachable for the rest of the run, and those questions are tried again next run.
+  // Tiers by page views for one question. A Wikidata list got its tiers that way already, from
+  // each answer's own article rather than its name, so it is left alone. Returns
+  //   tiers      the proposals, or null when they weren't worked out
+  //   viewTries  how many lookups of this question's own have failed so far
+  //   waiting    wanted but not read, and worth trying on a later run
+  // After one failed lookup Wikipedia is taken to be unreachable for the rest of the run: the
+  // questions not asked about wait for the next run, which costs them no try. Only a question
+  // whose own lookup fails MAX_TRIES times goes without, so an outage can't keep one waiting for
+  // good, and can't use up the tries of questions that were never asked about.
   const lookups = { on: !!deps.wikipedia && cfg.tier_checks, failed: null };
+  async function compareTiers(q, missing, viewTries) {
+    const active = q.answers.filter(a => a.active);
+    const wikidataList = active.filter(a => a.wikidata).length * 2 >= active.length;
+    if (!deps.wikipedia || !cfg.tier_checks || wikidataList || !active.length) return { tiers: null, viewTries: 0, waiting: false };
+    if (!lookups.on) return { tiers: null, viewTries, waiting: true };
+    try {
+      const views = await viewsFor(deps.wikipedia, [...active.map(a => a.canonical), ...missing]);
+      const t = tierProposals(active, views);
+      out.questions.tierChanges += t.changes.length;
+      return {
+        tiers: {
+          changes: t.changes, known: t.known, of: active.length,
+          // The tier each missing answer would get, where it has a page of its own.
+          missing: Object.fromEntries(missing.filter(n => views.has(n)).map(n => [n, { views: views.get(n), tier: t.tierOf(views.get(n)) }])),
+        },
+        viewTries: 0, waiting: false,
+      };
+    } catch (e) {
+      // Not an error of the run: the verdicts stand, and the tiers are compared next time.
+      lookups.on = false;
+      lookups.failed = e.message || String(e);
+      out.warnings.push(`Wikipedia page views couldn't be read (${lookups.failed}); tiers will be compared on a later run`);
+      return { tiers: null, viewTries: viewTries + 1, waiting: viewTries + 1 < MAX_TRIES };
+    }
+  }
+  const viewNotes = t => ({
+    ...(t.viewTries ? { viewTries: t.viewTries } : {}),
+    ...(t.waiting || t.viewTries ? { viewsError: lookups.failed } : {}), ...(t.waiting ? { viewsWaiting: true } : {}),
+  });
 
   // Clear-cut duplicates first: they need no AI.
   const rest = [];
@@ -522,8 +579,22 @@ async function checkQuestions(db, cfg, deps, out) {
     }
   }
 
-  for (let i = 0; i < rest.length; i += 4) {
-    const batch = rest.slice(i, i + 4).map((t, j) => ({ ...t, key: `q${j + 1}` }));
+  // Questions with their verdict made and only page views still to read: the verdict stays as it
+  // is (the AI isn't asked again, and a run where it can't be reached can't lose its verdict).
+  for (const t of rest.filter(t => t.viewsOnly)) {
+    const { viewTries: _tries, viewsError: _error, viewsWaiting: _waiting, ...kept } = t.kept.details || {};
+    const r = await compareTiers(t.q, kept.ai?.missing || [], t.viewTries);
+    await saveCheck(db, {
+      type: 'question', id: t.q.id, fingerprint: `${t.base}|${r.waiting ? 'views' : 'final'}`,
+      verdict: t.kept.verdict, confidence: t.kept.confidence, summary: t.kept.summary, acted: t.kept.acted, model: t.kept.model,
+      details: { ...kept, tiers: r.tiers, ...viewNotes(r) },
+    });
+    if (!r.waiting) out.questions.checked++;
+  }
+
+  const asking = rest.filter(t => !t.viewsOnly);
+  for (let i = 0; i < asking.length; i += 4) {
+    const batch = asking.slice(i, i + 4).map((t, j) => ({ ...t, key: `q${j + 1}` }));
     const ai = new Map();
     let model = null, aiError = null;
     if (deps.gemini) {
@@ -541,11 +612,13 @@ async function checkQuestions(db, cfg, deps, out) {
           const suggested = new Map(strList(x.missing_answers, 10).map(n => [normalizeAnswer(n), n]));
           const said = own(x.wrong_answers);
           // What it calls wrong but Wikidata lists is a disagreement, not a wrong answer.
+          // `matched` are the disputed ones only a cross-check vouches for.
           const disputed = said.filter(n => b.q.listed.has(normalizeAnswer(n)));
+          const matched = disputed.filter(n => b.q.listed.get(normalizeAnswer(n)) === 'crosscheck');
           const wrong = said.filter(n => !disputed.includes(n));
           ai.set(b.key, {
             verdict: x.verdict, confidence: CONFIDENCE.includes(x.confidence) ? x.confidence : 'low',
-            wrong, disputed, doubtful: own(x.doubtful_answers).filter(n => !said.includes(n)),
+            wrong, disputed, matched, doubtful: own(x.doubtful_answers).filter(n => !said.includes(n)),
             missing: [...suggested].filter(([n]) => n && !names.has(n)).map(([, name]) => name),
             tiers: str(x.tier_notes), wording: str(x.wording_notes), reason: str(x.reason),
           });
@@ -573,11 +646,17 @@ async function checkQuestions(db, cfg, deps, out) {
         summary = fromAi.reason;
         if (fromAi.disputed.length) {
           const n = fromAi.disputed.length;
-          // When that disagreement is all it has against the question, the verdict isn't
-          // "fix" or "reject" (or "approve", with an answer it called wrong): an editor decides.
-          if (!fromAi.wrong.length && !fromAi.wording && !b.rules.reasons.length) { verdict = 'unsure'; confidence = 'low'; }
-          summary = `The AI and Wikidata disagree about ${n === 1 ? `“${fromAi.disputed[0]}”` : `${n} answers`}: Wikidata lists ${n === 1 ? 'it' : 'them'}, ` +
-            `and the AI's knowledge may be out of date, so check ${n === 1 ? 'it' : 'them'} yourself. The AI said: ${fromAi.reason}`;
+          const them = n === 1 ? 'it' : 'them';
+          // "Not sure", for an editor to decide, only when Wikidata itself lists every one of
+          // them and the AI has nothing else against the question (or called it ready, with an
+          // answer it thinks is wrong). Anything else it found keeps its verdict, and so does a
+          // dispute that rests on a cross-check.
+          const nothingElse = !fromAi.wrong.length && !fromAi.doubtful.length && !fromAi.missing.length && !fromAi.tiers && !fromAi.wording && !b.rules.reasons.length;
+          if (!fromAi.matched.length && (nothingElse || verdict === 'approve')) { verdict = 'unsure'; confidence = 'low'; }
+          else if (verdict === 'approve') verdict = 'fix';
+          const how = fromAi.matched.length === n ? `the question's Wikidata cross-check found ${them}` : `Wikidata lists ${them}`;
+          summary = `The AI and Wikidata disagree about ${n === 1 ? `“${fromAi.disputed[0]}”` : `${n} answers`}: ${how}, ` +
+            `and the AI's knowledge may be out of date, so check ${them} yourself. The AI said: ${fromAi.reason}`;
         }
       } else {
         verdict = b.rules.reasons.length ? 'fix' : 'unsure';
@@ -585,39 +664,11 @@ async function checkQuestions(db, cfg, deps, out) {
         summary = `${b.rules.reasons.length ? 'The rule checks found problems.' : 'The rule checks passed.'} ${noAi}`;
       }
 
-      // Tiers by page views. A Wikidata list got its tiers that way already, from each answer's
-      // own article rather than its name, so it is left alone.
-      const active = b.q.answers.filter(a => a.active);
-      const wikidataList = active.filter(a => a.wikidata).length * 2 >= active.length;
-      const wanted = !!deps.wikipedia && cfg.tier_checks && !wikidataList && active.length > 0;
-      let tiers = null;
-      if (wanted && lookups.on) {
-        try {
-          const missing = fromAi?.missing || [];
-          const views = await viewsFor(deps.wikipedia, [...active.map(a => a.canonical), ...missing]);
-          const t = tierProposals(active, views);
-          tiers = {
-            changes: t.changes, known: t.known, of: active.length,
-            // The tier each missing answer would get, where it has a page of its own.
-            missing: Object.fromEntries(missing.filter(n => views.has(n)).map(n => [n, { views: views.get(n), tier: t.tierOf(views.get(n)) }])),
-          };
-          out.questions.tierChanges += t.changes.length;
-        } catch (e) {
-          // Not an error of the run: the verdicts stand, and the tiers are compared next time.
-          lookups.on = false;
-          lookups.failed = e.message || String(e);
-          out.warnings.push(`Wikipedia page views couldn't be read (${lookups.failed}); tiers will be compared on a later run`);
-        }
-      }
-      // Wanted but not read: tried again on a later run, a few times.
-      const viewTries = wanted && !tiers ? b.viewTries + 1 : 0;
-      const state = !final ? 'rules' : viewTries && viewTries < MAX_TRIES ? 'views' : 'final';
+      const t = await compareTiers(b.q, fromAi?.missing || [], b.viewTries);
+      const state = !final ? 'rules' : t.waiting ? 'views' : 'final';
       await saveCheck(db, {
         type: 'question', id: b.q.id, fingerprint: `${b.base}|${state}`, verdict, confidence, summary,
-        details: {
-          rules: b.rules.reasons, ai: fromAi || null, tiers,
-          ...(missed ? { tries: miss.tries, aiError } : {}), ...(viewTries ? { viewTries, viewsError: lookups.failed } : {}),
-        }, model,
+        details: { rules: b.rules.reasons, ai: fromAi || null, tiers: t.tiers, ...(missed ? { tries: miss.tries, aiError } : b.tries && !fromAi ? { tries: b.tries } : {}), ...viewNotes(t) }, model,
       });
       if (missed && !final) out.questions.retried++;
       else out.questions.checked++;
@@ -761,25 +812,32 @@ export async function failStaleRuns(db, { staleMinutes = 60, queuedHours = QUEUE
   return rows.map(r => Number(r.id));
 }
 
+// Any number; it only has to be the same wherever a run is started.
+const RUN_LOCK = 727274;
 export async function processCheckerRuns(db, deps = {}, { queuedOnly = false, only = null, staleMinutes = 60 } = {}) {
   await failStaleRuns(db, { staleMinutes });
   // Nothing starts while another run is going: two runs at once would check the same items twice.
-  // The running one does a full check; queued runs wait for the next look.
-  const { rows: busy } = await db.query(`select 1 from checker_runs where status = 'running' limit 1`);
-  if (busy.length) return { status: 'busy', runIds: [] };
-  const { rows: claimed } = await db.query(
-    `update checker_runs set status = 'running', started_at = now() where status = 'queued' returning id`);
-  if (!claimed.length && queuedOnly) return null;
-  let ids = claimed.map(r => Number(r.id));
-  if (!ids.length) {
-    const { rows: [r] } = await db.query(
+  // The running one does a full check; queued runs wait for the next look. Looking and starting
+  // happen under one lock, so two processes that begin together can't both find nothing running.
+  const begun = await db.transaction(async tx => {
+    await tx.query(`select 1 as locked from (select pg_advisory_xact_lock(${RUN_LOCK})) l`);
+    const { rows: busy } = await tx.query(`select 1 from checker_runs where status = 'running' limit 1`);
+    if (busy.length) return { busy: true };
+    const { rows: claimed } = await tx.query(
+      `update checker_runs set status = 'running', started_at = now() where status = 'queued' returning id`);
+    if (claimed.length) return { ids: claimed.map(r => Number(r.id)), asked: true };
+    if (queuedOnly) return { ids: [] };
+    const { rows: [r] } = await tx.query(
       `insert into checker_runs (status, trigger, started_at) values ('running', 'schedule', now()) returning id`);
-    ids = [Number(r.id)];
-  }
+    return { ids: [Number(r.id)], asked: false };
+  });
+  if (begun.busy) return { status: 'busy', runIds: [] };
+  if (!begun.ids.length) return null;
+  const { ids } = begun;
   const list = `{${ids.join(',')}}`;
   try {
     // A run someone asked for always checks everything.
-    const r = await runChecker(db, deps, { only: claimed.length ? null : only });
+    const r = await runChecker(db, deps, { only: begun.asked ? null : only });
     await db.query(
       `update checker_runs set status = 'succeeded', result = $2, error = $3, finished_at = now() where id = any($1::bigint[])`,
       [list, JSON.stringify(r), r.errors?.length ? r.errors.slice(0, 5).join('; ') : r.reason || null]);
@@ -912,6 +970,7 @@ export async function applyCheckerFixes(db, questionId, { switchOff = [], add = 
     const { rows: [q] } = await tx.query('select status::text as status from questions where id = $1 for update', [questionId]);
     if (!q) throw new CheckerError('not_found', 'Question not found');
     if (PLAYABLE.includes(q.status)) throw new CheckerError('already_live', 'This question is live now; change its answers on its page');
+    if (!['pending', 'reviewing'].includes(q.status)) throw new CheckerError('not_waiting', `This question is ${q.status} now, not waiting for approval`);
     const { rows: [b] } = await tx.query(
       `select details from bot_checks where target_type = 'question' and target_id = $1 for update`, [questionId]);
     if (!b) throw new CheckerError('not_found', 'The checker has no suggestions for this question');
@@ -929,7 +988,8 @@ export async function applyCheckerFixes(db, questionId, { switchOff = [], add = 
     for (const a of (Array.isArray(add) ? add : []).slice(0, 50)) {
       const name = suggested.get(normalizeAnswer(str(a?.name, 80)));
       if (!name || adding.some(x => x.canonical === name)) continue;
-      const tier = Number(a?.tier);
+      // A number as it is: null or an empty string must not pass for Copper.
+      const tier = a?.tier;
       if (![0, 1, 2, 3].includes(tier)) throw new CheckerError('bad_request', `Choose a tier for “${name}”`);
       adding.push({ canonical: name, provisionalTier: tier, priorScore: d.tiers?.missing?.[name]?.views ?? null });
     }
@@ -939,7 +999,7 @@ export async function applyCheckerFixes(db, questionId, { switchOff = [], add = 
     const moved = [];
     for (const want of (Array.isArray(tiers) ? tiers : []).slice(0, 500)) {
       const t = proposed.get(Number(want?.answerId));
-      if (!t || Number(want.to) !== Number(t.to) || moved.includes(t)) continue;
+      if (!t || !Number.isInteger(want.to) || want.to !== Number(t.to) || moved.includes(t)) continue;
       const { rows } = await tx.query(
         'update accepted_answers set provisional_tier = $3, prior_score = $4 where id = $1 and question_id = $2 returning id',
         [t.answerId, questionId, t.to, t.views ?? null]);
@@ -954,7 +1014,7 @@ export async function applyCheckerFixes(db, questionId, { switchOff = [], add = 
     const keep = list => (list || []).filter(n => !gone.has(normalizeAnswer(n)));
     const next = {
       ...d,
-      ai: d.ai ? { ...ai, wrong: keep(ai.wrong), disputed: keep(ai.disputed), doubtful: keep(ai.doubtful), missing: (ai.missing || []).filter(n => !added.has(normalizeAnswer(n))) } : null,
+      ai: d.ai ? { ...ai, wrong: keep(ai.wrong), disputed: keep(ai.disputed), matched: keep(ai.matched), doubtful: keep(ai.doubtful), missing: (ai.missing || []).filter(n => !added.has(normalizeAnswer(n))) } : null,
       tiers: d.tiers ? { ...d.tiers, changes: (d.tiers.changes || []).filter(t => !moved.includes(t) && !offIds.has(Number(t.answerId))) } : null,
       applied: {
         off: (Number(d.applied?.off) || 0) + off.length, added: (Number(d.applied?.added) || 0) + report.added,

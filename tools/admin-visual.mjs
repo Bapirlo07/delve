@@ -8,7 +8,8 @@
 //
 // It checks as it goes (nothing wider than the screen, the bottom bar and More on phones, buttons
 // and fields big enough for a thumb, the sidebar on a desktop, ticking several items and acting on
-// them, applying the checker's suggestions, Run now, signing in with the emailed code) and stops
+// them, applying the checker's suggestions, Run now, the Checker page looking for news without
+// losing unsaved settings, signing in with the emailed code) and stops
 // with an error if a check fails. The sign-in
 // check loads the Supabase library from its CDN, like the real page, so it needs the internet.
 
@@ -16,6 +17,7 @@ import puppeteer from 'npm:puppeteer-core@23.11.1';
 import { startAdmin, addGameActivity, SIGNIN_CODE, DEMO_QUESTION } from './admin-dev.mjs';
 import { createQuestion, setStatus, approveQuestion } from '../engine/question-bank.js';
 import { raidConfig } from '../engine/raid.js';
+import { processCheckerRuns } from '../engine/checker.js';
 import { currentDay, addDays } from '../engine/scheduler.js';
 
 const OUT = new URL('../test-results/admin-visual/', import.meta.url);
@@ -278,6 +280,68 @@ async function runNow() {
   check(after === before + 1 && runs[0].status === 'succeeded' && runs[0].trigger === 'dashboard' && !!runs[0].dispatched_at && /Last run · Done/.test(card)
     && await page.evaluate(() => globalThis.sameLoad === true), 'run now: the page shows the run done, without a reload');
   await shot(p, 'checker-run-done');
+  await p.ctx.close();
+}
+
+// The Checker page while a run waits: it looks for news every ten seconds, in one loop however
+// often the page is drawn again, and never redraws over settings that aren't saved yet.
+async function checkerWatch() {
+  const p = await open('desktop');
+  const { page } = p;
+  const { rows: [{ value: config }] } = await db.query(`select value from scoring_config where key = 'checker'`);
+  // A run asked for that nothing starts yet (as without a GitHub token).
+  await db.query(`insert into checker_runs (status, trigger) values ('queued', 'dashboard')`);
+  let looks = 0, hold = true;
+  await page.setRequestInterception(true);
+  page.on('request', r => {
+    if (r.method() !== 'POST' || !r.url().endsWith('/functions/v1/admin') || !/"checkerOverview"/.test(r.postData() || '')) return r.continue();
+    looks++;
+    if (!hold) return r.continue();
+    // The page's own first look for news: its reply comes three seconds late.
+    hold = false;
+    setTimeout(() => r.continue(), 3000);
+  });
+  hold = false;
+  await go(p, 'checker');
+  const label = () => page.$eval('#main .actions > button.btn-main', b => b.textContent);
+  const save = async () => {
+    const b = await page.$('#main form.panel button[type="submit"]');
+    await b.evaluate(x => x.scrollIntoView({ block: 'center' }));
+    await b.click();
+    await page.waitForFunction(() => /^Settings saved/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+    await page.waitForFunction(() => !document.querySelector('#main')?.textContent.startsWith('Loading') && !!document.querySelector('#main form.panel'), { timeout: 10000 });
+    await sleep(300);
+  };
+  check(await label() === 'Start it now', 'checker page: a run that waits can be started');
+
+  // Saving the settings draws the page again while that look is still waiting for its reply.
+  hold = true;
+  const start = looks;
+  while (looks === start) await sleep(100);
+  await save();
+  await sleep(3200);          // the late reply has arrived by now
+  const before = looks;
+  await sleep(11500);         // the new page's first look falls in here; an old loop's would too
+  check(looks - before === 1, `checker page: one loop looks for news after the page is drawn again (${looks - before} looks in the time for one)`);
+
+  // A setting changed and not saved, with the focus somewhere else. The run finishes meanwhile.
+  await page.$eval('#ckMax', el => el.scrollIntoView({ block: 'center' }));
+  await page.click('#ckMax', { clickCount: 3 });
+  await page.keyboard.type('77');
+  await page.$eval('#ckMax', el => el.blur());
+  const done = await processCheckerRuns(db, {}, { queuedOnly: true });
+  const seen = looks;
+  while (looks === seen) await sleep(100);
+  await sleep(800);
+  const kept = await page.$eval('#ckMax', el => el.value);
+  check(done?.status === 'succeeded' && kept === '77' && await label() === 'Start it now',
+    `checker page: news doesn't redraw the page over an unsaved setting (${JSON.stringify({ kept, run: done?.status })})`);
+  await save();
+  const { rows: [{ value: saved }] } = await db.query(`select value from scoring_config where key = 'checker'`);
+  const card = await page.$$eval('#main .card', cs => cs.map(c => c.textContent).find(t => /Last run/.test(t)));
+  check(saved.max_items === 77 && await page.$eval('#ckMax', el => el.value) === '77' && await label() === 'Run now' && /Last run · Done/.test(card),
+    'checker page: saving keeps the change, and the page then shows the finished run');
+  await db.query(`update scoring_config set value = $1::jsonb where key = 'checker'`, [JSON.stringify(config)]);
   await p.ctx.close();
 }
 
@@ -653,6 +717,7 @@ try {
   for (const v of Object.keys(VIEWS)) await sections(v);
   await checkerFixes();
   await runNow();
+  await checkerWatch();
   await phoneNav();
   await bulkQuestions();
   await bulkReview();

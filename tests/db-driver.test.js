@@ -119,7 +119,7 @@ Deno.test({
   fn: async () => {
     const { createTestDb } = await import('./helpers/db.js');
     const { createQuestion } = await import('../engine/question-bank.js');
-    const { runChecker, applyCheckerFixes, queueCheckerRun, checkerOverview } = await import('../engine/checker.js');
+    const { runChecker, applyCheckerFixes, queueCheckerRun, checkerOverview, processCheckerRuns } = await import('../engine/checker.js');
     await withDriver(async (db, pg) => {
       // Names with the characters an array parameter has to escape.
       const names = ['Mercury', 'Venus', 'Earth', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune', 'Planet "X"', 'Back\\slash', 'Comma, the planet'];
@@ -148,6 +148,12 @@ Deno.test({
       assertEquals([moved.provisional_tier, moved.prior_score], [top.to, top.views]);
       const { rows: [log] } = await pg.query(`select jsonb_typeof(details) as t, details from admin_actions where action = 'apply_checker_fixes'`);
       assertEquals([log.t, log.details.off.length, log.details.tiers], ['object', 3, 1]);
+
+      // A scheduled run takes its lock, records itself and stores its result as an object.
+      const scheduled = await processCheckerRuns(db, { gemini, wikipedia }, { only: 'questions' });
+      assertEquals([scheduled.status, scheduled.runIds.length], ['succeeded', 1]);
+      const { rows: [row] } = await pg.query(`select status::text as status, trigger, jsonb_typeof(result) as t from checker_runs where id = $1`, [scheduled.runIds[0]]);
+      assertEquals(row, { status: 'succeeded', trigger: 'schedule', t: 'object' });
 
       // Run now: the row's times and flags read back as the dashboard expects them.
       const run = await queueCheckerRun(db, { start: () => Promise.resolve() });

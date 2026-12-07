@@ -162,7 +162,7 @@ const ACTIONS = {
 };
 
 const STATUS = {
-  forbidden: 403, admin_only: 403, signed_out: 401, not_found: 404, already_live: 409,
+  forbidden: 403, admin_only: 403, signed_out: 401, not_found: 404, already_live: 409, not_waiting: 409,
   invalid_transition: 409, status_changed: 409, not_swappable: 409, not_eligible: 409, not_enough_questions: 409, scheduled: 409, cannot_undo: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
 };
 

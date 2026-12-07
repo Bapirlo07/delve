@@ -11,7 +11,7 @@
 
 import { normalizeAnswer, questionTokens, jaccard } from './normalize.js';
 import { createQuestion, SIMILARITY, PLAYABLE } from './question-bank.js';
-import { buildQuery, cleanRows } from './wikidata.js';
+import { buildQuery, cleanRows, QUERY_LIMIT } from './wikidata.js';
 
 const DEFAULTS = { enabled: true, batch_size: 5, min_answers: 30, max_answers: 400 };
 
@@ -156,9 +156,11 @@ export function duplicateOf(question, existing) {
 
 // Answers Wikidata confirms, using Gemini's suggested query. Only reported, never decisive.
 // `unconfirmed` is every answer it didn't confirm (a question has at most max_answers): the
-// question checker reads the rest as answers Wikidata lists.
+// question checker reads the rest as answers Wikidata's list has, unless the list was cut off at
+// the query's limit (`truncated`), which a query too broad for the question is.
 async function crossCheck(wikidata, where, answers) {
   const rows = await wikidata.sparql(buildQuery({ where }));
+  const truncated = rows.length >= QUERY_LIMIT;
   const { items } = cleanRows(rows, {});
   const known = new Set();
   for (const it of items) for (const n of [it.label, ...it.aliases]) known.add(normalizeAnswer(n));
@@ -169,7 +171,7 @@ async function crossCheck(wikidata, where, answers) {
     if (forms.some(f => known.has(f))) confirmed++;
     else unconfirmed.push(a.canonical);
   }
-  return { wikidataItems: items.length, confirmed, total: answers.length, share: answers.length ? Math.round((confirmed / answers.length) * 100) / 100 : 0, unconfirmed };
+  return { wikidataItems: items.length, confirmed, total: answers.length, share: answers.length ? Math.round((confirmed / answers.length) * 100) / 100 : 0, unconfirmed, truncated };
 }
 
 export async function pickCategory(db) {

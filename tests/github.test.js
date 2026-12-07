@@ -23,6 +23,9 @@ Deno.test('starting a workflow sends one dispatch request for the right reposito
   assertEquals(url, `${GITHUB_API}/repos/owner/name/actions/workflows/question-checker.yml/dispatches`);
   assertEquals([init.method, init.headers.Authorization, JSON.parse(init.body)], ['POST', `Bearer ${TOKEN}`, { ref: 'main', inputs: {} }]);
   assert(init.headers['User-Agent'], 'GitHub refuses requests without a User-Agent');
+  // What the dashboard's Run now sends, so the Action does that run and no other.
+  await start({ from_dashboard: 'true' });
+  assertEquals(JSON.parse(gh.calls[1].init.body), { ref: 'main', inputs: { from_dashboard: 'true' } });
 });
 
 Deno.test('a refusal says what to fix, and never repeats the token or GitHub\'s reply', async () => {

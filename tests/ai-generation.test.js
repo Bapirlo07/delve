@@ -3,6 +3,7 @@ import { createTestDb } from './helpers/db.js';
 import { createQuestion, setStatus, approveQuestion, getQuestion } from '../engine/question-bank.js';
 import { createGemini, GeminiError, redact } from '../engine/gemini.js';
 import { runBatch, processQueuedJobs, queueBatch, checkIdea, pickCategory, buildPrompt } from '../engine/ai-generation.js';
+import { QUERY_LIMIT } from '../engine/wikidata.js';
 
 const CATEGORIES = ['computing', 'entertainment', 'general-knowledge', 'geography', 'history', 'nature', 'science', 'sport'];
 
@@ -114,6 +115,18 @@ Deno.test('the cross-check keeps every answer Wikidata didn\'t confirm, however 
   const v = item.payload.verification;
   // The question checker counts on this: the answers not in the list are the ones Wikidata lists.
   assertEquals([v.confirmed, v.total, v.unconfirmed.length], [20, 120, 100]);
+  assertEquals(v.truncated, false);
+});
+
+Deno.test('a cross-check whose query filled its limit says so', async () => {
+  const db = await createTestDb();
+  // As many rows as the query may return: there were probably more, so the query is too broad
+  // to say much about any one answer. The question checker doesn't lean on such a cross-check.
+  const wikidata = { sparql: async () => Array.from({ length: QUERY_LIMIT }, (_, i) => ({ entityId: `Q${i + 1}`, label: `thing ${i}`, title: `thing ${i}`, alts: [] })) };
+  const gemini = fakeGemini([idea('Name a thing', 40, { wikidata_where: '?item wdt:P31 wd:Q35120.' })]);
+  const r = await runBatch(db, { category: 'science', count: 1 }, { gemini, wikidata });
+  const { rows: [item] } = await db.query(`select payload from question_review_queue where question_id = $1`, [r.created[0].id]);
+  assertEquals([item.payload.verification.truncated, item.payload.verification.wikidataItems], [true, QUERY_LIMIT]);
 });
 
 Deno.test('a Wikidata failure only adds a warning', async () => {
