@@ -184,6 +184,25 @@ Deno.test('page views are fetched 50 titles at a time and follow redirects', asy
   assertEquals(views.get('Groenendael'), 5000);
 });
 
+Deno.test('a name that leads to a disambiguation page is reported, since its views say nothing', async () => {
+  const f = fakeFetch(url => {
+    assert(url.includes('prop=pageviews%7Cpageprops') && url.includes('ppprop=disambiguation'));
+    return json({ query: {
+      normalized: [{ from: 'mars', to: 'Mars' }],
+      redirects: [{ from: 'Merkur', to: 'Mercury' }],
+      pages: [
+        { title: 'Mars', pageviews: { a: 900 } },
+        { title: 'Mercury', pageviews: { a: 40 }, pageprops: { disambiguation: '' } },
+        { title: 'Planet Zog', missing: true },
+      ],
+    } });
+  });
+  const { c } = client(f);
+  const { views, ambiguous } = await c.pageviews(['mars', 'Mercury', 'Merkur', 'Planet Zog']);
+  assertEquals([...ambiguous].sort(), ['Mercury', 'Merkur'], 'by the name that was asked about, redirects included');
+  assertEquals([views.get('mars'), views.has('Planet Zog')], [900, false]);
+});
+
 // ---------------------------------------------------------------- cleaning and ranking
 Deno.test('unsuitable entities are dropped with a reason', () => {
   const { items, dropped } = cleanRows([

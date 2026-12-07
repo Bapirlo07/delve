@@ -9,11 +9,16 @@
 //   deno task check-questions --local         dry run into an in-memory copy of the seed
 //
 // Needs SUPABASE_DB_URL unless --local. GEMINI_API_KEY is optional: without it only the rule
-// checks run. GEMINI_MODEL pins a model.
+// checks run. GEMINI_MODEL pins a model. Tiers are compared with English Wikipedia page views
+// (no key needed; --no-page-views skips that).
+//
+// If another run is going, this one waits for it (up to ten minutes) instead of giving up, so a
+// run started from the dashboard still does its work. The hourly look (--queued-only) doesn't wait.
 
 import postgres from 'npm:postgres@4.2.0';
 import { fromPostgresJs, postgresOptions } from '../engine/db.js';
 import { createGemini } from '../engine/gemini.js';
+import { createClient } from '../engine/wikidata.js';
 import { processCheckerRuns } from '../engine/checker.js';
 import { createLocalDb } from './local-db.js';
 
@@ -42,10 +47,25 @@ if (args.includes('--local')) {
 const key = Deno.env.get('GEMINI_API_KEY');
 if (!key) console.log('GEMINI_API_KEY is not set: running the rule checks only.');
 const deps = key ? { gemini: createGemini({ apiKey: key, model: Deno.env.get('GEMINI_MODEL') || null, log: m => console.log(`  ${m}`) }) } : {};
+if (!args.includes('--no-page-views')) {
+  // Wikimedia asks every client to say who it is. Few retries and a short timeout: page views
+  // are a nice-to-have, and the checker tries again next run.
+  const repo = Deno.env.get('GITHUB_SERVER_URL') && Deno.env.get('GITHUB_REPOSITORY')
+    ? `${Deno.env.get('GITHUB_SERVER_URL')}/${Deno.env.get('GITHUB_REPOSITORY')}` : 'local run';
+  deps.wikipedia = createClient({ userAgent: `DelveQuestionBot/1.0 (${repo})`, maxRetries: 2, timeoutMs: 20_000, log: m => console.log(`  ${m}`) });
+}
 
+const queuedOnly = args.includes('--queued-only');
+const WAIT_MS = 15_000;
+const WAIT_TRIES = 40;
 let r;
 try {
-  r = await processCheckerRuns(db, deps, { only, queuedOnly: args.includes('--queued-only') });
+  for (let i = 0; ; i++) {
+    r = await processCheckerRuns(db, deps, { only, queuedOnly });
+    if (r?.status !== 'busy' || queuedOnly || i >= WAIT_TRIES) break;
+    if (i === 0) console.log('Another checker run is going; waiting for it to finish.');
+    await new Promise(done => setTimeout(done, WAIT_MS));
+  }
 } finally {
   await db.close?.();
 }
@@ -54,7 +74,7 @@ if (!r) {
   Deno.exit(0);
 }
 if (r.status === 'busy') {
-  console.log('Another checker run is going; this one does nothing.');
+  console.log(queuedOnly ? 'Another checker run is going; this one does nothing.' : 'The other checker run is still going after ten minutes; this one does nothing.');
   Deno.exit(0);
 }
 if (r.status === 'failed') {
@@ -66,7 +86,8 @@ if (r.status === 'skipped') {
   Deno.exit(0);
 }
 console.log(`Answers:   ${r.answers.checked} checked, ${r.answers.autoAccepted} accepted as spellings, ${r.answers.autoRejected} rejected as nonsense, ${r.answers.retried} waiting for the AI again`);
-console.log(`Questions: ${r.questions.checked} checked, ${r.questions.autoRejected} rejected as duplicates, ${r.questions.retried} waiting for the AI again`);
+console.log(`Questions: ${r.questions.checked} checked, ${r.questions.autoRejected} rejected as duplicates, ${r.questions.retried} waiting for the AI again, ${r.questions.tierChanges ?? 0} tier changes proposed${r.pageViews ? '' : ' (page views off)'}`);
 console.log(`Health:    ${r.health.flagged} live questions need work, ${r.health.reported} newly reported, ${r.health.cleared} fine again`);
+for (const w of r.warnings || []) console.log(`  note: ${w}`);
 for (const e of r.errors) console.log(`  error: ${e}`);
 if (r.errors.length) Deno.exit(1);

@@ -1,18 +1,19 @@
 #!/usr/bin/env -S deno run --allow-net=127.0.0.1 --allow-read --allow-env --allow-sys --allow-write --allow-run
 // The admin dashboard, seen on real screens: opens every section in headless Chrome on a phone,
 // a small phone, a tablet and a desktop against the local dashboard (tools/admin-dev.mjs, started
-// here with the question checker's rule checks), and saves a screenshot of each to
+// here with the question checker run on stand-ins for the AI and Wikipedia), and saves a screenshot of each to
 // test-results/admin-visual/, with report.md listing them and any errors the pages hit.
 //
 //   deno task admin-visual            needs Google Chrome or Chromium; CHROME=/path/to/chrome to choose
 //
 // It checks as it goes (nothing wider than the screen, the bottom bar and More on phones, buttons
 // and fields big enough for a thumb, the sidebar on a desktop, ticking several items and acting on
-// them, signing in with the emailed code) and stops with an error if a check fails. The sign-in
+// them, applying the checker's suggestions, Run now, signing in with the emailed code) and stops
+// with an error if a check fails. The sign-in
 // check loads the Supabase library from its CDN, like the real page, so it needs the internet.
 
 import puppeteer from 'npm:puppeteer-core@23.11.1';
-import { startAdmin, addGameActivity, SIGNIN_CODE } from './admin-dev.mjs';
+import { startAdmin, addGameActivity, SIGNIN_CODE, DEMO_QUESTION } from './admin-dev.mjs';
 import { createQuestion, setStatus, approveQuestion } from '../engine/question-bank.js';
 import { raidConfig } from '../engine/raid.js';
 import { currentDay, addDays } from '../engine/scheduler.js';
@@ -142,6 +143,141 @@ async function phoneNav() {
   await page.click('#navMoreBtn');
   await page.mouse.click(200, 200);
   check(!await page.$eval('#nav', n => n.classList.contains('open')), 'phone: a tap outside closes More');
+  await p.ctx.close();
+}
+
+// The checker's suggestions for a waiting question, as boxes to tick: what the form under a
+// question shows, or null when there is none.
+const fixForm = (page, text) => page.evaluate(t => {
+  const within = [...document.querySelectorAll('#main .item')].find(i => i.textContent.includes(t) && i.querySelector('.fixes'))
+    || (document.querySelector('#main').textContent.includes(t) ? document.querySelector('#main') : null);
+  const f = within?.querySelector('.fixes');
+  if (!f) return null;
+  const said = b => b.closest('label').querySelector('span');
+  return {
+    groups: [...f.querySelectorAll('legend')].map(l => l.firstChild.textContent),
+    boxes: Object.fromEntries([...f.querySelectorAll('input[type=checkbox]')].map(b => [`${b.name}: ${said(b).firstChild.textContent}`, b.checked])),
+    notes: [...f.querySelectorAll('input[type=checkbox]')].map(b => said(b).querySelector('.muted')?.textContent || ''),
+    tiers: Object.fromEntries([...f.querySelectorAll('.fix-add select')].map(s => [s.getAttribute('aria-label'), s.selectedOptions[0].textContent])),
+    bot: f.closest('.bot').textContent,
+    tone: f.closest('.bot').className,
+  };
+}, text);
+
+// Taps Apply ticked under a question and waits for what it says it did.
+async function applyTicked(page, text) {
+  const btn = await page.evaluateHandle(t => {
+    const within = [...document.querySelectorAll('#main .item')].find(i => i.textContent.includes(t) && i.querySelector('.fixes')) || document.querySelector('#main');
+    return within.querySelector('.fixes button[type="submit"]');
+  }, text);
+  // Mid-screen, clear of the section bar along the bottom of a phone.
+  await btn.evaluate(b => b.scrollIntoView({ block: 'center' }));
+  await btn.click();
+  await page.waitForFunction(() => /^Done: /.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+  await sleep(300);
+  return page.$eval('#toast', t => t.textContent);
+}
+
+// One-tap fixes: on a phone in Review, apply what the checker calls wrong and missing; then on a
+// desktop, on the question's own page, the tier changes it proposed from page views. A question
+// where the AI disputes answers Wikidata lists says the two disagree and leaves its boxes unticked.
+async function checkerFixes() {
+  const { rows: [q] } = await db.query('select id from questions where text = $1', [DEMO_QUESTION]);
+  const answers = async () => Object.fromEntries((await db.query('select canonical, active, provisional_tier from accepted_answers where question_id = $1', [q.id])).rows
+    .map(a => [a.canonical, a.active ? a.provisional_tier : 'off']));
+  const tierBoxes = f => Object.entries(f.boxes).filter(([k]) => k.startsWith('tier: '));
+
+  let p = await open('phone');
+  let { page } = p;
+  await go(p, 'review');
+  let f = await fixForm(page, DEMO_QUESTION);
+  check(!!f && f.groups.join() === 'Switch off,Add,Change tier', `fixes: a waiting question's suggestions come as boxes to tick (${f?.groups.join(', ')})`);
+  check(f.boxes['off: Vulcan'] === true && f.boxes['off: Planet Nine'] === false && f.boxes['add: Haumea'] === true && f.boxes['add: Sedna'] === true,
+    'fixes: what the AI calls wrong or missing starts ticked, what it only doubts doesn\'t');
+  check(tierBoxes(f).length === 2 && tierBoxes(f).every(([, on]) => on) && 'tier: Earth: Relic → Copper' in f.boxes && 'tier: Makemake: Copper → Relic' in f.boxes,
+    `fixes: page views propose moving Earth up and Makemake down (${tierBoxes(f).map(([k]) => k.slice(6)).join(', ')})`);
+  check(f.tiers['Tier for Haumea'] === 'Relic' && f.tiers['Tier for Sedna'] === 'Gold', `fixes: an answer to add gets a tier from its page views, or Gold without any (${JSON.stringify(f.tiers)})`);
+  await shot(p, 'checker-fixes');
+  // The tier changes wait for the desktop: untick them here.
+  await page.evaluate(() => document.querySelectorAll('.fixes input[name="tier"]').forEach(b => b.click()));
+  let msg = await applyTicked(page, DEMO_QUESTION);
+  let now = await answers();
+  check(msg === 'Done: switched off 1, added 2' && now.Vulcan === 'off' && now.Haumea === 3 && now.Sedna === 2 && now.Earth === 3,
+    `fixes: Apply ticked switches Vulcan off and adds the two missing answers, and leaves the unticked tiers alone ("${msg}")`);
+  await page.waitForFunction(t => [...document.querySelectorAll('#main .item')].some(i => i.textContent.includes(t) && /Applied from this verdict/.test(i.textContent)), { timeout: 10000 }, DEMO_QUESTION);
+  f = await fixForm(page, DEMO_QUESTION);
+  check(f.groups.join() === 'Switch off,Change tier' && Object.keys(f.boxes).length === 3 && /Applied from this verdict: 1 switched off, 2 added\./.test(f.bot),
+    'fixes: afterwards the note says what was applied, and only what is left can be ticked');
+  const m = await measure(p);
+  check(m.scrollWidth <= m.vw && !m.tooWide.length && !m.smallButtons.length, 'fixes: on a phone the form fits the screen, with boxes and tier pickers big enough for a thumb');
+  await p.ctx.close();
+
+  p = await open('desktop');
+  ({ page } = p);
+  await go(p, `question/${q.id}`);
+  f = await fixForm(page, DEMO_QUESTION);
+  check(!!f && f.groups.join() === 'Switch off,Change tier' && f.boxes['off: Planet Nine'] === false && tierBoxes(f).every(([, on]) => on),
+    'fixes: the question\'s own page offers what is left: the doubted answer unticked, the tier changes ticked');
+  msg = await applyTicked(page, DEMO_QUESTION);
+  now = await answers();
+  check(msg === 'Done: moved 2 to another tier' && now.Earth === 0 && now.Makemake === 3 && now['Planet Nine'] === 3, `fixes: the tier changes are applied, the doubted answer stays in play ("${msg}")`);
+  await page.waitForFunction(() => /2 moved to another tier/.test(document.querySelector('#main .bot')?.textContent), { timeout: 10000 });
+  f = await fixForm(page, DEMO_QUESTION);
+  check(f.groups.join() === 'Switch off' && Object.keys(f.boxes).join() === 'off: Planet Nine', 'fixes: only the doubted answer is left to tick');
+  await shot(p, 'checker-fixes-applied');
+
+  // The stand-in AI calls the last two presidents wrong; Wikidata lists them.
+  const { rows: [pres] } = await db.query(`select id from questions where text = 'Name a president of the United States'`);
+  await go(p, `question/${pres.id}`);
+  f = await fixForm(page, 'Name a president of the United States');
+  check(!!f && /The AI and Wikidata disagree about 2 answers/.test(f.bot) && !/bot-bad/.test(f.tone),
+    'fixes: answers Wikidata lists that the AI disputes are called a disagreement, not wrong');
+  check(f.groups.join() === 'Switch off' && Object.values(f.boxes).length === 2 && Object.values(f.boxes).every(on => !on) && f.notes.every(n => /Wikidata lists it/.test(n)),
+    'fixes: the disputed answers can be switched off, but neither box starts ticked');
+  await shot(p, 'checker-disagreement');
+
+  await go(p, 'activity');
+  const log = await page.$eval('#main', el => el.textContent);
+  check(/Applied the checker's suggestions/.test(log) && /Vulcan/.test(log) && /Haumea/.test(log), 'fixes: Activity says which suggestions were applied');
+  await p.ctx.close();
+}
+
+// Run now with a way to start the checker at once (live: a GitHub token on the admin function;
+// here the checker runs in this process three seconds later). The page says it was started, and
+// shows the run finished without being reloaded.
+async function runNow() {
+  const p = await open('phone');
+  const { page } = p;
+  await go(p, 'checker');
+  const { rows: [{ n: before }] } = await db.query('select count(*)::int as n from checker_runs');
+  const button = () => page.evaluate(() => {
+    const b = [...document.querySelectorAll('#main .actions > button.btn-main')][0];
+    return b ? { label: b.textContent, disabled: b.disabled, note: b.parentElement.querySelector('.muted')?.textContent || '' } : null;
+  });
+  let b = await button();
+  check(b?.label === 'Run now' && !b.disabled && /usually begins within a minute/.test(await page.$eval('#main > p', el => el.textContent)),
+    'run now: the page says a run starts within a minute');
+  await page.evaluate(() => { globalThis.sameLoad = true; });
+  const btn = await page.$('#main .actions > button.btn-main');
+  await btn.evaluate(x => x.scrollIntoView({ block: 'center' }));
+  await btn.click();
+  await page.waitForFunction(() => /^Started on GitHub/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector('#main .actions > button.btn-main')?.textContent === 'Run waiting to start', { timeout: 10000 });
+  b = await button();
+  check(b.disabled && /started on GitHub .*waiting for it to begin/.test(b.note) && !await page.$eval('#toast', t => t.classList.contains('error')),
+    `run now: it is started at once, and can't be asked for twice ("${b.note}")`);
+  await shot(p, 'checker-run-waiting');
+  // The page looks again every ten seconds.
+  await page.waitForFunction(() => {
+    const x = document.querySelector('#main .actions > button.btn-main');
+    return x?.textContent === 'Run now' && !x.disabled;
+  }, { timeout: 45000 });
+  const { rows: runs } = await db.query(`select status::text as status, trigger, dispatched_at, result from checker_runs order by id desc limit 1`);
+  const { rows: [{ n: after }] } = await db.query('select count(*)::int as n from checker_runs');
+  const card = await page.$$eval('#main .card', cs => cs.map(c => c.textContent).find(t => /Last run/.test(t)));
+  check(after === before + 1 && runs[0].status === 'succeeded' && runs[0].trigger === 'dashboard' && !!runs[0].dispatched_at && /Last run · Done/.test(card)
+    && await page.evaluate(() => globalThis.sameLoad === true), 'run now: the page shows the run done, without a reload');
+  await shot(p, 'checker-run-done');
   await p.ctx.close();
 }
 
@@ -515,6 +651,8 @@ let failed = null;
 try {
   await manifest();
   for (const v of Object.keys(VIEWS)) await sections(v);
+  await checkerFixes();
+  await runNow();
   await phoneNav();
   await bulkQuestions();
   await bulkReview();

@@ -57,6 +57,7 @@ A Supabase (Postgres) backend is ready to hold the question bank. It can:
 - validate answers on the server and score rarity from real players;
 - schedule the daily challenge;
 - run Raid mode for 2 to 8 players;
+- check waiting questions and answers players typed with a bot that leaves its verdict and suggestions for an editor;
 - run the admin dashboard (`admin.html`).
 
 Questions come from the built-in bank, Wikidata and Gemini, and nothing goes live without an admin's approval. Until a Supabase project is set up and the game is connected to it, the game checks daily answers in the browser and Raid mode isn't playable yet.

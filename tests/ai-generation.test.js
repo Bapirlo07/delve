@@ -102,6 +102,18 @@ Deno.test('answers are cross-checked against Wikidata when a query is suggested'
   const { rows: [item] } = await db.query(`select payload from question_review_queue where question_id = $1`, [r.created[0].id]);
   assertEquals([item.payload.verification.confirmed, item.payload.verification.total], [30, 40]);
   assertEquals(item.payload.verification.share, 0.75);
+  assertEquals(item.payload.verification.unconfirmed, Array.from({ length: 10 }, (_, i) => `comet ${i + 30}`));
+});
+
+Deno.test('the cross-check keeps every answer Wikidata didn\'t confirm, however many', async () => {
+  const db = await createTestDb();
+  const wikidata = { sparql: async () => Array.from({ length: 20 }, (_, i) => ({ entityId: `Q${i + 1}`, label: `moon ${i}`, title: `moon ${i}`, alts: [] })) };
+  const gemini = fakeGemini([idea('Name a moon', 120, { wikidata_where: '?item wdt:P31 wd:Q2537.' })]);
+  const r = await runBatch(db, { category: 'science', count: 1 }, { gemini, wikidata });
+  const { rows: [item] } = await db.query(`select payload from question_review_queue where question_id = $1`, [r.created[0].id]);
+  const v = item.payload.verification;
+  // The question checker counts on this: the answers not in the list are the ones Wikidata lists.
+  assertEquals([v.confirmed, v.total, v.unconfirmed.length], [20, 120, 100]);
 });
 
 Deno.test('a Wikidata failure only adds a warning', async () => {

@@ -155,6 +155,8 @@ export function duplicateOf(question, existing) {
 }
 
 // Answers Wikidata confirms, using Gemini's suggested query. Only reported, never decisive.
+// `unconfirmed` is every answer it didn't confirm (a question has at most max_answers): the
+// question checker reads the rest as answers Wikidata lists.
 async function crossCheck(wikidata, where, answers) {
   const rows = await wikidata.sparql(buildQuery({ where }));
   const { items } = cleanRows(rows, {});
@@ -167,7 +169,7 @@ async function crossCheck(wikidata, where, answers) {
     if (forms.some(f => known.has(f))) confirmed++;
     else unconfirmed.push(a.canonical);
   }
-  return { wikidataItems: items.length, confirmed, total: answers.length, share: answers.length ? Math.round((confirmed / answers.length) * 100) / 100 : 0, unconfirmed: unconfirmed.slice(0, 40) };
+  return { wikidataItems: items.length, confirmed, total: answers.length, share: answers.length ? Math.round((confirmed / answers.length) * 100) / 100 : 0, unconfirmed };
 }
 
 export async function pickCategory(db) {

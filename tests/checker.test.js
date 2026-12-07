@@ -6,7 +6,7 @@ import { submitAnswer } from '../engine/validate.js';
 import { listReviewItems } from '../engine/review.js';
 import { handleAdmin } from '../engine/admin-api.js';
 import { createIndex } from '../engine/match.js';
-import { runChecker, looksLikeNonsense, spellingOf, processCheckerRuns } from '../engine/checker.js';
+import { runChecker, looksLikeNonsense, spellingOf, processCheckerRuns, tierProposals } from '../engine/checker.js';
 
 const tiered = (names) => names.map((canonical, k) => ({ canonical, provisionalTier: k % 4 }));
 const COUNTRIES = ['Australia', 'Austria', 'Brazil', 'Canada', 'Denmark', 'Egypt', 'France', 'Germany', 'Hungary', 'Iceland', 'Japan', 'Kenya'];
@@ -528,4 +528,312 @@ Deno.test('a run nobody picked up stops blocking; nothing starts while a run is 
   assertEquals((await processCheckerRuns(db, {})).status, 'busy');
   const { rows } = await db.query(`select status::text as status, count(*)::int as n from checker_runs group by status order by 1`);
   assertEquals(rows, [{ status: 'failed', n: 1 }, { status: 'queued', n: 1 }, { status: 'running', n: 1 }], 'the queued run still waits');
+});
+
+// ---------------------------------------------------------------- up to date
+// An AI-made question as engine/ai-generation.js saves it, with its Wikidata cross-check.
+async function aiMade(db, text, names, verification) {
+  return (await createQuestion(db, {
+    text, category: 'history', answers: tiered(names),
+    source: { kind: 'ai', reference: 'ai_content_jobs/1', details: { verification } },
+  })).id;
+}
+const one = (key, extra) => ({ key, verdict: 'fix', confidence: 'high', wrong_answers: [], missing_answers: [], reason: 'It says so.', ...extra });
+const keyOf = (prompt, name) => (prompt.match(new RegExp(`Key (q\\d): "${name}`)) || [])[1];
+
+Deno.test('the AI is told today\'s date; what it calls wrong but Wikidata lists is a disagreement, not a wrong answer', async () => {
+  const db = await createTestDb();
+  const POPES = ['Francis', 'Benedict XVI', 'John Paul II', 'Paul VI', 'John XXIII', 'Pius XII', 'Pius XI', 'Leo XIV'];
+  // A Wikidata list: every answer has its entity. One answer was typed in by an editor.
+  const popes = (await createQuestion(db, {
+    text: 'Name a pope since 1920', category: 'history',
+    answers: [...POPES.map((canonical, k) => ({ canonical, provisionalTier: k % 4, entityId: `Q${100 + k}` })), { canonical: 'Pope Joan', provisionalTier: 3 }],
+  })).id;
+  // The same disagreement, and nothing else against the question. Its answers came from Wikidata
+  // without their entities, as the starting questions did.
+  const clean = (await createQuestion(db, {
+    text: 'Name a pope of the 21st century', category: 'history', answers: tiered(POPES), source: { kind: 'wikidata', reference: 'seed' },
+  })).id;
+  // AI-made, cross-checked against Wikidata when it was written: all confirmed but one.
+  const LAUREATES = ['Marie Curie', 'Albert Einstein', 'Niels Bohr', 'Max Planck', 'Enrico Fermi', 'Paul Dirac', 'John Clarke', 'Not A Laureate'];
+  const checked = await aiMade(db, 'Name a Nobel laureate in physics', LAUREATES,
+    { wikidataItems: 220, confirmed: 7, total: 8, share: 0.88, unconfirmed: ['Not A Laureate'] });
+  // An older cross-check whose list of unconfirmed answers was cut short says nothing.
+  const cut = await aiMade(db, 'Name a Nobel laureate in chemistry', LAUREATES,
+    { wikidataItems: 200, confirmed: 2, total: 8, share: 0.25, unconfirmed: ['Not A Laureate'] });
+
+  const ai = fakeAi(prompt => ({ results: [
+    one(keyOf(prompt, 'Name a pope since 1920'), { wrong_answers: ['leo xiv', 'Pope Joan', 'Leo XIV'], doubtful_answers: ['Leo XIV', 'Pius XI'] }),
+    one(keyOf(prompt, 'Name a pope of the 21st'), { verdict: 'reject', wrong_answers: ['Leo XIV'], reason: 'There is no Pope Leo XIV.' }),
+    one(keyOf(prompt, 'Name a Nobel laureate in physics'), { wrong_answers: ['John Clarke', 'Not A Laureate'] }),
+    one(keyOf(prompt, 'Name a Nobel laureate in chemistry'), { wrong_answers: ['John Clarke'] }),
+  ] }));
+  await runChecker(db, { gemini: ai, today: '2026-12-07' }, { only: 'questions' });
+  assertStringIncludes(ai.calls[0].prompt, 'Today\'s date is 2026-12-07.');
+  assertStringIncludes(ai.calls[0].prompt, 'Never call something wrong or made up only because you haven\'t heard of it');
+
+  const p = await check(db, 'question', popes);
+  assertEquals([p.details.ai.wrong, p.details.ai.disputed, p.details.ai.doubtful], [['Pope Joan'], ['Leo XIV'], ['Pius XI']],
+    'each answer once, under the question\'s own name for it');
+  assertEquals(p.verdict, 'fix', 'an answer Wikidata doesn\'t list is still wrong');
+  assertStringIncludes(p.summary, 'The AI and Wikidata disagree about “Leo XIV”');
+
+  const c = await check(db, 'question', clean);
+  assertEquals([c.verdict, c.confidence, c.details.ai.wrong, c.details.ai.disputed], ['unsure', 'low', [], ['Leo XIV']],
+    'its only objection is to an answer Wikidata lists, so it isn\'t "reject"');
+  assertStringIncludes(c.summary, 'The AI said: There is no Pope Leo XIV.');
+
+  const v = await check(db, 'question', checked);
+  assertEquals([v.details.ai.wrong, v.details.ai.disputed], [['Not A Laureate'], ['John Clarke']], 'the cross-check confirmed John Clarke');
+  const u = await check(db, 'question', cut);
+  assertEquals([u.details.ai.wrong, u.details.ai.disputed], [['John Clarke'], []]);
+
+  // Without a date from the caller it uses the real one.
+  const ai2 = fakeAi(() => ({ results: [] }));
+  await db.query(`update questions set text = text || ' ' where id = $1`, [cut]);
+  await runChecker(db, { gemini: ai2 }, { only: 'questions' });
+  assertStringIncludes(ai2.calls[0].prompt, `Today's date is ${new Date().toISOString().slice(0, 10)}.`);
+});
+
+Deno.test('a typed answer Wikidata lists, switched off until its import is reviewed, isn\'t called wrong or thrown away', async () => {
+  const db = await createTestDb();
+  const q = (await createQuestion(db, {
+    text: 'Name a country in the world', category: 'geography',
+    answers: [...tiered(COUNTRIES), { canonical: 'Lesotho', provisionalTier: 3, entityId: 'Q1013' }, { canonical: 'Aaaa', provisionalTier: 3, entityId: 'Q1' }, { canonical: 'Narnia', provisionalTier: 3, entityId: 'Q2' }],
+  })).id;
+  await setStatus(db, q, 'reviewing');
+  await approveQuestion(db, q);
+  await db.query(`update accepted_answers set active = false where question_id = $1 and canonical in ('Lesotho', 'Aaaa', 'Narnia')`, [q]);
+  // Lesotho and Aaaa wait in an open Wikidata import; Narnia was switched off by an editor.
+  await db.query(`insert into question_review_queue (kind, question_id, payload) values ('imported_answers', $1, $2)`, [q, JSON.stringify({
+    new_answers: [{ id: await answerId(db, q, 'Lesotho'), canonical: 'Lesotho' }, { id: await answerId(db, q, 'Aaaa'), canonical: 'Aaaa' }],
+  })]);
+  const lesotho = await typed(db, q, 'Lesotho');
+  const mash = await typed(db, q, 'aaaa');     // looks like keyboard mashing, but Wikidata lists it
+  const narnia = await typed(db, q, 'Narnia');
+  const ai = fakeAi(() => ({ results: [
+    { id: lesotho, verdict: 'wrong', answer_id: 0, confidence: 'high', reason: 'Not a country.' },
+    { id: narnia, verdict: 'wrong', answer_id: 0, confidence: 'high', reason: 'Fictional.' },
+  ] }));
+  const r = await runChecker(db, { gemini: ai, today: '2026-12-07' }, { only: 'answers' });
+  assertEquals(r.answers.autoRejected, 0);
+  assertStringIncludes(ai.calls[0].prompt, 'Today\'s date is 2026-12-07.');
+
+  const l = await check(db, 'answer', lesotho);
+  assertEquals([l.verdict, l.details.disputed, l.details.listed.answer], ['unsure', true, 'Lesotho']);
+  assertStringIncludes(l.summary, 'The AI and Wikidata disagree');
+  const m = await check(db, 'answer', mash);
+  assertEquals([m.verdict, m.acted, (await item(db, mash)).status], ['unsure', null, 'open'], 'not rejected as nonsense');
+  assertStringIncludes(m.summary, 'Wikidata lists “Aaaa”');
+  assertEquals((await check(db, 'answer', narnia)).verdict, 'wrong', 'an answer an editor switched off gets no benefit of the doubt');
+});
+
+// ---------------------------------------------------------------- tiers from page views
+Deno.test('tier proposals: only answers clearly in the wrong tier, and only with enough page views to rank by', () => {
+  // 20 answers in view order, five per tier: nothing to propose.
+  const ordered = Array.from({ length: 20 }, (_, i) => ({ id: i + 1, canonical: `A${i}`, provisional_tier: Math.floor(i / 5) }));
+  const views = new Map(ordered.map((a, i) => [a.canonical, 100_000 - i * 1000]));
+  assertEquals(tierProposals(ordered, views).changes, []);
+
+  // The most viewed answer filed under Relic, and one just over a line (inside the margin of 1).
+  const mixed = ordered.map(a => ({ ...a }));
+  mixed[0].provisional_tier = 3;   // rank 1, belongs in Copper
+  mixed[19].provisional_tier = 0;  // rank 20, belongs in Relic
+  mixed[5].provisional_tier = 0;   // rank 6: Copper now has six, so it is on the line
+  const t = tierProposals(mixed, views);
+  assertEquals(t.changes.map(c => [c.answer, c.from, c.to]), [['A0', 3, 0], ['A19', 0, 3]]);
+  assertEquals(t.changes[0].views, 100_000);
+  assertEquals([t.tierOf(200_000), t.tierOf(50)], [0, 3], 'where a new answer with those views would go');
+
+  // A question that doesn't use every tier is measured against the usual split.
+  const flat = ordered.map(a => ({ ...a, provisional_tier: 0 }));
+  const usual = tierProposals(flat, views).changes;
+  assert(usual.length >= 14 && usual.every(c => c.from === 0 && c.to > 0), 'most of an all-Copper list moves down');
+  assert(usual[0].to === 3, 'the furthest out of place first');
+
+  // Too few answers with a page of their own: no ranking, no proposals.
+  const few = new Map([...views].slice(0, 7));
+  assertEquals([tierProposals(mixed, few).changes, tierProposals(mixed, few).tierOf(5)], [[], null]);
+  assertEquals(tierProposals(mixed, new Map([...views].slice(0, 11))).changes, [], '11 of 20 is under the share needed');
+});
+
+// A stand-in for engine/wikidata.js's client: page views by name.
+function fakeWikipedia(byName, { ambiguous = [], fail = null } = {}) {
+  const calls = [];
+  return {
+    calls,
+    pageviews: (names) => {
+      calls.push(names);
+      if (fail) return Promise.reject(new Error(fail));
+      return Promise.resolve({ views: new Map(names.filter(n => n in byName).map(n => [n, byName[n]])), resolved: new Map(), ambiguous: new Set(ambiguous) });
+    },
+  };
+}
+const PLANETS = ['Mercury', 'Venus', 'Earth', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune', 'Pluto', 'Ceres', 'Eris', 'Makemake'];
+const PLANET_VIEWS = Object.fromEntries(PLANETS.map((n, i) => [n, 900_000 - i * 50_000]));
+
+Deno.test('page views propose tier changes on waiting questions, but not on Wikidata lists', async () => {
+  const db = await createTestDb();
+  // Makemake (least viewed) filed under Copper, Mercury (most viewed) under Relic.
+  const tiersOf = n => (n === 'Makemake' ? 0 : n === 'Mercury' ? 3 : Math.min(3, Math.floor(PLANETS.indexOf(n) / 3)));
+  const q = (await createQuestion(db, { text: 'Name a planet or dwarf planet', category: 'science', answers: PLANETS.map(n => ({ canonical: n, provisionalTier: tiersOf(n) })) })).id;
+  const wd = (await createQuestion(db, {
+    text: 'Name a moon of Jupiter', category: 'science',
+    answers: PLANETS.map((n, i) => ({ canonical: `${n} moon`, provisionalTier: 3 - Math.floor(i / 3), entityId: `Q${i + 1}` })),
+  })).id;
+  const ai = fakeAi(prompt => ({ results: [
+    one(keyOf(prompt, 'Name a planet or dwarf'), { verdict: 'approve', missing_answers: ['Haumea', 'Sedna', 'Vulcan'] }),
+    one(keyOf(prompt, 'Name a moon of Jupiter'), { verdict: 'approve' }),
+  ] }));
+  const wiki = fakeWikipedia({ ...PLANET_VIEWS, Haumea: 500_000, Sedna: 10, Vulcan: 999_999 }, { ambiguous: ['Vulcan'] });
+  const r = await runChecker(db, { gemini: ai, wikipedia: wiki }, { only: 'questions' });
+  assertEquals([r.pageViews, r.questions.tierChanges, r.warnings], [true, 2, []]);
+  assertEquals(wiki.calls.length, 1, 'the Wikidata list is not looked up: its tiers came from page views already');
+  assertEquals([...wiki.calls[0]].sort(), [...PLANETS, 'Haumea', 'Sedna', 'Vulcan'].sort(), 'asked about every answer in play and the missing ones');
+
+  const c = await check(db, 'question', q);
+  assertEquals(c.details.tiers.changes.map(x => [x.answer, x.from, x.to, x.views]), [['Mercury', 3, 0, 900_000], ['Makemake', 0, 3, 350_000]]);
+  assertEquals([c.details.tiers.known, c.details.tiers.of], [12, 12]);
+  assertEquals(c.details.tiers.missing, { Haumea: { views: 500_000, tier: 2 }, Sedna: { views: 10, tier: 3 } },
+    'a missing answer gets the tier its views would give it; a disambiguation page tells nothing');
+  assertEquals(c.fingerprint.endsWith('|final'), true);
+  assertEquals((await check(db, 'question', wd)).details.tiers, null);
+
+  // Switched off in the settings: no lookups.
+  await db.query(`update scoring_config set value = value || '{"tier_checks": false}' where key = 'checker'`);
+  await db.query(`update questions set text = 'Name a planet or a dwarf planet' where id = $1`, [q]);
+  const off = await runChecker(db, { gemini: ai, wikipedia: wiki }, { only: 'questions' });
+  assertEquals([off.pageViews, wiki.calls.length, (await check(db, 'question', q)).details.tiers], [false, 1, null]);
+});
+
+Deno.test('when Wikipedia can\'t be reached the verdict stands, and tiers are compared on a later run', async () => {
+  const db = await createTestDb();
+  const q = (await createQuestion(db, { text: 'Name a planet or dwarf planet', category: 'science', answers: PLANETS.map((n, i) => ({ canonical: n, provisionalTier: 3 - Math.floor(i / 3) })) })).id;
+  const other = (await createQuestion(db, { text: 'Name a gas giant or ice giant', category: 'science', answers: tiered(PLANETS.slice(0, 8)) })).id;
+  const ai = fakeAi(prompt => ({ results: [
+    one(keyOf(prompt, 'Name a planet or dwarf'), { verdict: 'approve' }), one(keyOf(prompt, 'Name a gas giant'), { verdict: 'approve' }),
+  ].filter(x => x.key) }));
+  const down = fakeWikipedia({}, { fail: 'HTTP 503 after 3 tries' });
+  const r = await runChecker(db, { gemini: ai, wikipedia: down }, { only: 'questions' });
+  assertEquals([r.status, r.errors, r.questions.checked, down.calls.length], ['succeeded', [], 2, 1], 'one failed lookup is enough for this run');
+  assertStringIncludes(r.warnings[0], 'HTTP 503');
+  const c = await check(db, 'question', q);
+  assertEquals([c.verdict, c.details.tiers, c.details.viewTries, c.fingerprint.endsWith('|views')], ['approve', null, 1, true]);
+  assertEquals((await check(db, 'question', other)).fingerprint.endsWith('|views'), true);
+
+  // Without page views next time, nothing is checked again; with them, both are.
+  assertEquals((await runChecker(db, { gemini: ai }, { only: 'questions' })).questions.checked, 0);
+  const up = fakeWikipedia(PLANET_VIEWS);
+  const again = await runChecker(db, { gemini: ai, wikipedia: up }, { only: 'questions' });
+  assertEquals([again.questions.checked, again.warnings], [2, []]);
+  const fixed = await check(db, 'question', q);
+  assertEquals([fixed.details.tiers.changes.length > 0, fixed.details.viewTries, fixed.fingerprint.endsWith('|final')], [true, undefined, true]);
+
+  // It gives up after three failed runs, so an outage can't keep a question in the queue for good.
+  await db.query(`update questions set text = text || ' ' where id = $1`, [q]);
+  for (let i = 1; i <= 3; i++) {
+    await runChecker(db, { gemini: ai, wikipedia: down }, { only: 'questions' });
+    assertEquals((await check(db, 'question', q)).fingerprint.endsWith(i < 3 ? '|views' : '|final'), true, `run ${i}`);
+  }
+});
+
+// ---------------------------------------------------------------- applying its suggestions
+Deno.test('an editor applies what the checker suggested in one go, and only that', async () => {
+  const db = await createTestDb();
+  const editor = await makeUser(db, 'editor');
+  const player = await makeUser(db, 'player');
+  const tiersOf = n => (n === 'Makemake' ? 0 : n === 'Mercury' ? 3 : Math.min(3, Math.floor(PLANETS.indexOf(n) / 3)));
+  const q = (await createQuestion(db, {
+    text: 'Name a planet or dwarf planet', category: 'science',
+    answers: [...PLANETS.map(n => ({ canonical: n, provisionalTier: tiersOf(n) })), { canonical: 'Vulcan', provisionalTier: 3 }, { canonical: 'Nibiru', provisionalTier: 3 }, { canonical: 'Planet Nine', provisionalTier: 3 }],
+  })).id;
+  const ai = fakeAi(() => ({ results: [one('q1', { wrong_answers: ['Vulcan', 'Nibiru'], doubtful_answers: ['Planet Nine'], missing_answers: ['Haumea', 'Sedna'] })] }));
+  await runChecker(db, { gemini: ai, wikipedia: fakeWikipedia({ ...PLANET_VIEWS, Haumea: 500_000 }) }, { only: 'questions' });
+  const mercury = await answerId(db, q, 'Mercury');
+  const makemake = await answerId(db, q, 'Makemake');
+  const fix = (who, fields) => handleAdmin(db, who, { action: 'applyCheckerFixes', id: q, ...fields });
+
+  assertEquals((await fix(player, { switchOff: ['Vulcan'] })).status, 403);
+  assertEquals((await fix(editor, {})).body.error.code, 'bad_request', 'nothing ticked');
+  assertEquals((await fix(editor, { add: [{ name: 'Haumea' }] })).body.error.code, 'bad_request', 'a new answer needs a tier');
+
+  const r = await fix(editor, {
+    switchOff: ['vulcan', 'Earth', 'Planet Nine'],                                   // Earth wasn't suggested
+    add: [{ name: 'Haumea', tier: 2 }, { name: 'Tatooine', tier: 0 }],                // nor was Tatooine
+    tiers: [{ answerId: mercury, to: 0 }, { answerId: makemake, to: 1 }, { answerId: 999999, to: 0 }], // Makemake was proposed for Relic, not Silver
+  });
+  assertEquals(r.status, 200);
+  assertEquals(r.body.result, { off: 2, added: 1, merged: 0, conflicts: 0, tiers: 1 });
+
+  const { answers } = await getQuestion(db, q);
+  const by = n => answers.find(a => a.canonical === n);
+  assertEquals([by('Vulcan').active, by('Planet Nine').active, by('Earth').active, by('Nibiru').active], [false, false, true, true]);
+  assertEquals([by('Haumea').provisional_tier, by('Haumea').source_kind, by('Haumea').prior_score, by('Tatooine')], [2, 'ai', 500_000, undefined]);
+  assertEquals([by('Mercury').provisional_tier, by('Mercury').prior_score, by('Makemake').provisional_tier], [0, 900_000, 0]);
+
+  // What was dealt with is off the verdict; the rest still waits.
+  const c = await check(db, 'question', q);
+  assertEquals([c.details.ai.wrong, c.details.ai.doubtful, c.details.ai.missing], [['Nibiru'], [], ['Sedna']]);
+  assertEquals(c.details.tiers.changes.map(x => x.answer), ['Makemake']);
+  assertEquals([c.details.applied.off, c.details.applied.added, c.details.applied.tiers], [2, 1, 1]);
+  const { rows: [log] } = await db.query(`select actor_id, details from admin_actions where action = 'apply_checker_fixes'`);
+  assertEquals([log.actor_id, log.details], [editor, { off: ['Vulcan', 'Planet Nine'], added: ['Haumea'], tiers: 1 }]);
+
+  // Asking for the same again changes nothing; the next run looks at the changed question afresh.
+  assertEquals((await fix(editor, { switchOff: ['Vulcan'], tiers: [{ answerId: mercury, to: 0 }] })).body.result, { off: 0, added: 0, merged: 0, conflicts: 0, tiers: 0 });
+  const ai2 = fakeAi(() => ({ results: [one('q1', { verdict: 'approve' })] }));
+  assertEquals((await runChecker(db, { gemini: ai2 }, { only: 'questions' })).questions.checked, 1);
+  assertEquals((await check(db, 'question', q)).details.applied, undefined);
+
+  // Once the question is live its answers are changed on its page, not from an old verdict.
+  await db.query(`update bot_checks set details = jsonb_set(details, '{ai,wrong}', '["Nibiru"]') where target_id = $1`, [q]);
+  await setStatus(db, q, 'reviewing');
+  await approveQuestion(db, q);
+  const live = await fix(editor, { switchOff: ['Nibiru'] });
+  assertEquals([live.status, live.body.error.code], [409, 'already_live']);
+  assertEquals((await handleAdmin(db, editor, { action: 'applyCheckerFixes', id: crypto.randomUUID(), switchOff: ['x'] })).status, 404);
+});
+
+// ---------------------------------------------------------------- run now
+Deno.test('Run now starts the Action when the function can; if GitHub refuses, the run waits for the hourly look', async () => {
+  const db = await createTestDb();
+  const admin = await makeUser(db, 'admin');
+  const editor = await makeUser(db, 'editor');
+  let starts = 0, fail = null;
+  const startChecker = () => { starts++; return fail ? Promise.reject(Object.assign(new Error(fail), { name: 'GithubError' })) : Promise.resolve(); };
+  const ask = (who = admin) => handleAdmin(db, who, { action: 'queueCheckerRun' }, { startChecker });
+  const run = async id => (await db.query('select status::text as status, dispatched_at, error from checker_runs where id = $1', [id])).rows[0];
+
+  assertEquals((await handleAdmin(db, editor, { action: 'checkerOverview' })).body.result.instant, false);
+  assertEquals((await handleAdmin(db, editor, { action: 'checkerOverview' }, { startChecker })).body.result.instant, true);
+  assertEquals([(await ask(editor)).status, starts], [403, 0], 'only full admins start runs');
+
+  const a = (await ask()).body.result;
+  assertEquals([a.already, a.instant, a.started, a.startError, starts], [false, true, true, null, 1]);
+  assert((await run(a.runId)).dispatched_at);
+  // Asked again straight away: the same run, and GitHub isn't asked twice.
+  const b = (await ask()).body.result;
+  assertEquals([b.runId, b.already, b.started, starts], [a.runId, true, true, 1]);
+  // Still waiting a few minutes later (GitHub lost it, say): asking again starts it again.
+  await db.query(`update checker_runs set dispatched_at = now() - interval '3 minutes' where id = $1`, [a.runId]);
+  assertEquals([(await ask()).body.result.started, starts], [true, 2]);
+  await processCheckerRuns(db, {}, { queuedOnly: true });
+  assertEquals((await run(a.runId)).status, 'succeeded');
+
+  // GitHub refuses: the run is still asked for, says why, and the hourly look picks it up.
+  fail = 'the GitHub token is wrong or has expired';
+  const c = (await ask()).body.result;
+  assertEquals([c.already, c.started, c.startError, starts], [false, false, fail, 3]);
+  assertStringIncludes((await run(c.runId)).error, 'the GitHub token is wrong or has expired');
+  assertEquals((await handleAdmin(db, editor, { action: 'checkerOverview' }, { startChecker })).body.result.queued, true);
+  // Fixed since: asking again starts it at once (it was never started) and clears the note.
+  fail = null;
+  assertEquals([(await ask()).body.result.started, starts, (await run(c.runId)).error], [true, 4, null]);
+
+  // An error that isn't the starter's own message is never passed on.
+  await processCheckerRuns(db, {}, { queuedOnly: true });
+  const leaky = () => Promise.reject(new Error('request to https://api.github.com with Bearer ghp_secret failed'));
+  const d = (await handleAdmin(db, admin, { action: 'queueCheckerRun' }, { startChecker: leaky })).body.result;
+  assertEquals([d.started, d.startError], [false, 'GitHub couldn\'t be asked to start it']);
+  assert(!JSON.stringify(await run(d.runId)).includes('ghp_secret'));
 });

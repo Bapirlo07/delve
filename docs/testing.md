@@ -69,6 +69,7 @@ Tests run on PGlite: real Postgres compiled to WebAssembly, with every migration
 
 - Wikidata client and import (`tests/wikidata*.test.js`).
 - AI batches with a fake Gemini (`tests/ai-generation.test.js`).
+- The question checker with a fake Gemini and fake page views (`tests/checker.test.js`, and through postgres.js in `tests/db-driver.test.js`): verdicts, what it does by itself, disagreements with Wikidata, tier proposals, applying its suggestions, and Run now. Starting the Action on GitHub is tested against a fake GitHub (`tests/github.test.js`).
 - Admin roles and actions (`tests/admin.test.js`).
 - Rate limits (`tests/rate-limit.test.js`).
 - Delete my data and the nightly clean-up (`tests/privacy.test.js`, and through postgres.js in `tests/db-driver.test.js`); `deno task privacy-visual` tries the Settings flow in headless Chrome on a phone and a desktop, online and with no connection, and opens the privacy notice, saving screenshots to `test-results/privacy-visual/`.

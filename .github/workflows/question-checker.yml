@@ -4,8 +4,9 @@ name: Question checker
 # player answers, questions waiting for approval, and live questions players struggle with. It
 # acts by itself only in clear-cut cases (obvious spellings, keyboard mashing, duplicates of a
 # live question); it never approves a question. Runs every day after the AI batches and the
-# rarity refresh; can also be run by hand. Hourly it only looks for a run asked for from the admin
-# dashboard's Checker page (no request, no work).
+# rarity refresh; can also be run by hand. Run now on the admin dashboard's Checker page starts it
+# too, when the admin function has a GitHub token for that (docs/setup.md, step 8). Hourly it only
+# looks for a run asked for from that page and not yet started (no request, no work).
 on:
   schedule:
     - cron: '30 5 * * *'

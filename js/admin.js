@@ -529,7 +529,8 @@ async function viewQuestion(id) {
     h('div', { class: 'item-head' }, h('h1', {}, q.text), statusChip(q.status)),
     h('p', { class: 'muted' }, `${q.category} · ${DIFF[q.difficulty]} · ${q.answer_diversity} active answers · created ${when(q.created_at)}`),
     h('div', { class: 'actions' }, statusBtns),
-    q.bot?.check && !PLAYABLE_STATUS.includes(q.status) ? botNote(q.bot.check) : null,
+    q.bot?.check && !PLAYABLE_STATUS.includes(q.status)
+      ? botNote(q.bot.check, { fix: ['pending', 'reviewing'].includes(q.status) ? { id, done: reload, answers: q.answers } : null }) : null,
     q.bot?.health && q.bot.health.verdict === 'needs_work' ? botNote(q.bot.health) : null,
     h('h2', {}, `Usage (last ${stats.windowDays} days)`),
     h('div', { class: 'cards' },
@@ -587,15 +588,30 @@ const BOT_VERDICT = {
   approve: 'ready to approve', fix: 'needs fixing first', reject: 'should be rejected', healthy: 'fine', needs_work: 'needs work', unsure: 'not sure',
 };
 const BOT_ACTED = { accepted_spelling: 'It accepted this as a spelling by itself.', rejected: 'It rejected this by itself.', reported: 'It reported this question.', undone: 'It rejected this by itself; an editor undid that.' };
-function botNote(bot) {
+// Page views, short: 1.2M, 34k, 512.
+const viewCount = n => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+const tierMove = t => `${t.answer}: ${t.from == null ? 'no tier' : TIERS[t.from]} → ${TIERS[t.to]}`;
+
+// fix (optional): { id, done, answers } for a question waiting for approval, which turns the
+// checker's suggestions into boxes to tick and apply (botFixes).
+function botNote(bot, { fix = null } = {}) {
   if (!bot) return null;
   const d = bot.details || {};
   const ai = d.ai || {};
+  const fixes = fix ? botFixes(bot, fix) : null;
   const list = (label, xs) => xs && xs.length ? h('li', {}, `${label}: ${xs.join(', ')}`) : null;
+  const moves = d.tiers?.changes || [];
+  const done = d.applied ? [[d.applied.off, 'switched off'], [d.applied.added, 'added'], [d.applied.tiers, 'moved to another tier']].filter(([n]) => n > 0) : [];
   const points = [
     ...(d.rules || []).map(r => h('li', {}, r)),
-    list('Wrong answers', ai.wrong), list('Doubtful answers', ai.doubtful), list('Missing answers', ai.missing),
+    // With boxes to tick, the answers are listed there instead.
+    ...(fixes ? [] : [
+      list('Wrong answers', ai.wrong), list('The AI and Wikidata disagree about', ai.disputed), list('Doubtful answers', ai.doubtful),
+      list('Missing answers', ai.missing),
+      moves.length ? h('li', {}, `By Wikipedia page views: ${moves.slice(0, 12).map(tierMove).join(', ')}${moves.length > 12 ? ` and ${moves.length - 12} more` : ''}`) : null,
+    ]),
     ai.tiers ? h('li', {}, `Tiers: ${ai.tiers}`) : null, ai.wording ? h('li', {}, `Wording: ${ai.wording}`) : null,
+    done.length ? h('li', {}, `Applied from this verdict: ${done.map(([n, what]) => `${n} ${what}`).join(', ')}. The checker looks at the question again on its next run.`) : null,
   ].filter(Boolean);
   const tone = ['approve', 'healthy', 'spelling', 'new_answer'].includes(bot.verdict) ? 'good' : ['reject', 'wrong', 'nonsense', 'needs_work'].includes(bot.verdict) ? 'bad' : 'warn';
   return h('div', { class: `bot bot-${tone}` },
@@ -604,7 +620,71 @@ function botNote(bot) {
       h('span', { class: 'muted' }, ` · ${bot.model || 'rules only'} · ${when(bot.checked_at)}`)),
     bot.summary ? h('p', { style: 'margin:0' }, bot.summary) : null,
     points.length ? h('ul', { class: 'reasons' }, points) : null,
+    fixes,
     bot.acted && BOT_ACTED[bot.acted] ? h('p', { class: 'muted', style: 'margin:0' }, BOT_ACTED[bot.acted]) : null);
+}
+
+// What the checker suggests for a waiting question, as boxes to tick and apply in one go: answers
+// to switch off, missing answers to add (each with a tier), and tier changes from page views.
+// What it calls wrong, what it would add and its tier changes start ticked; answers it only
+// doubts, or disputes with Wikidata, don't. `answers` (the question's own, on its page) hides
+// what has been done by hand since. Returns null when there is nothing to tick.
+function botFixes(bot, { id, done, answers = null }) {
+  const d = bot.details || {};
+  const ai = d.ai || {};
+  const key = v => String(v).trim().toLowerCase();
+  const have = answers ? new Map(answers.map(a => [key(a.canonical), a])) : null;
+  const inPlay = name => !have || !!have.get(key(name))?.active;
+  const offs = [
+    ...(ai.wrong || []).filter(inPlay).map(name => ({ name, on: true, why: 'the AI says it isn\'t correct' })),
+    ...(ai.disputed || []).filter(inPlay).map(name => ({ name, on: false, why: 'Wikidata lists it and the AI says it\'s wrong; the AI may be out of date' })),
+    ...(ai.doubtful || []).filter(inPlay).map(name => ({ name, on: false, why: 'the AI isn\'t sure' })),
+  ];
+  const adds = (ai.missing || []).filter(name => !have || !have.has(key(name)));
+  const moves = (d.tiers?.changes || []).filter(t => {
+    if (!answers) return true;
+    const a = answers.find(x => Number(x.id) === Number(t.answerId));
+    return !!a && a.active && a.provisional_tier !== t.to;
+  });
+  if (!offs.length && !adds.length && !moves.length) return null;
+
+  const box = (name, value, on, label, note) => h('label', {},
+    h('input', { type: 'checkbox', name, value, checked: on }), h('span', {}, label, note ? h('span', { class: 'muted' }, ` · ${note}`) : null));
+  const group = (title, note, rows) => (rows.length
+    ? h('fieldset', { class: 'checks fix-group' }, h('legend', {}, title, note ? h('span', { class: 'muted' }, ` · ${note}`) : null), rows) : null);
+  const addRow = name => {
+    const guess = d.tiers?.missing?.[name];
+    // Gold when nothing is known about it: named as well known, but not seen on Wikipedia.
+    const tier = Number.isInteger(guess?.tier) ? guess.tier : 2;
+    return h('div', { class: 'fix-add' },
+      box('add', name, true, name, guess ? `${viewCount(guess.views)} page views` : 'no Wikipedia page of its own found'),
+      h('select', { 'aria-label': `Tier for ${name}` }, TIERS.map((t, i) => h('option', { value: i, selected: i === tier }, t))));
+  };
+  const said = r => {
+    const parts = [];
+    if (r.off) parts.push(`switched off ${r.off}`);
+    if (r.added) parts.push(`added ${r.added}`);
+    if (r.tiers) parts.push(`moved ${r.tiers} to another tier`);
+    if (r.merged) parts.push(`${r.merged} already there`);
+    if (r.conflicts) parts.push(`${r.conflicts} clashed with another answer's spelling`);
+    return parts.length ? `Done: ${parts.join(', ')}` : 'Nothing left to do: these were done already';
+  };
+  return h('form', { class: 'fixes', onsubmit: e => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    const ticked = name => [...f.querySelectorAll(`input[name="${name}"]:checked`)];
+    const switchOff = ticked('off').map(i => i.value);
+    const add = ticked('add').map(i => ({ name: i.value, tier: Number(i.closest('.fix-add').querySelector('select').value) }));
+    const tiers = ticked('tier').map(i => { const [answerId, to] = i.value.split(':').map(Number); return { answerId, to }; });
+    if (!switchOff.length && !add.length && !tiers.length) return toast('Tick at least one suggestion', true);
+    act(e.submitter, () => api('applyCheckerFixes', { id, switchOff, add, tiers }), said).then(r => r && done());
+  } },
+    group('Switch off', null, offs.map(o => box('off', o.name, o.on, o.name, o.why))),
+    group('Add', 'pick each one\'s tier', adds.map(addRow)),
+    group('Change tier', `by Wikipedia page views; ${d.tiers?.known ?? 0} of ${d.tiers?.of ?? 0} answers have a page of their own`,
+      moves.map(t => box('tier', `${t.answerId}:${t.to}`, true, tierMove(t), `${viewCount(t.views)} page views`))),
+    h('div', { class: 'actions' }, h('button', { class: 'btn btn-small btn-good', type: 'submit' }, 'Apply ticked'),
+      h('span', { class: 'muted', style: 'align-self:center' }, 'Check them first: the AI can be wrong, and page views go by the answer\'s name.')));
 }
 
 async function viewReview(kind = 'generated_question') {
@@ -667,7 +747,7 @@ function generatedItem(it, done, pick) {
   const v = p.verification;
   return h('article', { class: 'item' },
     h('div', { class: 'item-head' }, h('span', {}, pick?.box(it, it.question || 'this question'), h('b', {}, it.question || '(deleted question)')), h('span', { class: 'muted' }, `${p.model || 'AI'} · ${when(it.created_at)}`)),
-    botNote(it.bot),
+    botNote(it.bot, { fix: it.question_id ? { id: it.question_id, done } : null }),
     (p.warnings || []).length ? h('ul', { class: 'reasons warn' }, p.warnings.map(w => h('li', {}, w))) : h('p', { class: 'muted', style: 'margin:0' }, 'No warnings from the checks.'),
     v ? h('p', { class: v.share < 0.5 ? 'warn' : 'muted', style: 'margin:0' }, `Wikidata confirmed ${Math.round((v.share || 0) * 100)}% of the answers.`) : null,
     (p.related || []).length ? h('p', { class: 'warn', style: 'margin:0' }, `Similar to: ${p.related.map(r => r.text).join('; ')}`) : null,
@@ -773,12 +853,44 @@ async function viewAi() {
 
 // ---------------------------------------------------------------- question checker
 const RUN_STATUS = { queued: 'Waiting to start', running: 'Running', succeeded: 'Done', failed: 'Failed' };
+// While a run is waiting or going, the Checker page looks every ten seconds (for up to a quarter
+// of an hour) and shows the new state as soon as it changes, unless you are typing in its settings.
+let checkerWatch = null;
+function watchChecker(o) {
+  clearTimeout(checkerWatch);
+  const state = x => `${x.queued}|${x.running}|${x.runs[0]?.id}|${x.runs[0]?.status}|${x.runs.find(r => r.status === 'queued')?.dispatched_at || ''}`;
+  if (!o.queued && !o.running) return;
+  const was = state(o);
+  let looks = 0;
+  const look = async () => {
+    if (location.hash !== '#checker' || !me || ++looks > 90) return;
+    const now = bulkRunning ? null : await api('checkerOverview').catch(() => null);
+    if (location.hash !== '#checker') return;
+    if (now && state(now) !== was && !main.querySelector('form.panel')?.contains(document.activeElement)) return route();
+    checkerWatch = setTimeout(look, 10_000);
+  };
+  checkerWatch = setTimeout(look, 10_000);
+}
+
 async function viewChecker() {
   const o = await api('checkerOverview');
+  watchChecker(o);
   const isAdmin = me.role === 'admin';
   const c = o.config;
   const last = o.runs.find(r => r.status === 'succeeded' || r.status === 'failed');
   const queuedRun = o.runs.find(r => r.status === 'queued');
+  const runningRun = o.runs.find(r => r.status === 'running');
+  // A waiting run that GitHub was asked to start in the last two minutes isn't asked for again.
+  const justStarted = !!queuedRun?.dispatched_at && Date.now() - new Date(queuedRun.dispatched_at).getTime() < 2 * 60_000;
+  const canAsk = !runningRun && (!queuedRun || (o.instant && !justStarted));
+  const runLabel = runningRun ? 'Running…' : !queuedRun ? 'Run now' : canAsk ? 'Start it now' : 'Run waiting to start';
+  const asked = r => (r.started ? 'Started on GitHub. It usually begins within a minute.'
+    : r.instant ? `GitHub didn't start it (${r.startError}). It will start at the next hourly look instead.`
+    : r.already ? 'A run is already waiting to start' : 'Run asked for. It usually starts within the hour.');
+  const runNote = runningRun ? `Running since ${when(runningRun.started_at)}`
+    : queuedRun ? `Asked for ${when(queuedRun.created_at)}${queuedRun.requested_by ? ` by ${queuedRun.requested_by}` : ''} · ` +
+      (queuedRun.dispatched_at ? `started on GitHub ${when(queuedRun.dispatched_at)}, waiting for it to begin` : queuedRun.error || 'waits for the hourly look')
+    : last ? checkerSummary(last.result) || last.error || '' : '';
   const sum = obj => Object.values(obj || {}).reduce((a, b) => a + b, 0);
   const verdicts = obj => Object.entries(obj || {}).sort((a, b) => b[1] - a[1])
     .map(([v, n]) => h('span', { class: 'chip' }, `${n} ${BOT_VERDICT[v] || v}`));
@@ -787,7 +899,7 @@ async function viewChecker() {
     e.preventDefault();
     const f = e.currentTarget;
     const config = { max_items: Number(f.max_items.value), missed_answer_players: Number(f.missed_answer_players.value) };
-    for (const k of ['enabled', 'auto_spelling', 'auto_nonsense', 'auto_duplicates']) config[k] = f[k].checked;
+    for (const k of ['enabled', 'auto_spelling', 'auto_nonsense', 'auto_duplicates', 'tier_checks']) config[k] = f[k].checked;
     act(e.submitter, () => api('setCheckerConfig', { config }), 'Settings saved').then(r => r && route());
   } },
     h('h2', {}, 'Settings'),
@@ -796,6 +908,7 @@ async function viewChecker() {
         ['auto_spelling', 'Accept obvious spellings by itself', 'Only when the spelling rule and a confident AI agree on the same answer.'],
         ['auto_nonsense', 'Reject keyboard mashing by itself', 'Answers with no letters, one letter repeated, or a run of keys like “asdf”.'],
         ['auto_duplicates', 'Reject duplicate questions by itself', 'Only a waiting question that repeats a live one and adds no answers.'],
+        ['tier_checks', 'Compare tiers with Wikipedia page views', 'Proposes tier changes on waiting questions for you to tick; it changes none by itself.'],
       ].map(([k, label, help]) => h('label', {}, h('input', { type: 'checkbox', name: k, checked: !!c[k] }), h('span', {}, label, h('span', { class: 'muted' }, ` · ${help}`))))),
     h('div', { class: 'row' },
       h('div', { class: 'field' }, h('label', { for: 'ckMax' }, 'Items per run'), h('input', { id: 'ckMax', name: 'max_items', type: 'number', min: 1, max: 200, value: c.max_items, disabled: !isAdmin, style: 'width:110px' })),
@@ -819,7 +932,10 @@ async function viewChecker() {
 
   return [
     h('h1', {}, 'Question checker'),
-    h('p', { class: 'muted' }, 'A bot that checks player answers the game didn\'t recognise, questions waiting for approval, and live questions players struggle with. It leaves a verdict with its reasons on each item in Review, and acts by itself only in clear-cut cases. It never approves a question. It runs every day at 05:30 UTC; a run you ask for usually starts within the hour (GitHub sometimes delays its scheduled jobs). One that hasn\'t started after 3 hours is marked failed, and you can ask again.'),
+    h('p', { class: 'muted' }, 'A bot that checks player answers the game didn\'t recognise, questions waiting for approval, and live questions players struggle with. It leaves a verdict with its reasons on each item in Review, and acts by itself only in clear-cut cases. It never approves a question. It runs every day at 05:30 UTC. ',
+      o.instant ? 'Run now starts a run on GitHub, which usually begins within a minute.'
+        : 'A run you ask for starts at the checker\'s next hourly look, which GitHub sometimes delays; with a GitHub token added to the admin function (docs/setup.md, step 8), it starts within a minute instead.',
+      ' One that hasn\'t started after 3 hours is marked failed, and you can ask again.'),
     h('div', { class: 'cards' },
       h('div', { class: 'card' }, h('b', { class: c.enabled ? 'good' : 'bad' }, c.enabled ? 'On' : 'Off'), h('span', {}, 'Checker')),
       h('div', { class: 'card' }, h('b', { class: 'small' }, last ? when(last.finished_at || last.started_at) : 'Never'), h('span', {}, last ? `Last run · ${RUN_STATUS[last.status]}` : 'Last run')),
@@ -827,10 +943,19 @@ async function viewChecker() {
       h('a', { class: 'card', href: '#review/generated_question' }, h('b', {}, sum(o.waiting.questions)), h('span', {}, 'Waiting questions with a verdict')),
       h('a', { class: 'card', href: '#review/reported_question' }, h('b', {}, o.waiting.liveProblems), h('span', {}, 'Live problems'))),
     h('div', { class: 'actions' },
-      isAdmin ? h('button', { class: 'btn btn-main', type: 'button', disabled: o.queued, onclick: e => act(e.currentTarget, () => api('queueCheckerRun'),
-        r => r.already ? 'A run is already waiting to start' : 'Run asked for. It usually starts within the hour.').then(r => r && route()) }, o.queued ? 'Run waiting to start' : 'Run now') : null,
-      queuedRun ? h('span', { class: 'muted', style: 'align-self:center' }, `Asked for ${when(queuedRun.created_at)}${queuedRun.requested_by ? ` by ${queuedRun.requested_by}` : ''}`)
-        : last ? h('span', { class: 'muted', style: 'align-self:center' }, checkerSummary(last.result) || last.error || '') : null),
+      isAdmin ? h('button', { class: 'btn btn-main', type: 'button', disabled: !canAsk, onclick: async e => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+          const r = await api('queueCheckerRun');
+          toast(asked(r), r.instant && !r.started);
+          route();
+        } catch (err) {
+          toast(err.message, true);
+          btn.disabled = false;
+        }
+      } }, runLabel) : null,
+      runNote ? h('span', { class: 'muted', style: 'align-self:center' }, runNote) : null),
     h('h2', {}, 'Waiting for you'),
     h('div', { class: 'stack' },
       h('p', { style: 'margin:0' }, h('a', { href: '#review/unrecognised_answer' }, 'Player answers'), ': ', sum(o.waiting.answers) ? verdicts(o.waiting.answers) : h('span', { class: 'muted' }, 'none')),
@@ -1105,6 +1230,7 @@ const ACTION_LABEL = {
   import_dataset: 'Imported dataset', queue_ai_batch: 'Queued AI batch',
   checker_run: 'Question checker ran', review_reported: 'Sent reported question back', dismiss_reported: 'Dismissed report',
   set_checker_config: 'Changed checker settings', queue_checker_run: 'Asked for a checker run', undo_checker: 'Undid a checker rejection',
+  apply_checker_fixes: 'Applied the checker\'s suggestions',
   swap_daily_question: 'Swapped a daily question', set_game_settings: 'Changed game settings',
 };
 // Game settings by their name on the settings page.
@@ -1119,6 +1245,10 @@ function describe(a) {
   if (a.action === 'accept_as_answer') return d.canonical || '';
   if (a.action === 'checker_run') return checkerSummary(d);
   if (a.action === 'set_checker_config') return Object.entries(d).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`).join(', ');
+  if (a.action === 'apply_checker_fixes') {
+    return [(d.off || []).length ? `switched off ${d.off.join(', ')}` : '', (d.added || []).length ? `added ${d.added.join(', ')}` : '',
+      d.tiers ? `moved ${d.tiers} to another tier` : ''].filter(Boolean).join(' · ');
+  }
   if (a.action === 'swap_daily_question') {
     const day = isDayKey(a.target_id) ? dayName(a.target_id) : a.target_id;
     return `${day}, question ${d.position}: ${d.fromText || 'one question'} → ${d.toText || 'another'}${d.relaxed?.length ? ` (relaxed: ${d.relaxed.map(r => RELAXED[r] || r).join(', ')})` : ''}`;
@@ -1137,7 +1267,9 @@ function checkerSummary(d) {
   const waits = (d.answers?.retried ?? 0) + (d.questions?.retried ?? 0);
   return `${n(d.answers?.checked, 'answer')} (${d.answers?.autoAccepted ?? 0} accepted, ${d.answers?.autoRejected ?? 0} rejected) · ` +
     `${n(d.questions?.checked, 'question')} (${d.questions?.autoRejected ?? 0} rejected) · ${d.health?.reported ?? 0} reported` +
+    `${d.questions?.tierChanges ? ` · ${n(d.questions.tierChanges, 'tier change')} proposed` : ''}` +
     `${waits ? ` · ${waits} waiting for the AI` : ''}${d.ai ? '' : ' · rules only'}` +
+    `${(d.warnings || []).length ? ' · page views couldn\'t be read' : ''}` +
     `${(d.errors || []).length ? ` · ${d.errors.length} error(s)` : ''}`;
 }
 function actionsTable(rows) {

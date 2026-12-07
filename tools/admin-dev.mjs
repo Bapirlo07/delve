@@ -4,7 +4,10 @@
 //
 //   deno task admin-dev            then open http://127.0.0.1:8787/admin.html
 //   deno task admin-dev --editor   the same, signed in as an editor instead
-//   deno task admin-dev --checker  also run the question checker's rule checks first
+//   deno task admin-dev --checker  also run the question checker first, with stand-ins for the AI
+//                                  and Wikipedia (made-up verdicts and page views, nothing fetched),
+//                                  and make Run now run it here a few seconds later, the way a
+//                                  GitHub token makes it start live
 //   deno task admin-dev --signin   start signed out and sign in like the real page: any email, then
 //                                  the code 123456 (loads the Supabase library from its CDN)
 //   deno task admin-dev --quiet-game  skip the game activity it adds by default (scheduled days,
@@ -17,7 +20,8 @@
 import { createLocalDb, makeUser } from './local-db.js';
 import { handleAdmin } from '../engine/admin-api.js';
 import { submitAnswer } from '../engine/validate.js';
-import { processCheckerRuns } from '../engine/checker.js';
+import { processCheckerRuns, runChecker } from '../engine/checker.js';
+import { createQuestion } from '../engine/question-bank.js';
 import { scheduleAhead, lockDue } from '../engine/scheduler.js';
 import { createRoom, joinRoom } from '../engine/raid.js';
 
@@ -49,6 +53,39 @@ export async function addGameActivity(db) {
   await joinRoom(db, { code, playerId: crypto.randomUUID(), displayName: 'Guest' });
 }
 
+// Stand-ins for the question checker's AI and Wikipedia, so its notes and suggestions can be seen
+// without either. The AI calls one answer of the made-up question below wrong, doubts another and
+// names two missing ones; it disputes the last two answers of the presidents list (which came
+// from Wikidata, so the note says the two disagree); everything else it finds fine. Page views are
+// made up too, with Earth and Makemake filed in the wrong tiers.
+export const DEMO_QUESTION = 'Name a planet or dwarf planet of the Solar System';
+const DEMO_ANSWERS = [['Mars', 0], ['Jupiter', 0], ['Makemake', 0], ['Venus', 1], ['Saturn', 1], ['Mercury', 1], ['Uranus', 2], ['Neptune', 2], ['Pluto', 2],
+  ['Earth', 3], ['Ceres', 3], ['Eris', 3], ['Vulcan', 3], ['Planet Nine', 3]];
+const DEMO_VIEWS = { Earth: 1_900_000, Mars: 1_200_000, Jupiter: 900_000, Venus: 700_000, Saturn: 650_000, Mercury: 600_000, Uranus: 480_000,
+  Neptune: 450_000, Pluto: 420_000, Ceres: 150_000, 'Planet Nine': 90_000, Eris: 60_000, Makemake: 45_000, Haumea: 40_000, Vulcan: 300_000 };
+export const demoCheckerDeps = () => ({
+  gemini: {
+    generateJson: (prompt) => {
+      const results = [...prompt.matchAll(/Key (q\d+): "(.*)" \(category: [^)]*\)\nAnswers: (.*)/g)].map(([, key, text, list]) => {
+        const names = list.split('; ').map(a => a.replace(/ \[[^\]]*\]$/, ''));
+        const base = { key, verdict: 'approve', confidence: 'medium', wrong_answers: [], doubtful_answers: [], missing_answers: [], tier_notes: '', wording_notes: '' };
+        if (text === DEMO_QUESTION) {
+          return { ...base, verdict: 'fix', confidence: 'high', wrong_answers: ['Vulcan'], doubtful_answers: ['Planet Nine'], missing_answers: ['Haumea', 'Sedna'],
+            tier_notes: 'Earth is the best-known planet but is filed under Relic.', reason: 'Vulcan was a hypothetical planet that doesn\'t exist.' };
+        }
+        if (/president/i.test(text)) return { ...base, verdict: 'fix', confidence: 'high', wrong_answers: names.slice(-2), reason: `I know of no president called ${names.at(-1)}.` };
+        return { ...base, reason: 'Nothing stands out. (A stand-in for the AI, for this preview.)' };
+      });
+      return Promise.resolve({ model: 'stand-in AI', json: { results } });
+    },
+  },
+  wikipedia: {
+    pageviews: names => Promise.resolve({
+      views: new Map(names.filter(n => n in DEMO_VIEWS).map(n => [n, DEMO_VIEWS[n]])), resolved: new Map(), ambiguous: new Set(names.filter(n => n === 'Vulcan')),
+    }),
+  },
+});
+
 // Starts the dashboard's server. Returns the database (so tools can set things up or look things
 // up), the signed-in user's id, the page's address and a way to stop.
 // signin: start signed out, with stand-ins for Supabase Auth's email sign-in, so the sign-in screen
@@ -67,10 +104,25 @@ export async function startAdmin({ port = 8787, editor = false, checker = false,
     for (let i = 0; i < 3; i++) await submitAnswer(db, { questionId: q.id, playerId: crypto.randomUUID(), context: 'practice', raw: a.canonical.slice(0, -1) });
     await submitAnswer(db, { questionId: q.id, playerId: crypto.randomUUID(), context: 'practice', raw: 'asdfgh' });
   }
-  // The question checker's rule checks (no AI here), so verdicts show up in Review.
+  // The question checker, so verdicts show up in Review: its rule checks on everything, then the
+  // stand-in AI and page views on the questions waiting for approval, one of them made up here
+  // the way an AI batch leaves a question.
+  const deps = {};
   if (checker) {
+    const made = await createQuestion(db, {
+      text: DEMO_QUESTION, category: 'science', answers: DEMO_ANSWERS.map(([canonical, provisionalTier]) => ({ canonical, provisionalTier })),
+      source: { kind: 'ai', reference: 'local preview', attribution: 'Made up for this preview' },
+    });
+    await db.query(`insert into question_review_queue (kind, question_id, payload) values ('generated_question', $1, $2)`,
+      [made.id, JSON.stringify({ model: 'stand-in AI', warnings: [], verification: null, related: [] })]);
     const r = await processCheckerRuns(db, {});
+    await runChecker(db, demoCheckerDeps(), { only: 'questions' });
     if (!quiet) console.log(`Question checker: ${r.answers?.checked ?? 0} answers and ${r.questions?.checked ?? 0} questions checked`);
+    // Run now, as with a GitHub token live: the run starts by itself, here after three seconds.
+    deps.startChecker = () => {
+      setTimeout(() => processCheckerRuns(db, demoCheckerDeps(), { queuedOnly: true }).catch(e => console.error(e)), 3000);
+      return Promise.resolve();
+    };
   }
 
   // Only this computer's own pages may use it: other sites (including ones pointed at 127.0.0.1
@@ -114,7 +166,7 @@ export async function startAdmin({ port = 8787, editor = false, checker = false,
         return Response.json({ error: { code: 'signed_out', message: 'Sign in first' } }, { status: 401 });
       }
       try {
-        const r = await handleAdmin(db, user, await req.json());
+        const r = await handleAdmin(db, user, await req.json(), deps);
         return Response.json(r.body, { status: r.status });
       } catch (e) {
         console.error(e);

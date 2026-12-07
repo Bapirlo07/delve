@@ -112,7 +112,27 @@ To try the dashboard without a Supabase project:
 deno task admin-dev
 ```
 
-Then open http://127.0.0.1:8787/admin.html. It uses an in-memory copy of the starting questions and you're signed in as an admin (`deno task admin-dev --editor` for an editor). Nothing is saved. `deno task admin-dev --signin` starts at the sign-in page instead, with any email and the code `123456`. It also schedules today and the next few days, with a few daily plays and a Raid lobby, so the Daily schedule and Players & Raids pages have something to show (`--quiet-game` leaves that out).
+Then open http://127.0.0.1:8787/admin.html. It uses an in-memory copy of the starting questions and you're signed in as an admin (`deno task admin-dev --editor` for an editor). Nothing is saved. `deno task admin-dev --signin` starts at the sign-in page instead, with any email and the code `123456`. It also schedules today and the next few days, with a few daily plays and a Raid lobby, so the Daily schedule and Players & Raids pages have something to show (`--quiet-game` leaves that out). `deno task admin-dev --checker` also runs the question checker, with stand-ins for the AI and Wikipedia, so its verdicts, the suggestions to tick and **Run now** can be tried.
+
+## 8. Run now for the question checker (optional)
+
+**Checker → Run now** in the dashboard asks for a run, and the **Question checker** Action finds it at its next hourly look, which GitHub often starts late. Give the admin function a GitHub token and Run now starts the Action itself: the run begins within a minute, and the Checker page shows the result when it's done.
+
+1. On GitHub, open your account's **Settings → Developer settings → Personal access tokens → Fine-grained tokens** and choose **Generate new token**.
+2. Name it (for example `delve-run-now`) and pick an expiry. When it runs out, Run now goes back to the hourly look and the Checker page says the token has expired; make a new one the same way.
+3. Under **Repository access**, choose **Only select repositories** and pick this repository.
+4. Under **Permissions → Repository permissions**, set **Actions** to **Read and write**. Leave the rest alone (GitHub adds **Metadata: Read-only** by itself). With this the token can start, cancel and re-run this repository's Actions; it can't read or change code, secrets or settings.
+5. Generate the token and copy it. GitHub shows it only once.
+6. Store it for the admin function, with the repository as `owner/name`:
+
+   ```bash
+   npx supabase@latest secrets set GITHUB_DISPATCH_TOKEN=<the token> GITHUB_REPO=<your-username>/delve
+   ```
+
+   Or add both in the Supabase dashboard under **Edge Functions → Secrets**. The function reads them on its next request; nothing needs deploying again.
+7. Open **Checker** in the dashboard. Its first paragraph now says that Run now starts a run on GitHub. Press **Run now**: the button changes to **Run waiting to start**, and the page shows the run's result by itself a minute or two later.
+
+The Action is started on the `main` branch. If GitHub refuses (the token expired, it lacks the Actions permission, the repository's name is mistyped), the Checker page says which, and the run waits for the hourly look as it would without a token. The token is only ever sent to GitHub: never to the page, the database or a log.
 
 ## Environment variables
 
@@ -125,6 +145,8 @@ Then open http://127.0.0.1:8787/admin.html. It uses an in-memory copy of the sta
 | `ALLOWED_ORIGINS` | Supabase function secrets (optional) | No | Sites allowed to call the Raid function, comma-separated. Defaults to any. |
 | `GEMINI_API_KEY` | GitHub Actions secrets, Supabase function secrets | **Yes** | AI question batches |
 | `GEMINI_MODEL` | GitHub Actions variables (optional) | No | Pins a Gemini model. Without it, the newest stable Flash model is used. |
+| `GITHUB_DISPATCH_TOKEN` | Supabase function secrets (optional) | **Yes** | Lets the dashboard's Run now start the Question checker Action (step 8). A fine-grained token for this repository with **Actions: Read and write** and nothing else. |
+| `GITHUB_REPO` | Supabase function secrets (optional) | No | The repository whose Action Run now starts, as `owner/name`. |
 
 Set server secrets with `npx supabase secrets set NAME=value`, or in the dashboard under **Edge Functions → Secrets**. GitHub secrets go in the repository under **Settings → Secrets and variables → Actions**.
 
