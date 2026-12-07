@@ -57,8 +57,28 @@ async function shot(scenario, moment, list) {
     const file = `${scenario}-${String(shots.length + 1).padStart(2, '0')}-${moment}-${p.view}-${p.name}.png`;
     await p.page.screenshot({ path: new URL(file, OUT).pathname });
     shots.push({ scenario, moment, view: p.view, name: p.name, file });
+    // Every nameplate and the turn badge must be whole and clear of the others.
+    for (const bad of await plateTrouble(p)) problems.push(`${p.name} (${p.view}) at ${scenario} ${moment}: ${bad}`);
   }
 }
+
+// What is wrong with the nameplates over the campfire: cut off by the edge of the scene, or one
+// over another.
+const plateTrouble = p => p.page.evaluate(() => {
+  const stage = document.getElementById('stage').getBoundingClientRect();
+  const boxes = [...document.querySelectorAll('#campOver .plate, #campOver .turnbadge')].map(el => {
+    const r = el.getBoundingClientRect();
+    return { name: el.querySelector('b')?.textContent || el.textContent, x0: r.left, x1: r.right, y0: r.top, y1: r.bottom };
+  }).filter(b => b.x1 > b.x0 && b.y1 > b.y0);
+  const out = [];
+  boxes.forEach((a, i) => {
+    if (a.x0 < stage.left - 0.5 || a.x1 > stage.right + 0.5 || a.y0 < stage.top - 0.5 || a.y1 > stage.bottom + 0.5) out.push(`nameplate "${a.name}" is cut off`);
+    for (const b of boxes.slice(i + 1)) {
+      if (Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 1 && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 1) out.push(`nameplates "${a.name}" and "${b.name}" overlap`);
+    }
+  });
+  return out;
+});
 
 async function enterRaid(p, code) {
   await p.page.goto(code ? `${game.url}?raid=${code}` : game.url, { waitUntil: 'networkidle0' });

@@ -460,13 +460,15 @@ dialog .btn { margin-top: 12px; }
   position: absolute; transform: translateX(-50%);
   display: flex; flex-direction: column; align-items: center; gap: 2px;
   max-width: 120px; padding: 2px 6px 3px;
-  background: rgba(13, 10, 18, 0.84); box-shadow: 0 0 0 2px var(--line);
+  background: rgba(13, 10, 18, 0.86); box-shadow: 0 0 0 2px var(--line), inset 0 2px 0 var(--seat, transparent);
   white-space: nowrap; font-size: 12px; line-height: 1.1; color: var(--text);
 }
 .plate b { font-weight: 700; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.plate.up, .turnbadge.up { transform: translate(-50%, -100%); }
-.plate.active { background: #3a2608; box-shadow: 0 0 0 2px var(--amber); color: var(--amber-hi); font-size: 13px; z-index: 2; }
+.camp-over.many .plate { max-width: 100px; }
+.plate.is-you { box-shadow: 0 0 0 2px var(--violet), inset 0 2px 0 var(--seat, transparent); }
+.plate.active { background: #3a2608; box-shadow: 0 0 0 2px var(--amber), inset 0 2px 0 var(--seat, transparent); color: var(--amber-hi); font-size: 13px; z-index: 2; }
 .plate.is-you > b::after { content: ' (you)'; font-family: var(--font-small); font-size: 7px; color: var(--violet-hi); font-weight: 400; }
+.plate.tight.is-you > b::after { content: none; }
 .plate.out { opacity: 0.6; }
 .plate.out b { text-decoration: line-through; text-decoration-thickness: 2px; }
 .plate.away { opacity: 0.55; }
@@ -477,8 +479,9 @@ dialog .btn { margin-top: 12px; }
   font-family: var(--font-small); font-size: 8px; background: var(--amber); color: #2a1806; box-shadow: 0 0 0 2px #3a1e04;
   animation: busy 0.8s steps(2) infinite;
 }
-.camp-over.big .plate { font-size: 16px; padding: 4px 10px 5px; gap: 3px; max-width: 180px; box-shadow: 0 0 0 3px var(--line); }
-.camp-over.big .plate.active { font-size: 17px; box-shadow: 0 0 0 3px var(--amber); }
+.camp-over.big .plate { font-size: 16px; padding: 5px 10px 5px; gap: 3px; max-width: 180px; box-shadow: 0 0 0 3px var(--line), inset 0 3px 0 var(--seat, transparent); }
+.camp-over.big .plate.is-you { box-shadow: 0 0 0 3px var(--violet), inset 0 3px 0 var(--seat, transparent); }
+.camp-over.big .plate.active { font-size: 17px; box-shadow: 0 0 0 3px var(--amber), inset 0 3px 0 var(--seat, transparent); }
 .camp-over.big .plate.is-you > b::after, .camp-over.big .plate .elim-tag { font-size: 9px; }
 .camp-over.big .turnbadge { font-size: 11px; padding: 4px 8px 3px; }
 .hearts .inf { font-size: 12px; line-height: 1; color: var(--rose); margin-left: 1px; }
@@ -504,7 +507,7 @@ dialog .btn { margin-top: 12px; }
 .raid input::placeholder { color: var(--dim); }
 .heroes { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 3px; }
 .hero-pick {
-  display: grid; place-items: center; gap: 4px; min-height: 64px; padding: 8px 2px 6px; border: 0; cursor: pointer;
+  display: grid; place-items: center; gap: 4px; min-height: 64px; padding: 6px 2px 6px; border: 0; cursor: pointer;
   background: var(--stone-2); color: var(--muted);
   box-shadow: 0 0 0 3px var(--line);
 }

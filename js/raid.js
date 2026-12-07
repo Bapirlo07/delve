@@ -39,10 +39,12 @@
 
   // ---------- heroes and hearts ----------
   const HERO_IDS = ['knight', 'ranger', 'mage', 'rogue', 'dwarf'];
-  const heroSvg = (id, size = 28) => {
-    const rects = Campfire.HEROES[HERO_IDS.includes(id) ? id : 'knight'].map(([x, y, w, hh, c]) => `<rect x="${x}" y="${y}" width="${w}" height="${hh}" fill="${c}"/>`).join('');
-    return h('span', { class: 'hero', 'aria-hidden': 'true', html: `<svg viewBox="0 0 12 16" width="${Math.round(size * 0.75)}" height="${size}" shape-rendering="crispEdges">${rects}</svg>` });
-  };
+  // A hero as a small picture, in its player's colour (left out: the hero's own). size 30 or 60
+  // is the whole hero, pixel for pixel or doubled; bust is just its head and shoulders.
+  const heroSvg = (id, { size = 30, seat, bust = false } = {}) =>
+    h('span', { class: 'hero', 'aria-hidden': 'true', html: Campfire.icon(HERO_IDS.includes(id) ? id : 'knight', seat, size, bust) });
+  // The colour each player wears, from the order they joined, so it stays theirs all Raid.
+  const seatsOf = st => Campfire.seats(st.players);
   // of = 0: unlimited hearts.
   const hearts = (left, of, size = 12) => h('span', { class: 'hearts-wrap', html: Campfire.heartsHtml(left, of, size) });
 
@@ -109,13 +111,13 @@
   }
   // Everyone in the room around the fire, with their hearts; whose turn it is in the spotlight.
   function campFrom(st, { mode = 'camp', active = null } = {}) {
-    const of = heartsOf(st);
+    const of = heartsOf(st), seats = seatsOf(st);
     let list = present(st).map(p => ({
-      playerId: p.playerId, name: p.name, hero: p.hero, connected: p.connected, out: p.out,
+      playerId: p.playerId, name: p.name, hero: p.hero, seat: seats.get(p.playerId), connected: p.connected, out: p.out,
       lives: st.status === 'lobby' ? (of || null) : p.lives, of,
     }));
     if (mode === 'vault') list = [...st.players].sort((a, b) => total(b) - total(a) || a.name.localeCompare(b.name))
-      .map(p => ({ playerId: p.playerId, name: p.name, hero: p.hero, out: false, lives: p.lives, of }));
+      .map(p => ({ playerId: p.playerId, name: p.name, hero: p.hero, seat: seats.get(p.playerId), out: false, lives: p.lives, of }));
     Campfire.set({ mode, players: list, active, you: st.you, unlimited: !of });
   }
 
@@ -242,7 +244,7 @@
           e.currentTarget.focus();
           preview();
         },
-      }, heroSvg(id, 34), h('small', {}, Campfire.LABELS[id]))));
+      }, heroSvg(id, { size: 60 }), h('small', {}, Campfire.LABELS[id]))));
     const err = h('p', { class: 'err', role: 'alert' });
     const codeIn = h('input', { id: 'raidCode', class: 'code-in', maxlength: 4, value: (code || '').toUpperCase(), placeholder: 'CODE', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Room code' });
     codeIn.addEventListener('input', () => { codeIn.value = codeIn.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4); err.textContent = ''; });
@@ -561,6 +563,7 @@
       card = h('div', { class: `verdict-card t-${tier.id}` }, h('span', { class: `badge t-${tier.id}`, html: Pix.icon(tier.id) }, ` ${tier.name} +${res.points}`),
         h('span', { class: 'v-ans' }, res.answer || typed), res.points === 0 ? h('span', { class: 'small' }, 'round max reached') : h('span', { class: 'small' }, 'only you see this'));
       Sfx.correct(tier.id);
+      Campfire.cheer(you);
       if (res.points) floatOver(you, `+${res.points}`, `t-${tier.id}`);
       if (res.tier === 3) G.flash();
     } else if (res.outcome === 'duplicate') {
@@ -597,9 +600,12 @@
     room.revealedRound = round.roundId;
     clearInterval(room.clock);
     Sfx.gong();
+    // Everyone who scored this round jumps for joy.
+    for (const x of st.results || []) if (x.points + (x.bonus || 0) > 0) Campfire.cheer(x.playerId);
     const mineNow = (st.results || []).find(x => x.playerId === st.you);
     announce(`Time's up. ${mineNow ? `You scored ${mineNow.points + (mineNow.bonus || 0)} this round` : 'Results are in'}`);
     const T = TIERS();
+    const seats = seatsOf(st);
     const rows = (st.results || []).map((x, i) => {
       const p = st.players.find(q => q.playerId === x.playerId) || {};
       const cards = x.answers.length ? x.answers.map((a, k) => {
@@ -608,7 +614,7 @@
           ok ? '' : '✕ ', a.answer || '…', ok ? ` +${a.points}` : '', a.loneFind ? h('b', { class: 'lone-star', title: 'Lone Find' }, ' ★') : null);
       }) : [h('span', { class: 'small' }, p.out && p.eliminatedRound < round.position ? 'watching from the fire' : 'no answers')];
       return h('li', { class: `rv${x.playerId === st.you ? ' is-you' : ''}`, style: `--i:${i}` },
-        h('div', { class: 'rv-top' }, heroSvg(p.hero, 22), h('b', {}, x.name), p.lives !== undefined ? hearts(p.lives, heartsOf(st), 9) : null,
+        h('div', { class: 'rv-top' }, heroSvg(p.hero, { seat: seats.get(x.playerId) }), h('b', {}, x.name), p.lives !== undefined ? hearts(p.lives, heartsOf(st), 9) : null,
           x.bonus ? h('span', { class: 'lone-tag' }, `Lone Find +${x.bonus}`) : null, h('span', { class: 'rv-pts' }, `+${x.points}`)),
         h('div', { class: 'rcards' }, cards),
         p.eliminatedRound === round.position ? h('span', { class: 'small out-note' }, 'out of hearts this round') : null);
@@ -664,6 +670,7 @@
     $('#app').classList.remove('raid-dim');
     campFrom(st, { mode: 'vault' });
     const T = TIERS();
+    const seats = seatsOf(st);
     const ranked = [...st.players].sort((a, b) => total(b) - total(a) || a.name.localeCompare(b.name));
     const f = st.final || {};
     const lead = ranked[0];
@@ -703,7 +710,7 @@
           const bt = s.bestTier != null ? T[s.bestTier] : null;
           return h('tr', { class: `${p.playerId === st.you ? 'is-you' : ''}${p.left ? ' left' : ''}` },
             h('td', { class: `rank r${i + 1}` }, i + 1),
-            h('td', { class: 'who-cell' }, heroSvg(p.hero, 16), ' ', p.name),
+            h('td', { class: 'who-cell' }, heroSvg(p.hero, { size: 20, seat: seats.get(p.playerId), bust: true }), ' ', p.name),
             h('td', { class: 'num tot' }, total(p)),
             h('td', { class: 'num' }, s.finds || 0),
             h('td', { class: 'best' }, bt ? h('span', { class: `t-${bt.id}` }, bt.name) : '–', s.bestAnswer ? h('small', {}, s.bestAnswer) : null),
