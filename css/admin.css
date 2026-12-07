@@ -159,6 +159,14 @@ tr.clickable:hover td { background: var(--stone-2); }
 .bot { padding: 8px 12px; background: var(--stone-2); box-shadow: inset 3px 0 0 var(--amber); display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
 .bot-good { box-shadow: inset 3px 0 0 var(--good); }
 .bot-bad { box-shadow: inset 3px 0 0 var(--danger); }
+#main > .actions + .bot, #main > .bot + .bot, #main > .cards + .actions { margin-top: 10px; }
+/* The checker's suggestions as boxes to tick, inside its note. */
+.fixes { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; padding-top: 10px; border-top: 2px solid var(--line); }
+.fix-group { border: 0; padding: 0; margin: 0; min-width: 0; }
+.fix-group legend { padding: 0; margin-bottom: 2px; font-weight: 700; color: var(--text); }
+.fix-group legend .muted { font-weight: 400; }
+.fix-add { display: flex; gap: 4px 12px; align-items: center; flex-wrap: wrap; }
+.fix-add select { width: auto; min-height: 32px; padding: 2px 8px; }
 .warn { color: var(--amber-hi); }
 .bad { color: var(--danger); }
 .good { color: var(--good); }
@@ -268,4 +276,5 @@ td .pick, .item-head .pick { margin-right: 8px; vertical-align: middle; }
   .pick, .alias-input { min-height: 42px; }
   .pick input, .checks input { width: 22px; height: 22px; }
   .checks label { min-height: 42px; }
+  .fix-add select { min-height: 42px; }
 }

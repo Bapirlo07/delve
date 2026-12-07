@@ -12,6 +12,9 @@
 //
 // Requests are JSON objects with an "action" (listed in ACTIONS below) and its fields.
 // Answers are { status, body }; errors are { error: { code, message } } with a 4xx status.
+//
+// deps (optional) is what the function itself brings: startChecker, which starts the Question
+// checker Action on GitHub (engine/github.js), when the function has a token for it.
 
 import {
   QuestionBankError, STATUSES, listQuestions, getQuestion, createQuestion, updateQuestion, setStatus,
@@ -22,7 +25,7 @@ import { queueBatch } from './ai-generation.js';
 import {
   overview, questionStats, repetitive, lowQuality, resolveGenerated, resolveImported, resolveReported, importDataset, listJobs, listActions,
 } from './admin.js';
-import { botChecks, checkerOverview, setCheckerConfig, queueCheckerRun, undoCheckerAction, CheckerError } from './checker.js';
+import { botChecks, checkerOverview, setCheckerConfig, queueCheckerRun, undoCheckerAction, applyCheckerFixes, CheckerError } from './checker.js';
 import { checkRateLimit, RateLimitError } from './rate-limit.js';
 import { SchedulerError, swapChoices, swapDailyQuestion } from './scheduler.js';
 import {
@@ -145,20 +148,25 @@ const ACTIONS = {
   gameSettings: ['editor', db => gameSettings(db)],
   setGameSettings: ['admin', (db, b, { actor }) => setGameSettings(db, { daily: b.daily, raid: b.raid }, { actor })],
 
-  checkerOverview: ['editor', db => checkerOverview(db)],
+  checkerOverview: ['editor', (db, b, { deps }) => checkerOverview(db, { instant: !!deps.startChecker })],
   setCheckerConfig: ['admin', (db, b, { actor }) => setCheckerConfig(db, b.config && typeof b.config === 'object' ? b.config : {}, { actor })],
-  queueCheckerRun: ['admin', (db, b, { actor }) => queueCheckerRun(db, { actor })],
+  queueCheckerRun: ['admin', (db, b, { actor, deps }) => queueCheckerRun(db, { actor, start: deps.startChecker || null })],
+  applyCheckerFixes: ['editor', (db, b, { actor }) => applyCheckerFixes(db, uuid(b.id), {
+    switchOff: Array.isArray(b.switchOff) ? b.switchOff.slice(0, 500) : [],
+    add: Array.isArray(b.add) ? b.add.slice(0, 50) : [],
+    tiers: Array.isArray(b.tiers) ? b.tiers.slice(0, 500) : [],
+  }, { actor })],
   undoChecker: ['editor', (db, b, { actor }) => undoCheckerAction(db, {
     type: b.type, id: b.type === 'question' ? uuid(b.id) : num(b.id, 'review item'),
   }, { actor })],
 };
 
 const STATUS = {
-  forbidden: 403, admin_only: 403, signed_out: 401, not_found: 404, already_live: 409,
+  forbidden: 403, admin_only: 403, signed_out: 401, not_found: 404, already_live: 409, not_waiting: 409,
   invalid_transition: 409, status_changed: 409, not_swappable: 409, not_eligible: 409, not_enough_questions: 409, scheduled: 409, cannot_undo: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
 };
 
-export async function handleAdmin(db, userId, body) {
+export async function handleAdmin(db, userId, body, deps = {}) {
   try {
     if (!UUID.test(String(userId || ''))) throw new AdminError('signed_out', 'Sign in first');
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new AdminError('bad_request', 'Send a JSON object');
@@ -171,7 +179,7 @@ export async function handleAdmin(db, userId, body) {
     // Players get the same answer for every action, so the dashboard reveals nothing to them.
     if (role === 'player') throw new AdminError('forbidden', 'This account has no access to the admin dashboard');
     if (action[0] === 'admin' && role !== 'admin') throw new AdminError('admin_only', 'Only full admins can do this');
-    const result = await action[1](db, body, { actor, role, name: p?.display_name || null });
+    const result = await action[1](db, body, { actor, role, name: p?.display_name || null, deps: deps || {} });
     return { status: 200, body: { result: result ?? null } };
   } catch (e) {
     if (e instanceof RateLimitError) {

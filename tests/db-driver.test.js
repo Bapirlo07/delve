@@ -1,6 +1,12 @@
 // The live database is reached through postgres.js, which the other tests don't use (they talk to
 // PGlite directly). This runs postgres.js against PGlite served over a real socket, so how the
 // driver sends and reads JSON is checked the way production does it.
+//
+// One limit of this set-up: a statement with a result column or a parameter of an enum type (a
+// question's status, an answer's source) hangs here. The driver stops in the middle of it to look
+// the type up on a second connection, which real Postgres serves and the in-memory database
+// can't. So engine code tested here returns such columns as text (status::text), which reads the
+// same everywhere, and the tests keep away from statements that take an enum as a parameter.
 import { assertEquals } from '@std/assert';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from 'npm:@electric-sql/pglite-socket@0.3.1';
@@ -102,6 +108,59 @@ Deno.test({
         [crypto.randomUUID(), JSON.stringify({ actor_id: bob })]);
       const clean = await cleanUpPlayerData(db);
       assertEquals(clean, { texts: 0, names: 1, closed: 0, signIns: 1 });
+    }, createTestDb);
+  },
+});
+
+Deno.test({
+  name: 'the checker\'s verdicts, page-view tiers and applied fixes keep their JSON and name lists through the driver',
+  sanitizeResources: false,
+  sanitizeOps: false,
+  fn: async () => {
+    const { createTestDb } = await import('./helpers/db.js');
+    const { createQuestion } = await import('../engine/question-bank.js');
+    const { runChecker, applyCheckerFixes, queueCheckerRun, checkerOverview, processCheckerRuns } = await import('../engine/checker.js');
+    await withDriver(async (db, pg) => {
+      // Names with the characters an array parameter has to escape.
+      const names = ['Mercury', 'Venus', 'Earth', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune', 'Planet "X"', 'Back\\slash', 'Comma, the planet'];
+      const q = (await createQuestion(pg, { text: 'Name a planet of the solar system', category: 'science', answers: names.map((canonical, i) => ({ canonical, provisionalTier: i < 8 ? 3 - Math.floor(i / 2) : 3 })) })).id;
+      const gemini = { generateJson: () => Promise.resolve({ model: 'gemini-test', json: { results: [{
+        key: 'q1', verdict: 'fix', confidence: 'high', wrong_answers: ['Planet "X"', 'Back\\slash', 'Comma, the planet'], missing_answers: ['Ceres'], reason: 'Three are made up.',
+      }] } }) };
+      // The real planets have page views, most for Mercury, which is filed under Relic.
+      const seen = new Map(names.slice(0, 8).map((n, i) => [n, 1000 - i]));
+      const wikipedia = { pageviews: list => Promise.resolve({ views: new Map(list.filter(n => seen.has(n)).map(n => [n, seen.get(n)])), resolved: new Map(), ambiguous: new Set() }) };
+      const r = await runChecker(db, { gemini, wikipedia, today: '2026-12-07' }, { only: 'questions' });
+      assertEquals([r.errors, r.status, r.questions.checked, r.questions.tierChanges > 0], [[], 'succeeded', 1, true]);
+      const read = async () => (await pg.query(`select jsonb_typeof(details) as t, details from bot_checks where target_type = 'question' and target_id = $1`, [q])).rows[0];
+      const before = await read();
+      assertEquals([before.t, before.details.ai.wrong.length, Array.isArray(before.details.tiers.changes)], ['object', 3, true]);
+
+      const top = before.details.tiers.changes[0];
+      // (Adding the missing answer isn't tried here: it writes the answer's source, an enum.)
+      const out = await applyCheckerFixes(db, q, {
+        switchOff: ['Planet "X"', 'Back\\slash', 'Comma, the planet'], tiers: [{ answerId: top.answerId, to: top.to }],
+      });
+      assertEquals(out, { off: 3, added: 0, merged: 0, conflicts: 0, tiers: 1 });
+      const after = await read();
+      assertEquals([after.t, after.details.ai.wrong, after.details.ai.missing, after.details.applied.off], ['object', [], ['Ceres'], 3]);
+      const { rows: [moved] } = await pg.query('select provisional_tier, prior_score from accepted_answers where id = $1', [top.answerId]);
+      assertEquals([moved.provisional_tier, moved.prior_score], [top.to, top.views]);
+      const { rows: [log] } = await pg.query(`select jsonb_typeof(details) as t, details from admin_actions where action = 'apply_checker_fixes'`);
+      assertEquals([log.t, log.details.off.length, log.details.tiers], ['object', 3, 1]);
+
+      // A scheduled run takes its lock, records itself and stores its result as an object.
+      const scheduled = await processCheckerRuns(db, { gemini, wikipedia }, { only: 'questions' });
+      assertEquals([scheduled.status, scheduled.runIds.length], ['succeeded', 1]);
+      const { rows: [row] } = await pg.query(`select status::text as status, trigger, jsonb_typeof(result) as t from checker_runs where id = $1`, [scheduled.runIds[0]]);
+      assertEquals(row, { status: 'succeeded', trigger: 'schedule', t: 'object' });
+
+      // Run now: the row's times and flags read back as the dashboard expects them.
+      const run = await queueCheckerRun(db, { start: () => Promise.resolve() });
+      assertEquals([run.started, run.already], [true, false]);
+      assertEquals((await queueCheckerRun(db, { start: () => Promise.reject(new Error('not called')) })).started, true, 'started a moment ago: not asked again');
+      const o = await checkerOverview(db, { instant: true });
+      assertEquals([o.queued, o.instant, !!o.runs[0].dispatched_at], [true, true, true]);
     }, createTestDb);
   },
 });

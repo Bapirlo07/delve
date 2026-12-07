@@ -36,7 +36,7 @@ What keeps it fast:
 | Input | Every field is checked before use (ids, lengths, enums, numbers); question ids always come from the server's own records, never the request. Answers are cleaned and length-limited before they are stored. |
 | Rate limits | Per user and per function, in one database statement so simultaneous requests are all counted: 240 Raid and 300 admin requests a minute by default (`scoring_config` `limits`). The nightly rarity job clears counters older than an hour. |
 | Errors | Server functions return a plain message to the caller and log one JSON line per failed or slow (over 2 s) request: function, action, status, code and duration, never the body. See **Edge Functions → Logs** in Supabase. Background jobs log to their Action run and record failures on the job (`ai_content_jobs`). |
-| Secrets | `GEMINI_API_KEY`, `SUPABASE_DB_URL` and the service-role key live only in GitHub Actions secrets and Supabase function secrets. The site has only the public URL and anon key; row-level security and the functions decide what that key can do. Gemini errors are redacted before they reach the public Action logs. |
+| Secrets | `GEMINI_API_KEY`, `SUPABASE_DB_URL` and the service-role key live only in GitHub Actions secrets and Supabase function secrets. The site has only the public URL and anon key; row-level security and the functions decide what that key can do. Gemini errors are redacted before they reach the public Action logs. The optional `GITHUB_DISPATCH_TOKEN` (Run now, [setup.md](setup.md) step 8) lives only in Supabase function secrets, can only start, cancel and re-run this repository's Actions, and is sent nowhere but GitHub; when GitHub refuses it, the dashboard shows a fixed message, never GitHub's reply. |
 | Fairness | AI never judges a live answer; generated questions wait for an admin. Near misses are never accepted automatically. Scoring is locked per day and per Raid round. |
 
 ## Backups
@@ -68,6 +68,7 @@ pg_restore --no-owner --dbname "<new connection string>" delve-full-<date>.dump
 | Rarity refresh | every night | recomputes rarity from players' answers, clears old rate-limit counters, and cleans up old player data: answer text after 90 days, Raid names a day after the Raid, Supabase Auth's sign-in log after 30 days (`engine/privacy.js`). Each part runs even if another fails; any failure fails the run |
 | Wikidata import | every Monday | refreshes Wikidata questions; changes to live questions wait for review |
 | AI question batches | Wednesdays, and hourly for batches queued from the dashboard | asks Gemini for new questions, which wait for review |
+| Question checker | every day at 05:30 UTC, hourly for a run asked for from the dashboard, and at once when **Run now** starts it | leaves a verdict on unrecognised answers, waiting questions and live questions (`engine/checker.js`); compares tiers with Wikipedia page views. The daily run, and a run that Run now started, wait for a run that is going, up to ten minutes; the hourly look doesn't wait. A run that Run now started only does the run that was asked for (`--queued-only --wait`) |
 | Question bank backup | every Sunday | the backup above |
 
 Each does nothing until its secrets are set, and can be started by hand from the **Actions** tab.

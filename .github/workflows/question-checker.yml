@@ -4,8 +4,10 @@ name: Question checker
 # player answers, questions waiting for approval, and live questions players struggle with. It
 # acts by itself only in clear-cut cases (obvious spellings, keyboard mashing, duplicates of a
 # live question); it never approves a question. Runs every day after the AI batches and the
-# rarity refresh; can also be run by hand. Hourly it only looks for a run asked for from the admin
-# dashboard's Checker page (no request, no work).
+# rarity refresh; can also be run by hand. Run now on the admin dashboard's Checker page starts it
+# too, when the admin function has a GitHub token for that (docs/setup.md, step 8): then it only
+# does the run asked for there (from_dashboard). Hourly it only looks for a run asked for from that
+# page and not yet started (no request, no work).
 on:
   schedule:
     - cron: '30 5 * * *'
@@ -18,6 +20,10 @@ on:
         default: ''
       dry_run:
         description: Dry run (check a throwaway copy of the seed and print the results; works without a database)
+        type: boolean
+        default: false
+      from_dashboard:
+        description: Only do the run asked for with Run now on the dashboard, waiting if another run is going (Run now sets this itself)
         type: boolean
         default: false
 
@@ -50,6 +56,7 @@ jobs:
           ONLY: ${{ inputs.only }}
           DRY_RUN: ${{ inputs.dry_run }}
           QUEUED_ONLY: ${{ github.event.schedule == '41 * * * *' }}
+          FROM_DASHBOARD: ${{ inputs.from_dashboard }}
         run: |
           ONLY="$(echo "$ONLY" | xargs)"
           if [ -n "$ONLY" ] && ! [[ "$ONLY" =~ ^(answers|questions|health)$ ]]; then
@@ -59,5 +66,6 @@ jobs:
           ARGS=()
           if [ "$DRY_RUN" = "true" ]; then ARGS+=(--local); fi
           if [ "$QUEUED_ONLY" = "true" ]; then ARGS+=(--queued-only); fi
+          if [ "$FROM_DASHBOARD" = "true" ]; then ARGS+=(--queued-only --wait); fi
           if [ -n "$ONLY" ]; then ARGS+=(--only "$ONLY"); fi
           deno task check-questions "${ARGS[@]}"

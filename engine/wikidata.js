@@ -30,7 +30,10 @@ export class WikidataError extends Error {
 // Every category query returns: the entity, its English label, its English Wikipedia article
 // (entities without one are too obscure for a quiz) and its other English names and spellings.
 // Entities with a dissolution date (former countries, abolished prefectures) are left out.
-export function buildQuery(def, { limit = 700 } = {}) {
+// The most items one query returns. A result this long was cut off, so it says little about
+// what isn't in it.
+export const QUERY_LIMIT = 700;
+export function buildQuery(def, { limit = QUERY_LIMIT } = {}) {
   const langs = LABEL_LANGUAGES.map(l => `"${l}"`).join(', ');
   // People lists also fetch the recorded family name (P734), so surnames are never guessed from
   // word order ("Tu Youyou" has the family name "Tu", not "Youyou").
@@ -154,23 +157,28 @@ export function createClient({
   }
 
   // Page views over the last 60 days for English Wikipedia titles, 50 titles per request.
-  // Returns { views: Map(title -> count), resolved: Map(title -> article after redirects) }.
+  // Returns { views: Map(title -> count), resolved: Map(title -> article after redirects),
+  // ambiguous: Set(titles that lead to a disambiguation page, whose views say nothing about
+  // any one meaning) }.
   async function pageviews(titles) {
     const views = new Map();
     const resolved = new Map();
+    const ambiguous = new Set();
     for (let i = 0; i < titles.length; i += 50) {
       const batch = titles.slice(i, i + 50);
       const result = await cached(cacheKey('pageviews', batch.join('|')), () => pageviewBatch(batch));
       for (const [t, target] of result.resolved) resolved.set(t, target);
       for (const [t, n] of result.views) views.set(t, n);
+      for (const t of result.ambiguous || []) ambiguous.add(t); // older cached batches have none
     }
-    return { views, resolved };
+    return { views, resolved, ambiguous };
   }
 
   async function pageviewBatch(batch) {
-    const base = `${WIKIPEDIA_API}?action=query&format=json&formatversion=2&redirects=1&prop=pageviews&pvipdays=60&titles=${encodeURIComponent(batch.join('|'))}`;
+    const base = `${WIKIPEDIA_API}?action=query&format=json&formatversion=2&redirects=1&prop=pageviews%7Cpageprops&ppprop=disambiguation&pvipdays=60&titles=${encodeURIComponent(batch.join('|'))}`;
     const target = new Map(batch.map(t => [t, t]));
     const byPage = new Map();
+    const unclear = new Set();
     let cont = '';
     for (let guard = 0; guard < 20; guard++) {
       const data = await request(base + cont);
@@ -178,6 +186,7 @@ export function createClient({
       for (const n of q.normalized || []) for (const [k, v] of target) if (v === n.from) target.set(k, n.to);
       for (const r of q.redirects || []) for (const [k, v] of target) if (v === r.from) target.set(k, r.to);
       for (const p of q.pages || []) {
+        if (p.pageprops && 'disambiguation' in p.pageprops) unclear.add(p.title);
         if (!p.pageviews) continue;
         const sum = Object.values(p.pageviews).reduce((a, b) => a + (b || 0), 0);
         byPage.set(p.title, (byPage.get(p.title) || 0) + sum);
@@ -188,7 +197,7 @@ export function createClient({
     const views = [];
     for (const [t, page] of target) if (byPage.has(page)) views.push([t, byPage.get(page)]);
     // Arrays rather than Maps so the result can be cached as JSON.
-    return { views, resolved: [...target] };
+    return { views, resolved: [...target], ambiguous: [...target].filter(([, page]) => unclear.has(page)).map(([t]) => t) };
   }
 
   return { sparql, pageviews, stats };
