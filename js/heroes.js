@@ -1,6 +1,7 @@
-// The heroes: the five characters a player can be, and the colour each player wears. One look
-// everywhere: around the Raid's campfire (js/campfire.js), in the pictures beside names, and
-// carrying a torch down the dungeon and on the home page (js/scene.js).
+// The heroes: the five characters a player can be in a Raid, and the colour each player wears.
+// One look everywhere: around the Raid's campfire (js/campfire.js) and in the pictures beside
+// names. The rogue is also the delver of the home page and the dungeon (js/scene.js), where it
+// is drawn from the side as well, carrying a torch.
 const Heroes = (() => {
   'use strict';
   // ---------- colours ----------
@@ -33,8 +34,9 @@ const Heroes = (() => {
   // once from the front and once from the back. The dark outline is added around the finished
   // shape. seat: the colour the hero wears when nobody has taken it; waist: the row the upper
   // body bobs above; eyes: the top pixel of each eye, for blinking. item: what the hero holds in
-  // its right hand, seen from the front; in the dungeon a torch takes its place (torch), with
-  // the flame drawn live at `flame`.
+  // its right hand, seen from the front. side (the delver only): the hero seen from its right,
+  // walking with a torch held out in front: the body, the legs standing (stand) and mid step
+  // (stride), its one eye, and where the flame is drawn live (flame).
   const CW = 24, CH = 30;
   const LEGS = [[8, 22, 3, 5, 'n'], [13, 22, 3, 5, 'n'], [8, 23, 3, 1, 'M'], [13, 23, 3, 1, 'M']];
   const BOOTS = [[7, 26, 4, 3, 'L'], [13, 26, 4, 3, 'L'], [7, 26, 4, 1, 'l'], [13, 26, 4, 1, 'l'], [7, 28, 4, 1, 'k'], [13, 28, 4, 1, 'k']];
@@ -65,7 +67,6 @@ const Heroes = (() => {
         [19, 4, 2, 14, 'm'], [20, 5, 1, 13, 'M'], [19, 3, 1, 1, 'm'], [17, 18, 6, 1, 'g'], [21, 18, 2, 1, 'G'],
         [19, 19, 2, 3, 'k'], [19, 22, 2, 1, 'G'], [18, 19, 3, 2, 'l'],
       ],
-      torch: [...torch(18, 8, 10), [18, 19, 3, 2, 'l']], flame: [19, 8],
       back: [
         ...LEGS, ...BOOTS,
         [7, 14, 10, 8, 'M'],
@@ -102,7 +103,6 @@ const Heroes = (() => {
         [1, 15, 3, 2, 's'],
       ],
       item: [],
-      torch: [...torch(18, 9, 10), [18, 20, 3, 2, 's']], flame: [19, 9],
       back: [
         [8, 22, 3, 5, 'e'], [13, 22, 3, 5, 'e'], ...BOOTS,
         [6, 13, 12, 12, 'B'], [6, 14, 1, 11, 'A'], [7, 14, 1, 4, 'A'], [16, 14, 2, 11, 'C'], [9, 18, 1, 7, 'C'], [14, 16, 1, 9, 'C'],
@@ -140,7 +140,6 @@ const Heroes = (() => {
         [20, 7, 2, 21, 'L'], [21, 8, 1, 20, 'k'], [19, 6, 4, 1, 'g'], [19, 2, 4, 4, 't'], [20, 1, 2, 1, 't'], [21, 3, 2, 3, 'T'], [20, 2, 1, 2, 'w'],
         [19, 17, 3, 2, 's'],
       ],
-      torch: [[20, 9, 2, 19, 'L'], [21, 10, 1, 18, 'k'], [19, 6, 4, 3, 'k'], [19, 6, 4, 1, 'G'], [19, 6, 2, 1, 'g'], [19, 7, 1, 2, 'L'], [19, 17, 3, 2, 's']], flame: [20, 6],
       back: [
         [8, 27, 3, 2, 'k'], [13, 27, 3, 2, 'k'],
         [7, 14, 10, 13, 'B'], [6, 20, 12, 7, 'B'], [5, 24, 14, 3, 'B'],
@@ -180,7 +179,32 @@ const Heroes = (() => {
         [7, 13, 10, 2, 'B'], [7, 13, 10, 1, 'A'], [16, 14, 4, 2, 'B'], [19, 15, 3, 2, 'B'], [20, 17, 2, 1, 'C'], [16, 15, 3, 1, 'C'],
       ],
       item: [[19, 21, 1, 1, 'G'], [19, 22, 2, 1, 'm'], [20, 23, 2, 1, 'm'], [21, 24, 2, 1, 'M'], [22, 25, 1, 1, 'M']],
-      torch: [...torch(18, 8, 11), [18, 20, 3, 2, 's']], flame: [19, 8],
+      side: {
+        eye: [15, 8], flame: [20, 7],
+        stand: [
+          [9, 22, 3, 5, 'e'], [9, 26, 4, 3, 'e'], [9, 26, 4, 1, 'D'],
+          [12, 22, 3, 5, 'e'], [14, 22, 1, 5, 'D'], [12, 26, 5, 3, 'D'], [12, 26, 5, 1, 'd'], [12, 28, 5, 1, 'e'],
+        ],
+        stride: [
+          [9, 22, 3, 2, 'e'], [8, 23, 3, 2, 'e'], [7, 25, 3, 1, 'e'], [6, 25, 4, 3, 'e'], [6, 25, 4, 1, 'D'],
+          [12, 22, 3, 2, 'e'], [13, 23, 3, 2, 'e'], [14, 25, 3, 1, 'e'], [14, 22, 1, 2, 'D'], [15, 23, 1, 3, 'D'],
+          [14, 26, 5, 3, 'D'], [14, 26, 5, 1, 'd'], [14, 28, 5, 1, 'e'],
+        ],
+        body: [
+          [7, 19, 1, 1, 'G'], [6, 20, 2, 1, 'm'], [5, 21, 2, 1, 'm'], [4, 22, 2, 1, 'M'], [4, 23, 1, 1, 'M'],
+          [8, 14, 8, 8, 'D'], [8, 14, 2, 8, 'e'], [15, 14, 1, 8, 'd'],
+          [8, 20, 8, 1, 'L'], [15, 20, 1, 1, 'm'],
+          [8, 21, 8, 1, 'B'], [9, 22, 2, 3, 'B'], [9, 24, 1, 2, 'C'],
+          [11, 7, 6, 3, 's'], [11, 7, 1, 3, 'S'], [15, 8, 1, 2, 'x'],
+          [10, 10, 7, 3, 'D'], [10, 10, 7, 1, 'd'], [10, 11, 2, 2, 'e'],
+          [7, 3, 10, 2, 'h'], [8, 2, 8, 1, 'h'], [7, 1, 2, 2, 'H'], [10, 0, 2, 2, 'h'], [13, 1, 2, 1, 'h'], [15, 2, 2, 1, 'h'], [7, 3, 3, 2, 'H'],
+          [7, 7, 4, 3, 'h'], [7, 10, 3, 2, 'h'], [7, 7, 2, 5, 'H'], [8, 12, 2, 1, 'H'],
+          [7, 5, 10, 2, 'B'], [7, 5, 10, 1, 'A'], [7, 6, 3, 1, 'C'], [4, 6, 3, 1, 'B'], [3, 7, 2, 2, 'B'], [3, 8, 1, 2, 'C'],
+          [8, 13, 9, 2, 'B'], [8, 13, 9, 1, 'A'], [5, 14, 3, 2, 'B'], [3, 15, 3, 2, 'B'], [2, 17, 2, 1, 'C'], [5, 15, 3, 1, 'C'],
+          ...torch(19, 7, 11),
+          [10, 15, 3, 3, 'd'], [10, 17, 3, 1, 'D'], [12, 18, 7, 2, 'd'], [12, 19, 7, 1, 'D'], [15, 18, 2, 2, 'L'], [19, 18, 3, 2, 's'],
+        ],
+      },
       back: [
         [8, 22, 3, 5, 'e'], [13, 22, 3, 5, 'e'], [8, 22, 1, 5, 'D'], [13, 22, 1, 5, 'D'],
         [7, 26, 4, 3, 'D'], [13, 26, 4, 3, 'D'], [7, 26, 4, 1, 'd'], [13, 26, 4, 1, 'd'], [7, 28, 4, 1, 'e'], [13, 28, 4, 1, 'e'],
@@ -219,7 +243,6 @@ const Heroes = (() => {
         [18, 22, 5, 6, 'm'], [18, 22, 5, 1, 'w'], [20, 22, 2, 6, 'n'], [18, 27, 5, 1, 'M'], [17, 23, 1, 4, 'M'],
         [19, 18, 3, 2, 's'],
       ],
-      torch: [...torch(19, 13, 5), [19, 18, 3, 2, 's']], flame: [20, 13],
       back: [
         [7, 24, 4, 1, 'e'], [13, 24, 4, 1, 'e'],
         [6, 25, 5, 4, 'L'], [13, 25, 5, 4, 'L'], [6, 25, 5, 1, 'l'], [13, 25, 5, 1, 'l'], [6, 28, 5, 1, 'k'], [13, 28, 5, 1, 'k'],
@@ -244,8 +267,14 @@ const Heroes = (() => {
   const seatOf = (hero, seat) => (Number.isInteger(seat) && seat >= 0 && seat < SEATS.length ? seat : heroOf(hero).seat);
 
   // The pixels of one hero: colours by cell (null where empty), with the outline added. `edge`
-  // marks the outline, which is where the firelight catches. view: 'front', 'back', or 'torch'
-  // (the front, a torch in the right hand).
+  // marks the outline, which is where the firelight catches. view: 'front', 'back', or for the
+  // delver 'side' (standing) and 'stride' (mid step).
+  const sideOf = (h, view) => (view === 'side' || view === 'stride' ? h.side : null);
+  function rectsOf(h, view) {
+    if (view === 'back') return h.back;
+    const side = sideOf(h, view);
+    return side ? [...side[view === 'stride' ? 'stride' : 'stand'], ...side.body] : [...h.front, ...h.item];
+  }
   const grids = new Map();
   function gridFor(hero, view, seat) {
     const key = `${hero}|${view}|${seat}`;
@@ -253,7 +282,7 @@ const Heroes = (() => {
     const h = heroOf(hero), [, A, B, C] = SEATS[seatOf(hero, seat)];
     const paint = { ...PAINT, A, B, C, ...h.paint };
     const px = new Array(CW * CH).fill(null);
-    for (const [x, y, w, hh, c] of (view === 'back' ? h.back : [...h.front, ...(view === 'torch' ? h.torch : h.item)])) {
+    for (const [x, y, w, hh, c] of rectsOf(h, view)) {
       const col = hex(paint[c] || '#ff00ff');
       for (let yy = Math.max(0, y); yy < Math.min(CH, y + hh); yy++) for (let xx = Math.max(0, x); xx < Math.min(CW, x + w); xx++) px[yy * CW + xx] = col;
     }
@@ -290,7 +319,8 @@ const Heroes = (() => {
     const g = gridFor(hero, view, s), h = heroOf(hero);
     const at = (x, y) => (x < 0 || x >= CW || y < 0 || y >= CH ? null : g.px[y * CW + x]);
     const skin = hex(PAINT.S), dark = hex('#07040c'), warm = hex('#ffc27a'), red = hex('#ff5548');
-    const shut = new Set(view === 'back' ? [] : h.eyes.map(([x, y]) => y * CW + x));
+    const side = sideOf(h, view);
+    const shut = new Set(view === 'back' ? [] : (side ? [side.eye] : h.eyes).map(([x, y]) => y * CW + x));
     const sp = {
       waist: h.waist, top: g.top,
       img: canvasOf(i => g.px[i]),
@@ -355,8 +385,8 @@ const Heroes = (() => {
 
   return {
     CW, CH, SEATS, LABELS, seatOf, seats, icon, sprite: spriteFor,
-    // Where the torch's flame sits on a hero seen with one: the left of its two middle columns
-    // and the row just under it.
-    flame: hero => ({ x: heroOf(hero).flame[0], y: heroOf(hero).flame[1] }),
+    // Where the torch's flame sits on a hero seen from the side: the left of its two middle
+    // columns and the row just under it.
+    flame: hero => ({ x: heroOf(hero).side.flame[0], y: heroOf(hero).side.flame[1] }),
   };
 })();

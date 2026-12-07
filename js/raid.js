@@ -53,8 +53,6 @@
   // ---------- what this device remembers: name, hero, the room it is in ----------
   const saved = () => { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } };
   const remember = patch => { try { localStorage.setItem(STORE, JSON.stringify({ ...saved(), ...patch })); } catch { /* private mode */ } };
-  // The hero picked here is also the one who delves the dungeon and waits on the home page.
-  Scene.setHero(saved().hero);
 
   const MESSAGES = {
     room_not_found: 'No Raid with that code. Check the letters.',
@@ -244,7 +242,6 @@
         onclick: e => {
           hero = id;
           remember({ hero });
-          Scene.setHero(hero);
           heroes.querySelectorAll('.hero-pick').forEach(b => b.setAttribute('aria-checked', String(b.dataset.hero === id)));
           Sfx.click();
           e.currentTarget.focus();

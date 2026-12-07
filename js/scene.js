@@ -96,11 +96,12 @@ const Scene = (() => {
   let lightBuf, tixBuf, vig;
   let camY = -120, t = 0, last = 0;
   let mode = 'home';
-  let pd = 0, facing = 1, walkFrame = 0; // walkFrame: 0 to 3, one more with every step
-  // The delver's canvas: the hero with room around it for the flame. hp: screen pixels to
-  // each of the hero's.
+  let pd = 0, facing = 1;
+  // The delver is the rogue. Its canvas: the hero with room around it for the flame. hp: screen
+  // pixels to each of the hero's.
+  const HERO = 'rogue';
   const HPAD = 3, HTOP = 8, HW = Heroes.CW + HPAD * 2, HH = Heroes.CH + HTOP;
-  let hv, hctx, heroId = 'knight', hp = 2, heroAt = '';
+  let hv, hctx, hp = 2, heroAt = '';
   let gateOpen = 0, gateTarget = 0;
   let torchDim = 0, shake = 0, shakeX = 0, shakeY = 0;
   let anim = null, intro = null, smokeT = 0, dragonAwake = 0;
@@ -123,10 +124,12 @@ const Scene = (() => {
     const dir = (f & 1) ? -1 : 1;
     return { x: dir > 0 ? xl + i * TW : xr - i * TW, y: k * PX, dir };
   }
+  // dir: which way the stairs ahead lead. On the last tread of a flight the next one is straight
+  // below, so there it is the way the flight after it runs.
   function posAt(d) {
     const k0 = Math.floor(d), u = d - k0;
     const a = tread(k0), b = tread(k0 + 1);
-    const dir = b.x > a.x ? 1 : b.x < a.x ? -1 : a.dir;
+    const dir = b.x > a.x ? 1 : b.x < a.x ? -1 : b.dir;
     return { x: a.x + (b.x - a.x) * u + TW / 2, y: a.y + (b.y - a.y) * u, dir };
   }
   // Where the delver waits at the surface: left of the gate, or right of it, facing it, when
@@ -160,7 +163,7 @@ const Scene = (() => {
   }
   // The middle of the torch's flame, in world pixels.
   function flamePos(p) {
-    const f = Heroes.flame(heroId), k = hp / scale;
+    const f = Heroes.flame(HERO), k = hp / scale;
     return { x: p.x + facing * (f.x + 1 - Heroes.CW / 2) * k, y: p.y - (Heroes.CH - f.y + 3) * k };
   }
 
@@ -259,7 +262,7 @@ const Scene = (() => {
         if (intro.t > 0.65) { intro.phase = 1; intro.t = 0; }
       } else if (intro.phase === 1) {
         const step = Math.floor(intro.t * 8);
-        if (step !== intro.step) { intro.step = step; walkFrame = (walkFrame + 1) & 3; intro.onStep && intro.onStep(); }
+        if (step !== intro.step) { intro.step = step; intro.onStep && intro.onStep(); }
         if (intro.t >= intro.walk) { intro.phase = 2; intro.t = 0; pd = 0; }
       } else if (intro.t > 0.25) {
         gateTarget = 0;
@@ -275,7 +278,6 @@ const Scene = (() => {
       const prev = pd;
       pd = anim.d0 + (anim.d1 - anim.d0) * e;
       if (Math.floor(pd) !== Math.floor(prev)) {
-        walkFrame = (walkFrame + 1) & 3;
         anim.onStep && anim.onStep(Math.floor(pd));
         if (!rm && Math.random() < 0.3) { const p = posAt(pd); puff(p.x, p.y); }
       }
@@ -284,7 +286,7 @@ const Scene = (() => {
     }
 
     const p = playerPos();
-    if (anim || intro || mode === 'home') facing = p.dir;
+    facing = p.dir;
 
     let target = mode === 'home' ? -homeGround() : Math.round(p.y - H * 0.46);
     const maxCam = floorY() + 30 - H;
@@ -682,18 +684,20 @@ const Scene = (() => {
   ];
   const FLAME_COL = { o: '#ff8a2a', y: '#ffd35a', w: '#fff2b0' };
   function drawPlayer(p, cY, cX) {
+    // At the surface it faces us, as at the campfire. In the dungeon it is seen from the side,
+    // torch out in front, turned the way the stairs ahead lead.
     const torch = mode !== 'home';
-    const sp = Heroes.sprite(heroId, torch ? 'torch' : 'front'), CW = Heroes.CW, CH = Heroes.CH, w = sp.waist;
-    const moving = !!(anim || (intro && intro.phase === 1));
+    const moving = !!((anim && !anim.settling) || (intro && intro.phase === 1));
+    // Walking: mid step, then legs together, the body lowest mid step. Standing: it breathes
+    // and blinks.
+    const stride = moving && !rm && !(Math.floor(t * 10) & 1);
+    const sp = Heroes.sprite(HERO, !torch ? 'front' : stride ? 'stride' : 'side'), CW = Heroes.CW, CH = Heroes.CH, w = sp.waist;
     // where it stands on screen, to the nearest of its own pixels
     const k = scale / hp;
     const at = `translate(${Math.round(offX + (Math.round((p.x + cX) * k) - HW / 2) * hp)}px,${Math.round((Math.round((p.y - cY) * k) - HH) * hp)}px)`;
     if (at !== heroAt) { heroAt = at; hv.style.transform = at; }
 
-    // Walking: one leg up, both down, the other up, both down, the body dipping as both land.
-    // Standing: it breathes and blinks.
-    const legL = !rm && moving && walkFrame === 0 ? 1 : 0, legR = !rm && moving && walkFrame === 2 ? 1 : 0;
-    const dip = rm ? 0 : moving ? walkFrame & 1 : Math.floor((t * 1.5) % 2);
+    const dip = rm ? 0 : moving ? +stride : Math.floor((t * 1.5) % 2);
     const img = !rm && !moving && (t % 4.3) < 0.13 ? sp.blink : sp.img;
     const g = hctx;
     g.setTransform(1, 0, 0, 1, 0, 0);
@@ -701,8 +705,7 @@ const Scene = (() => {
     if (facing < 0) g.setTransform(-1, 0, 0, 1, HW, 0);
     const put = (im, alpha) => {
       g.globalAlpha = alpha;
-      g.drawImage(im, 0, w, CW / 2, CH - w, HPAD, HTOP + w - legL, CW / 2, CH - w);
-      g.drawImage(im, CW / 2, w, CW / 2, CH - w, HPAD + CW / 2, HTOP + w - legR, CW / 2, CH - w);
+      g.drawImage(im, 0, w, CW, CH - w, HPAD, HTOP + w, CW, CH - w);
       g.drawImage(im, 0, 0, CW, w, HPAD, HTOP + dip, CW, w);
       g.globalAlpha = 1;
     };
@@ -713,7 +716,7 @@ const Scene = (() => {
     if (torchDim > 0 && Math.random() < 0.35) return;
     put(sp.warm, 0.1);
     put(sp.rimR, rm ? 0.6 : 0.6 + 0.12 * Math.sin(t * 11));
-    const f = Heroes.flame(heroId), rows = FLAME[rm ? 0 : Math.floor(t * 9) & 3];
+    const f = Heroes.flame(HERO), rows = FLAME[rm ? 0 : Math.floor(t * 9) & 3];
     rows.forEach((row, j) => {
       for (let i = 0; i < row.length; i++) {
         if (row[i] === '.') continue;
@@ -1025,8 +1028,6 @@ const Scene = (() => {
       // already resting at the surface: no slow glide to the new height
       if (mode === 'home' && Math.abs(camY + was) < 1.5) camY = -homeGround();
     },
-    // Which hero delves: the one the player picked for Raids.
-    setHero(id) { heroId = Object.prototype.hasOwnProperty.call(Heroes.LABELS, id) ? id : 'knight'; },
     // Stops drawing while another view (the Raid's campfire) covers the dungeon.
     setPaused(v) {
       paused = !!v;
