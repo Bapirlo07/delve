@@ -27,7 +27,7 @@
 // each answer that sits clearly in the wrong tier. What it suggests for a waiting question
 // (answers to switch off or add, tier changes) an editor applies with applyCheckerFixes.
 
-import { createIndex, nearMisses, normalizeAnswer } from './match.js';
+import { createIndex, closeSpelling, normalizeAnswer } from './match.js';
 import { acceptAsAlias, rejectItem } from './review.js';
 import { setStatus, addAnswersTx, detectRelated, PLAYABLE } from './question-bank.js';
 import { lowQuality } from './admin.js';
@@ -136,17 +136,11 @@ export function looksLikeNonsense(norm) {
   return false;
 }
 
-// The one known answer a typed answer is a near spelling of, or null if none or several.
+// The one known answer a typed answer is a close spelling of, or null if none or several: the
+// rule the game uses when it counts a spelling (match.js).
 export function spellingOf(index, norm) {
-  if (norm.replace(/\s+/g, '').length < 5 || index.forms.has(norm)) return null;
-  const near = nearMisses(index, norm, { limit: 10 }).filter(m => m.distance > 0);
-  if (!near.length) return null;
-  const best = near[0].distance;
-  const ids = new Set(near.filter(m => m.distance === best).map(m => m.id));
-  if (ids.size !== 1) return null;
-  const entry = [...index.forms.values()].find(e => e.id === near[0].id);
-  if (!entry || entry.active === false) return null;
-  return { id: entry.id, display: entry.display, distance: best };
+  const close = closeSpelling(index, norm);
+  return close ? { id: close.entry.id, display: close.entry.display, distance: close.distance } : null;
 }
 
 // ---------------------------------------------------------------- tiers from page views
@@ -286,7 +280,8 @@ Answers: ${b.q.answers.filter(a => a.active).slice(0, 400).map(a => `${a.canonic
 // ---------------------------------------------------------------- unrecognised answers
 async function checkAnswers(db, cfg, deps, out) {
   const { rows: items } = await db.query(
-    `select r.id, r.question_id, r.normalized, r.sample_text, r.occurrences, q.text, c.slug as category, q.match_plurals
+    `select r.id, r.question_id, r.normalized, r.sample_text, r.occurrences, q.text, c.slug as category, q.match_plurals,
+            case when r.payload->>'reason' = 'accepted_as_spelling' then r.payload->'closest'->0->>'answer' end as counted_as
        from question_review_queue r join questions q on q.id = r.question_id join categories c on c.id = q.category_id
        left join bot_checks b on b.target_type = 'answer' and b.target_id = r.id::text
       where r.kind = 'unrecognised_answer' and r.status = 'open'
@@ -322,7 +317,7 @@ async function checkAnswers(db, cfg, deps, out) {
     // import is dealt with.
     const hit = bank.get(it.question_id).index.forms.get(it.normalized);
     it.listedId = hit && hit.active === false && fromImport.has(hit.id) ? hit.id : null;
-    it.base = `${it.normalized}|${bank.get(it.question_id).version}${it.listedId ? `|import:${it.listedId}` : ''}`;
+    it.base = `${it.normalized}|${bank.get(it.question_id).version}${it.listedId ? `|import:${it.listedId}` : ''}${it.counted_as ? '|counted' : ''}`;
     const st = stateOf(prev.get(String(it.id)), it.base, { ai: !!deps.gemini });
     if (!st) continue;
     it.tries = st.tries;
@@ -414,9 +409,15 @@ async function checkAnswers(db, cfg, deps, out) {
         }
       } else if (near) {
         verdict = 'spelling'; confidence = 'medium'; details.suggestedAnswerId = near.id; details.suggestedAnswer = near.display;
-        summary = `${near.distance === 1 ? 'One letter' : 'Two letters'} off “${near.display}”. ${noAi} So it wasn't accepted automatically.`;
+        summary = `${near.distance === 1 ? 'One slip' : 'Two slips'} from “${near.display}”. ${noAi} So it wasn't added as a spelling automatically.`;
       } else {
         summary = `${noAi} It isn't close to a known answer.`;
+      }
+      // The game already gave players this answer for it. Said first, so a verdict of "not
+      // correct" is read as a reason to stop that.
+      if (it.counted_as) {
+        details.countedAs = it.counted_as;
+        summary = `Players who typed this were given “${it.counted_as}”. ${summary}`;
       }
       await saveCheck(db, { type: 'answer', id, fingerprint: `${it.base}|${final ? 'final' : 'rules'}`, verdict, confidence, summary, details, acted, model });
       if (missed && !final) out.answers.retried++;

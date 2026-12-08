@@ -94,6 +94,32 @@ Deno.test('a spelling is accepted by itself only when the rule and a confident A
   assertStringIncludes(ai.calls[0].prompt, '"Lesotho"');
 });
 
+Deno.test('a spelling the game already counted is checked like any other, and said to have been counted', async () => {
+  const db = await createTestDb();
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  await typedBy(db, q, 'Germny', 2);
+  await typedBy(db, q, 'Icland', 1);
+  const { rows: items } = await db.query(`select id, sample_text, occurrences, payload from question_review_queue where question_id = $1 order by id`, [q]);
+  assertEquals(items.map(i => [i.sample_text, i.occurrences, i.payload.reason]), [['Germny', 2, 'accepted_as_spelling'], ['Icland', 1, 'accepted_as_spelling']]);
+  const [germny, icland] = items.map(i => Number(i.id));
+  const ger = await answerId(db, q, 'Germany');
+  const ai = fakeAi(() => ({ results: [
+    { id: germny, verdict: 'spelling', answer_id: ger, confidence: 'high', reason: 'Missing a.' },
+    { id: icland, verdict: 'wrong', answer_id: 0, confidence: 'high', reason: 'Not a country.' },
+  ] }));
+  const r = await runChecker(db, { gemini: ai }, { only: 'answers' });
+  assertEquals([r.answers.checked, r.answers.autoAccepted], [2, 1]);
+  // Agreed: kept as a spelling, so it is an exact match from now on.
+  assertEquals((await item(db, germny)).status, 'accepted');
+  const exact = await submitAnswer(db, { questionId: q, playerId: crypto.randomUUID(), context: 'practice', raw: 'germny' });
+  assertEquals([exact.outcome, exact.matchedBy], ['correct', 'exact']);
+  // Disputed: left for an editor, who is told players were given the answer.
+  assertEquals((await item(db, icland)).status, 'open');
+  const c = await check(db, 'answer', icland);
+  assertEquals([c.verdict, c.details.countedAs], ['wrong', 'Iceland']);
+  assertStringIncludes(c.summary, 'Players who typed this were given “Iceland”.');
+});
+
 Deno.test('keyboard mashing is rejected by itself; a confident AI can save a real answer from the rule', async () => {
   const db = await createTestDb();
   const q = await live(db, 'Name a country in the world', COUNTRIES);

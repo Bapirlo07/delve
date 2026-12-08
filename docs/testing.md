@@ -29,8 +29,9 @@ Tests run on PGlite: real Postgres compiled to WebAssembly, with every migration
 | Alternative spellings, aliases | case, punctuation, accents and aliases are handled; a typed plural counts |
 | Case, punctuation, accents | case, punctuation, accents and aliases are handled; the normaliser tests |
 | Duplicate submissions | a second daily answer from the same player is a duplicate; two answers sent at the same moment: one counts |
-| Unrecognised valid answers | a near miss is not accepted, it goes to review; a wrong answer typed by several players goes to review; admin accepts it as a spelling or a new answer |
-| Misleading fuzzy matches | near misses are never accepted, only reported ("Nigerr" matches neither Niger nor Nigeria); a near miss goes to review with the closest answer |
+| Misspelt answers | a close spelling counts as its answer and is saved for review; an admin's "Not correct" stops it; it can be switched off |
+| Unrecognised valid answers | a text close to two answers is not counted, it goes to review; a wrong answer typed by several players goes to review; admin accepts it as a spelling or a new answer |
+| Misleading fuzzy matches | what is not a misspelling: short words, a wrong first letter, different numbers, two answers equally close ("Nigera"), an answer waiting for review, an answer to another question ("Zambia" for Gambia) |
 
 ### Rarity (`tests/rarity.test.js`)
 

@@ -770,12 +770,12 @@ async function unrecognisedItem(it, done, pick) {
   return h('article', { class: 'item' },
     h('div', { class: 'item-head' }, h('span', {}, pick?.box(it, `“${it.sample_text}”`), h('b', {}, `“${it.sample_text}”`)), h('span', { class: 'muted' }, `${it.occurrences} time${it.occurrences === 1 ? '' : 's'}`)),
     h('p', { class: 'muted', style: 'margin:0' }, 'For ', h('a', { href: `#question/${it.question_id}` }, it.question || 'a deleted question'),
-      p.reason ? ` · ${{ close_to_known_answer: 'close to a known answer', answer_pending_review: 'matches an answer waiting for review', given_by_several_players: 'given by several players' }[p.reason] || p.reason}` : ''),
+      p.reason ? ` · ${{ close_to_known_answer: 'close to a known answer', accepted_as_spelling: `counted as “${p.closest?.[0]?.answer || 'a known answer'}”, a close spelling`, answer_pending_review: 'matches an answer waiting for review', given_by_several_players: 'given by several players' }[p.reason] || p.reason}` : ''),
     botNote(it.bot),
     h('div', { class: 'actions' },
       closest.map(c => h('button', { class: `btn btn-small ${c.answerId === suggested ? 'btn-main' : ''}`, type: 'button', onclick: e => act(e.currentTarget, () => api('acceptAsAlias', { itemId: it.id, answerId: c.answerId }), r => `Added as a spelling of ${c.answer}. ${r.regraded} past answer(s) now count.`).then(r => r && done()) }, `Spelling of “${c.answer}”`)),
       h('span', { class: 'actions' }, tier, h('button', { class: 'btn btn-small btn-good', type: 'button', onclick: e => act(e.currentTarget, () => api('acceptAsNewAnswer', { itemId: it.id, tier: Number(tier.value) }), 'Added as a new answer').then(r => r && done()) }, 'New answer')),
-      h('button', { class: 'btn btn-small btn-danger', type: 'button', onclick: e => act(e.currentTarget, () => api('rejectAnswer', { itemId: it.id }), 'Rejected. It won\'t be raised again.').then(r => r && done()) }, 'Not correct')));
+      h('button', { class: 'btn btn-small btn-danger', type: 'button', onclick: e => act(e.currentTarget, () => api('rejectAnswer', { itemId: it.id }), p.reason === 'accepted_as_spelling' ? 'Rejected. It won\'t be counted again.' : 'Rejected. It won\'t be raised again.').then(r => r && done()) }, 'Not correct')));
 }
 
 function reportedItem(it, done, pick) {

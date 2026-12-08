@@ -89,16 +89,25 @@ Row-level security is on for every table. Anonymous users can read categories an
 1. **Clean:** control characters are removed and spaces squeezed. Anything over 80 characters is refused.
 2. **Normalise** (`engine/normalize.js`): case, accents, punctuation, "&" and "and", "Saint" and "St", "Mount" and "Mt", a leading "the". "+" and "#" become "plus" and "sharp", so C, C++ and C# stay different.
 3. **Exact lookup** against every stored form of every answer: canonical names, alternative names, spellings, abbreviations and surnames.
-4. **Singular:** a typed plural may match a stored singular ("Beagles" for "Beagle"). Never the reverse, which would let typos through ("Venu" for "Venus"). Questions can switch this off (`questions.match_plurals`).
-5. **No match scores nothing.** Near misses are never accepted.
+4. **Singular:** a typed plural may match a stored singular ("Beagles" for "Beagle"). Never the reverse. Questions can switch this off (`questions.match_plurals`).
+5. **Close spelling:** a text that is a close spelling of exactly one answer counts as that answer, with its full points ("Neptun", "Jupitor", "Untied Kingdom", "Missisipi"). The rules, in `closeSpelling()`, are there to keep a different real thing from passing as a misspelling:
+   - **Few slips for the length.** None under five letters, one up to eight, two from nine; the shorter of the typed text and the stored form decides. A slip is a wrong, missing or extra letter, or two neighbours swapped. Doubled letters got wrong are one slip however often ("Cincinatti").
+   - **The first letter is right.** "Zambia" is not "Gambia".
+   - **Numbers are exact.** "Henry VII" is not "Henry VIII", "Apollo 12" is not "Apollo 11".
+   - **One answer only.** "Nigera" is one slip from Niger and from Nigeria, so it is neither. An answer waiting for review counts as a rival and is never the one chosen.
+   - **Not an answer elsewhere.** A text that is, as typed, an answer to another question ("Ireland" for a question whose answer is Iceland) is what the player meant. The server asks the whole bank, leaving out misspellings stored for other answers; the game without a server asks the built-in questions.
+   - **Not rejected.** Text an admin marked "Not correct" for that question is never counted.
+
+   A counted spelling is saved for review like an unrecognised answer, marked as counted. Adding it as a spelling makes it an exact match from then on; "Not correct" stops it being counted. `scoring_config` `validation.accept_spellings: false` switches the whole step off.
+6. **No match scores nothing.**
 
 Outcomes stored in `player_submissions`:
 
 | Outcome | When |
 |---|---|
-| `correct` | Matched an active answer. Points come from its tier (or the challenge's locked scoring). |
+| `correct` | Matched an active answer, exactly, as a plural or as a close spelling. Points come from its tier (or the challenge's locked scoring). |
 | `incorrect` | No match, and nothing suggests it might be valid. |
-| `unrecognised` | No match, but it is close to a known answer, matches an answer still waiting for review, or several different players typed it. It goes to the review queue. |
+| `unrecognised` | No match, but it is close to a known answer without counting as a spelling of it, matches an answer still waiting for review, or several different players typed it. It goes to the review queue. |
 | `duplicate` | The player already answered this daily prompt (their first answer stands), or already gave this answer in this Raid round. It scores nothing. |
 | `timeout` | No answer before the candle went out. |
 
@@ -108,7 +117,7 @@ Answers without a tier score the configured `default_tier` (Silver). A locked sc
 
 Lone Finds are counted with `raidRoundAnswers()` once a Raid round is in, per answer rather than per spelling, so the result never depends on who answered first.
 
-Admins resolve unrecognised answers (`engine/review.js`): accept as a spelling of an existing answer, accept as a new answer with a tier, or reject. Accepting re-labels earlier submissions of that text as correct, so rarity statistics include them; points already awarded don't change. Rejected text is not raised again for that question.
+Admins resolve unrecognised answers (`engine/review.js`): accept as a spelling of an existing answer, accept as a new answer with a tier, or reject. Accepting re-labels earlier submissions of that text as correct, so rarity statistics include them; points already awarded don't change. Rejected text is not raised again for that question, and is not counted as a close spelling. Rejecting a spelling that was counted leaves the points already given.
 
 ## Rarity (Milestone 4)
 
@@ -155,7 +164,7 @@ With the starting bank (28 approved questions, none marked hard), the difficulty
 
 `engine/checker.js` is a bot that goes through what waits for review and leaves a verdict with its reasons on each item (table `bot_checks`), so an editor can decide quickly. The **Question checker** Action runs it every day (`deno task check-questions`), or by hand for one part or as a dry run. Every run is a `checker_runs` row. A run asked for with the dashboard's **Run now** waits there until the Action picks it up: within a minute when the admin function has a GitHub token to start the Action with (`engine/github.js`; [setup.md](setup.md), step 8), otherwise at the Action's next hourly look. The hourly look is also the fallback when GitHub refuses the token or can't be reached, and the Checker page then says why. An Action that Run now started does the run that was asked for and nothing more. Two runs never go at once: looking for a running one and starting the next happen under one database lock.
 
-1. **Unrecognised answers:** each typed answer is judged a spelling of a known answer, a missing correct answer, wrong, or nonsense. A rule finds answers one or two letters off exactly one known answer; Gemini (if `GEMINI_API_KEY` is set) judges every answer against the question and its answer list. A typed answer that matches an answer waiting in a Wikidata import (switched off until an editor applies the import) is never called wrong or nonsense: the verdict is "not sure", and says that Wikidata lists it. Once that import is dealt with the answer is judged again: if the import was turned down, Wikidata no longer vouches for it.
+1. **Unrecognised answers:** each typed answer is judged a spelling of a known answer, a missing correct answer, wrong, or nonsense. A rule finds answers that are a close spelling of exactly one known answer (the rule the game counts spellings by), and says when players were already given that answer; Gemini (if `GEMINI_API_KEY` is set) judges every answer against the question and its answer list. A typed answer that matches an answer waiting in a Wikidata import (switched off until an editor applies the import) is never called wrong or nonsense: the verdict is "not sure", and says that Wikidata lists it. Once that import is dealt with the answer is judged again: if the import was turned down, Wikidata no longer vouches for it.
 2. **Waiting questions:** every pending or reviewing question (AI-made, imported or typed in) gets rule checks (enough answers, all four tiers used, answers still switched off) and a Gemini fact-check: wrong, doubtful and missing answers, odd tiers, unclear or time-sensitive wording. Problems the rules find always make the verdict "needs fixing first".
    - **Up to date:** the AI is told today's date and that the list may hold people and things newer than what it knows. An answer it calls wrong that Wikidata lists is reported as **the AI and Wikidata disagree**, not as wrong, and its box starts unticked. Two things count as Wikidata listing an answer. One is an answer imported from Wikidata: when that is the AI's only objection, or it called the question ready all the same, the verdict is "not sure", for an editor to look; anything else it found (other wrong, doubtful or missing answers, tier or wording notes, the rules' problems) keeps its verdict. The other is an answer confirmed by an AI-made question's own Wikidata cross-check, which counts for less because the AI wrote that query too: the disagreement is shown, the AI's verdict stays ("ready" becomes "needs fixing first"). A cross-check isn't used at all when its query filled or nearly filled its row limit, confirmed under half the answers, or didn't keep the whole list of answers it couldn't confirm.
    - **Tiers from page views** (`checker.tier_checks`): for a question whose answers mostly didn't come from Wikidata (Wikidata lists are tiered from page views when imported), the answers' English Wikipedia page views over the last 60 days are compared with their tiers, and answers that rank clearly in another tier are proposed for a move. The tiers keep the sizes the question has; an answer near a line (within a twentieth of the list) stays put; names that lead to a disambiguation page are left out; nothing is proposed unless at least 8 answers and 60% of them have a page of their own. A missing answer the AI names gets a suggested tier the same way.

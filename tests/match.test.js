@@ -1,6 +1,6 @@
 // The matcher shared by the server and the game.
 import { assertEquals } from '@std/assert';
-import { indexFromTiers, createIndex, lookup, nearMisses, singularCandidates, levenshtein } from '../engine/match.js';
+import { indexFromTiers, createIndex, lookup, nearMisses, singularCandidates, editDistance, closeSpelling } from '../engine/match.js';
 
 const PLANETS = indexFromTiers(['earth|terra,mars,jupiter,saturn', 'venus', 'mercury,uranus,neptune', '']);
 const COUNTRIES = indexFromTiers([
@@ -39,12 +39,67 @@ Deno.test('wrong answers do not match', () => {
   assertEquals(hit(PLANETS, '!!!'), null);
 });
 
-Deno.test('near misses are never accepted, only reported', () => {
-  assertEquals(hit(PLANETS, 'Neptun'), null);
-  assertEquals(hit(PLANETS, 'Jupitor'), null);
-  assertEquals(hit(COUNTRIES, 'Nigerr'), null);
+Deno.test('a close spelling of one answer counts as that answer', () => {
+  assertEquals(hit(PLANETS, 'Neptun'), 'Neptune');
+  assertEquals(hit(PLANETS, 'Jupitor'), 'Jupiter');
+  assertEquals(hit(PLANETS, 'Mercurry'), 'Mercury');
+  assertEquals(hit(COUNTRIES, 'Untied Kingdom'), 'United Kingdom', 'two neighbours swapped is one slip');
+  assertEquals(hit(COUNTRIES, 'Frnace'), 'France');
+  assertEquals(hit(COUNTRIES, 'Unted Kingdm'), 'United Kingdom', 'two slips in a long name');
+  assertEquals(hit(COUNTRIES, 'Sao Tome and Principy'), 'São Tomé and Príncipe');
   const r = lookup(PLANETS, 'Neptun');
+  assertEquals([r.matchedBy, r.form], ['spelling', 'neptune']);
   assertEquals(nearMisses(PLANETS, r.norm).map(m => m.display), ['Neptune']);
+});
+
+Deno.test('doubled letters got wrong are one slip, however often', () => {
+  const index = indexFromTiers(['Mississippi,Cincinnati,Apollo,Philippines,Caribbean', '', '', '']);
+  for (const [typed, want] of [['Missisipi', 'Mississippi'], ['Cincinatti', 'Cincinnati'], ['Appolo', 'Apollo'], ['Phillipines', 'Philippines'], ['Carribean', 'Caribbean']]) {
+    assertEquals(hit(index, typed), want);
+  }
+});
+
+Deno.test('what is not a misspelling: short words, a wrong first letter, different numbers', () => {
+  const index = indexFromTiers(['Iran,Mars,Earth,Gambia,Macedonia,Henry VIII,Apollo 11,Australia,Austria,Tanzania', '', '', '']);
+  assertEquals(hit(index, 'Iraq'), null, 'four letters: exact only');
+  assertEquals(hit(index, 'Marz'), null);
+  assertEquals(hit(index, 'Marsh'), null, 'the stored name is the short one');
+  assertEquals(hit(index, 'Zambia'), null, 'another first letter');
+  assertEquals(hit(index, 'Darth'), null);
+  assertEquals(hit(index, 'Caledonia'), null);
+  assertEquals(hit(index, 'Henry VII'), null, 'another king');
+  assertEquals(hit(index, 'Apollo 12'), null);
+  assertEquals(hit(index, 'Appolo 11'), 'Apollo 11', 'a slip in the letters, the number as stored');
+  assertEquals(hit(index, 'Tasmania'), null, 'two slips in eight letters');
+  // The shorter of the two decides how many slips: nine-letter Australia is not seven-letter Austria.
+  assertEquals(hit(indexFromTiers(['Austria', '', '', '']), 'Australia'), null);
+  assertEquals(hit(index, 'Australa'), 'Australia');
+});
+
+Deno.test('a text equally close to two answers is neither', () => {
+  assertEquals(hit(COUNTRIES, 'Nigera'), null, 'one slip from Niger and from Nigeria');
+  assertEquals(hit(COUNTRIES, 'Nigerr'), 'Niger', 'a doubled letter: one slip from Niger, two from Nigeria');
+  const index = indexFromTiers(['Australia,Austria', '', '', '']);
+  assertEquals(hit(index, 'Austrlia'), null);
+  // An answer waiting for review is a rival too, and is never the one chosen.
+  const waiting = createIndex([{ id: 1, display: 'Paraguay', tier: 0, active: false }, { id: 2, display: 'Uruguay', tier: 0 }]);
+  assertEquals(hit(waiting, 'Paraguy'), null);
+  assertEquals(hit(waiting, 'Uruguy'), 'Uruguay');
+});
+
+Deno.test('a text that is an answer somewhere else is not a misspelling here', () => {
+  const index = indexFromTiers(['Iceland,Monet', '', '', '']);
+  const known = n => ['ireland', 'manet'].includes(n);
+  assertEquals(lookup(index, 'Ireland', { known }).entry, null);
+  assertEquals(lookup(index, 'Manet', { known }).entry, null);
+  assertEquals(lookup(index, 'Icland', { known }).entry.display, 'Iceland');
+  assertEquals(closeSpelling(index, 'ireland').entry.display, 'Iceland', 'without the other questions it is one slip away');
+});
+
+Deno.test('spelling can be switched off for an index', () => {
+  const strict = indexFromTiers(['neptune', '', '', '']);
+  strict.spelling = false;
+  assertEquals(hit(strict, 'Neptun'), null);
 });
 
 Deno.test('similar but different answers stay apart', () => {
@@ -61,9 +116,10 @@ Deno.test('a typed plural matches a stored singular', () => {
 });
 
 Deno.test('a typed singular is never stretched into a stored plural', () => {
-  // "Venu" + s would be "Venus": that is a typo, not a singular.
+  // "Venu" + s would be "Venus": that is a typo, not a singular. Too short to count as a
+  // spelling; "Uranu" is long enough, and counts as one, not as a plural.
   assertEquals(hit(PLANETS, 'Venu'), null);
-  assertEquals(hit(PLANETS, 'Uranu'), null);
+  assertEquals(lookup(PLANETS, 'Uranu').matchedBy, 'spelling');
   assertEquals(singularCandidates('venus'), []);
   // "mars" yields "mar"; harmless, since only an exact stored "Mar" could match it.
   assertEquals(singularCandidates('mars'), ['mar']);
@@ -94,7 +150,8 @@ Deno.test('full names of bank painters stored by surname are accepted', async ()
 
 Deno.test('plural matching can be switched off per question', () => {
   const strict = indexFromTiers(['beagle', '', '', ''], { plurals: false });
-  assertEquals(hit(strict, 'beagles'), null);
+  assertEquals(hit(strict, 'beagles'), null, 'not as a close spelling either');
+  assertEquals(hit(strict, 'beagel'), 'Beagle');
 });
 
 Deno.test('one written form belongs to one answer only', () => {
@@ -113,7 +170,10 @@ Deno.test('answers still waiting for review are recognised but not accepted', ()
   assertEquals(r.matchedBy, 'inactive');
 });
 
-Deno.test('edit distance stops early once past the limit', () => {
-  assertEquals(levenshtein('neptune', 'neptun'), 1);
-  assertEquals(levenshtein('neptune', 'jupiter', 2), 3);
+Deno.test('edit distance counts a swap of neighbours once and stops early once past the limit', () => {
+  assertEquals(editDistance('neptune', 'neptun'), 1);
+  assertEquals(editDistance('untied', 'united'), 1);
+  assertEquals(editDistance('abcd', 'badc'), 2);
+  assertEquals(editDistance('neptune', 'jupiter', 2), 3);
+  assertEquals(editDistance('neptune', 'neptune'), 0);
 });

@@ -37,7 +37,7 @@ What keeps it fast:
 | Rate limits | Per user and per function, in one database statement so simultaneous requests are all counted: 240 Raid and 300 admin requests a minute by default (`scoring_config` `limits`). The nightly rarity job clears counters older than an hour. |
 | Errors | Server functions return a plain message to the caller and log one JSON line per failed or slow (over 2 s) request: function, action, status, code and duration, never the body. See **Edge Functions → Logs** in Supabase. Background jobs log to their Action run and record failures on the job (`ai_content_jobs`). |
 | Secrets | `GEMINI_API_KEY`, `SUPABASE_DB_URL` and the service-role key live only in GitHub Actions secrets and Supabase function secrets. The site has only the public URL and anon key; row-level security and the functions decide what that key can do. Gemini errors are redacted before they reach the public Action logs. The optional `GITHUB_DISPATCH_TOKEN` (Run now, [setup.md](setup.md) step 8) lives only in Supabase function secrets, can only start, cancel and re-run this repository's Actions, and is sent nowhere but GitHub; when GitHub refuses it, the dashboard shows a fixed message, never GitHub's reply. |
-| Fairness | AI never judges a live answer; generated questions wait for an admin. Near misses are never accepted automatically. Scoring is locked per day and per Raid round. |
+| Fairness | AI never judges a live answer; generated questions wait for an admin. A misspelling counts only as a close spelling of exactly one answer, by fixed rules ([architecture.md](architecture.md), Answer validation), and each one is saved for an admin to confirm or stop. Scoring is locked per day and per Raid round. |
 
 ## Backups
 

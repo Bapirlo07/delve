@@ -55,20 +55,25 @@
       return w.charAt(0).toUpperCase() + w.slice(1);
     }).join(' ').replace(/-(\w)/g, (m, c) => '-' + c.toUpperCase());
   }
-  // Matching lives in engine/match.js, shared with the server: an answer counts only if it is
-  // exactly one of the stored ways to write it, or its singular/plural. Near misses never count.
+  // Matching lives in engine/match.js, shared with the server: an answer counts if it is one of
+  // the stored ways to write it, its plural, or a close spelling of exactly one answer.
   // index.html loads the module and exposes it as window.DelveMatch.
   const matcher = () => window.DelveMatch;
   function norm(s) {
     return matcher() ? matcher().normalizeAnswer(s) : String(s).toLowerCase().trim();
   }
   const indexCache = new Map();
+  function indexOf(p) {
+    let index = indexCache.get(p.id);
+    if (!index) { index = matcher().indexFromTiers(p.t); indexCache.set(p.id, index); }
+    return index;
+  }
   function judge(p, raw) {
     const m = matcher();
     if (!m) return null;
-    let index = indexCache.get(p.id);
-    if (!index) { index = m.indexFromTiers(p.t); indexCache.set(p.id, index); }
-    const r = m.lookup(index, raw);
+    // An answer to another built-in question is what the player meant, not a misspelling here.
+    const known = n => PROMPTS.some(o => o.id !== p.id && indexOf(o).forms.has(n));
+    const r = m.lookup(indexOf(p), raw, { known });
     return r.entry ? { display: r.entry.display, tier: r.entry.tier } : null;
   }
   function rarest(p, exclude) {

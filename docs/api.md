@@ -136,7 +136,7 @@ Plain ES modules in `engine/`, used by the functions, the tools in `tools/` and 
 | Module | What it does |
 |---|---|
 | `normalize.js` | `normalizeAnswer`, `displayName`, question-text tokens and similarity |
-| `match.js` | In-browser answer matching for offline play (exact forms and plurals, never fuzzy) |
+| `match.js` | Answer matching shared by the server and the game in the browser: exact forms, plurals and close spellings |
 | `question-bank.js` | Create, edit, status workflow, answers and spellings, duplicate detection, list, export |
 | `validate.js` | `submitAnswer` (daily, practice, Raid), `raidRoundAnswers` |
 | `review.js` | Accept or reject unrecognised player answers |
