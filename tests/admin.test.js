@@ -307,6 +307,21 @@ Deno.test('a question added without a source records none; spellings already the
   const { rows: [it] } = await s.db.query(`insert into question_review_queue (kind, question_id, payload) values ('imported_answers', $1, $2) returning id`, [id, JSON.stringify(payload)]);
   const r = await s.ok(s.editor, 'resolveImported', { itemId: Number(it.id), aliases: [0, 1] });
   assertEquals(r.aliases, 1);
+
+  // Names for two answers, accepted together: one already belongs to the first answer, and one
+  // is for an answer the question doesn't have.
+  const { rows: [second] } = await s.db.query('select id from accepted_answers where question_id = $1 order by id offset 1 limit 1', [id]);
+  const more = { proposed_aliases: [
+    { answer_id: Number(second.id), alias: 'Second planet' }, { answer_id: Number(first.id), alias: 'First planet' },
+    { answer_id: Number(second.id), alias: 'Old spelling' }, { answer_id: 987654321, alias: 'Nobody\'s name' }, { answer_id: Number(second.id), alias: 'Next planet', kind: 'spelling' },
+  ] };
+  const { rows: [it2] } = await s.db.query(`insert into question_review_queue (kind, question_id, payload) values ('imported_answers', $1, $2) returning id`, [id, JSON.stringify(more)]);
+  const r2 = await s.ok(s.editor, 'resolveImported', { itemId: Number(it2.id), aliases: [0, 1, 2, 3, 4] });
+  assertEquals([r2.aliases, r2.conflicts], [3, ['Old spelling']]);
+  const { rows: names } = await s.db.query(`select answer_id, alias, kind::text as kind from answer_aliases where question_id = $1 and alias like '%planet' and kind <> 'canonical' order by id`, [id]);
+  assertEquals(names.map(n => [Number(n.answer_id), n.alias, n.kind]), [
+    [Number(second.id), 'Second planet', 'alias'], [Number(first.id), 'First planet', 'alias'], [Number(second.id), 'Next planet', 'spelling'],
+  ]);
 });
 
 Deno.test('a tier change a newer import replaced is not applied, and the item stays open', async () => {

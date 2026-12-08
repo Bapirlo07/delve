@@ -164,3 +164,42 @@ Deno.test({
     }, createTestDb);
   },
 });
+
+Deno.test({
+  name: 'a list of answers written in one statement keeps its order, names and numbers through the driver',
+  sanitizeResources: false,
+  sanitizeOps: false,
+  fn: async () => {
+    const { createTestDb } = await import('./helpers/db.js');
+    const { createQuestion, addAnswersTx } = await import('../engine/question-bank.js');
+    await withDriver(async (db, pg) => {
+      const q = (await createQuestion(pg, { text: 'Name a planet of the solar system', category: 'science', answers: ['Mercury', { canonical: 'Venus', aliases: ['Morning Star'] }] })).id;
+      // Names with the characters JSON and SQL have to escape, and numbers of each kind stored.
+      const rep = await db.transaction(tx => addAnswersTx(tx, q, [
+        { canonical: 'Earth', aliases: ['Terra', { text: 'Tellus', kind: 'language' }], entityId: 'Q2', provisionalTier: 0, priorScore: 1234.5 },
+        { canonical: 'Planet "X"', aliases: ['Back\\slash', "O'Neil's world", 'Ünïcödé'], provisionalTier: 3 },
+        { canonical: 'mercury', entityId: 'Q308' }, // stored already: merged, and given its entity id
+        { canonical: 'Mars', aliases: ['Morning Star'] }, // a name Venus has
+      ], { sourceKind: 'wikidata', activeNew: false }));
+      const { rows: stored } = await pg.query(
+        `select id, canonical, entity_id, source_kind::text as source, provisional_tier, prior_score, active from accepted_answers where question_id = $1 order by id`, [q]);
+      const id = name => Number(stored.find(a => a.canonical === name).id);
+      assertEquals([rep.added, rep.merged, rep.aliasesAdded], [3, 1, 5]);
+      assertEquals(rep.addedAnswers, [{ id: id('Earth'), canonical: 'Earth' }, { id: id('Planet "X"'), canonical: 'Planet "X"' }, { id: id('Mars'), canonical: 'Mars' }]);
+      assertEquals(rep.conflicts, [{ form: 'Morning Star', ownedBy: id('Venus'), attempted: 'Mars' }]);
+      assertEquals(stored.map(a => [a.canonical, a.entity_id, a.source, a.provisional_tier, a.prior_score, a.active]), [
+        ['Mercury', 'Q308', 'manual', null, null, true],
+        ['Venus', null, 'manual', null, null, true],
+        ['Earth', 'Q2', 'wikidata', 0, 1234.5, false],
+        ['Planet "X"', null, 'wikidata', 3, null, false],
+        ['Mars', null, 'wikidata', null, null, false],
+      ]);
+      const { rows: forms } = await pg.query(
+        `select alias, kind::text as kind from answer_aliases where answer_id = any($1::bigint[]) order by id`, [`{${id('Earth')},${id('Planet "X"')}}`]);
+      assertEquals(forms.map(f => [f.alias, f.kind]), [
+        ['Earth', 'canonical'], ['Terra', 'alias'], ['Tellus', 'language'],
+        ['Planet "X"', 'canonical'], ['Back\\slash', 'alias'], ["O'Neil's world", 'alias'], ['Ünïcödé', 'alias'],
+      ]);
+    }, createTestDb);
+  },
+});

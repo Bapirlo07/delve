@@ -17,7 +17,7 @@ Tests run on PGlite: real Postgres compiled to WebAssembly, with every migration
 | Editing a question | editing the wording of a playable question sends it back for review |
 | Approving a question | review workflow: pending → reviewing → approved → published; a question with too few answers cannot be approved |
 | Rejecting a question | skipping review or reviving a rejected question directly is refused; generated questions: approve sends them live, reject removes them |
-| Importing answers | importing answers again merges instead of duplicating; datasets: each question is created for review with its source (also `tests/wikidata-import.test.js`) |
+| Importing answers | importing answers again merges instead of duplicating; a list of any length takes the same few queries; answers that meet within one list are settled in the order given; datasets: each question is created for review with its source (also `tests/wikidata-import.test.js`) |
 | Detecting duplicates | duplicate wording is detected and blocks approval; questions with the same answer set are flagged as overlapping |
 
 ### Answer validation (`tests/validate.test.js`, `tests/normalize.test.js`, `tests/match.test.js`)
@@ -67,7 +67,7 @@ Tests run on PGlite: real Postgres compiled to WebAssembly, with every migration
 
 ### Also covered
 
-- Wikidata client and import (`tests/wikidata*.test.js`).
+- Wikidata client and import (`tests/wikidata*.test.js`): a list is read in two steps (its items, then their names a hundred at a time), an item whose name is kept only under Wikidata's label for all languages still has one, a list that comes back cut off is refused, so is one that has lost an answer everyone knows, a list can keep items that have ended, an item with a name too long to show gets a shorter one, lists never tried go first and a skipped one waits its turn, a list whose question was deleted is left out, a list's difficulty is applied once, and no list asks what the built-in bank asks. Writing a list of answers in one statement is also run through postgres.js (`tests/db-driver.test.js`).
 - AI batches with a fake Gemini (`tests/ai-generation.test.js`).
 - The question checker with a fake Gemini and fake page views (`tests/checker.test.js`, and through postgres.js in `tests/db-driver.test.js`): verdicts, what it does by itself, disagreements with Wikidata and when a cross-check counts, verdicts made again after the checker changes, tier proposals and page views read on a later run, applying its suggestions, and Run now. Starting the Action on GitHub is tested against a fake GitHub (`tests/github.test.js`).
 - Admin roles and actions (`tests/admin.test.js`).

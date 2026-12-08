@@ -219,14 +219,21 @@ export async function resolveImported(db, itemId, { activate = [], aliases = [],
     }
     const proposals = p.proposed_aliases || [];
     const chosen = [...new Set(aliases.map(Number))].filter(i => Number.isInteger(i) && proposals[i]).map(i => proposals[i]);
+    // All the chosen names are written together, in the order chosen: addAnswersTx reads the
+    // question's answers and names once per call, however many it is given.
     const conflicts = [];
     let aliasesAdded = 0;
-    for (const a of chosen) {
-      const ans = await one(tx, 'select canonical from accepted_answers where id = $1 and question_id = $2', [a.answer_id, item.question_id]);
-      if (!ans) continue;
-      const r = await addAnswersTx(tx, item.question_id, [{ canonical: ans.canonical, aliases: [{ text: a.alias, kind: a.kind || 'alias' }] }], { sourceKind: 'wikidata' });
-      aliasesAdded += r.aliasesAdded;
-      conflicts.push(...r.conflicts.map(c => c.form || a.alias));
+    const answerIds = [...new Set(chosen.map(a => Number(a.answer_id)).filter(Number.isInteger))];
+    if (answerIds.length) {
+      const { rows } = await tx.query('select id, canonical from accepted_answers where question_id = $1 and id = any($2::bigint[])', [item.question_id, `{${answerIds.join(',')}}`]);
+      const canonical = new Map(rows.map(r => [Number(r.id), r.canonical]));
+      const naming = chosen.filter(a => canonical.has(Number(a.answer_id)))
+        .map(a => ({ canonical: canonical.get(Number(a.answer_id)), aliases: [{ text: a.alias, kind: a.kind || 'alias' }] }));
+      if (naming.length) {
+        const r = await addAnswersTx(tx, item.question_id, naming, { sourceKind: 'wikidata' });
+        aliasesAdded = r.aliasesAdded;
+        conflicts.push(...r.conflicts.map(c => c.form));
+      }
     }
     const proposed = new Map((p.proposed_tiers || []).map(t => [Number(t.answer_id), t]));
     const tierChanges = [];

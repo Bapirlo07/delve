@@ -5,6 +5,9 @@ import { createGemini, GeminiError, redact } from '../engine/gemini.js';
 import { runBatch, processQueuedJobs, queueBatch, checkIdea, pickCategory, buildPrompt } from '../engine/ai-generation.js';
 import { QUERY_LIMIT } from '../engine/wikidata.js';
 
+// A Wikidata client whose list holds these rows, as engine/wikidata.js's items() returns them.
+const listOf = rows => ({ items: () => Promise.resolve({ rows, selected: rows.length, truncated: rows.length >= QUERY_LIMIT }) });
+
 const CATEGORIES = ['computing', 'entertainment', 'general-knowledge', 'geography', 'history', 'nature', 'science', 'sport'];
 
 // An idea with n answers spread over the four tiers.
@@ -97,7 +100,7 @@ Deno.test('duplicates of existing questions, and of each other in the batch, are
 Deno.test('answers are cross-checked against Wikidata when a query is suggested', async () => {
   const db = await createTestDb();
   const confirmed = Array.from({ length: 30 }, (_, i) => `comet ${i}`);
-  const wikidata = { sparql: async () => confirmed.map((label, i) => ({ entityId: `Q${i + 1}`, label, title: label, alts: [] })) };
+  const wikidata = listOf(confirmed.map((label, i) => ({ entityId: `Q${i + 1}`, label, title: label, alts: [] })));
   const gemini = fakeGemini([idea('Name a famous comet', 40, { wikidata_where: '?item wdt:P31 wd:Q3559.' })]);
   const r = await runBatch(db, { category: 'science', count: 1 }, { gemini, wikidata });
   const { rows: [item] } = await db.query(`select payload from question_review_queue where question_id = $1`, [r.created[0].id]);
@@ -108,7 +111,7 @@ Deno.test('answers are cross-checked against Wikidata when a query is suggested'
 
 Deno.test('the cross-check keeps every answer Wikidata didn\'t confirm, however many', async () => {
   const db = await createTestDb();
-  const wikidata = { sparql: async () => Array.from({ length: 20 }, (_, i) => ({ entityId: `Q${i + 1}`, label: `moon ${i}`, title: `moon ${i}`, alts: [] })) };
+  const wikidata = listOf(Array.from({ length: 20 }, (_, i) => ({ entityId: `Q${i + 1}`, label: `moon ${i}`, title: `moon ${i}`, alts: [] })));
   const gemini = fakeGemini([idea('Name a moon', 120, { wikidata_where: '?item wdt:P31 wd:Q2537.' })]);
   const r = await runBatch(db, { category: 'science', count: 1 }, { gemini, wikidata });
   const { rows: [item] } = await db.query(`select payload from question_review_queue where question_id = $1`, [r.created[0].id]);
@@ -122,7 +125,7 @@ Deno.test('a cross-check whose query filled its limit says so', async () => {
   const db = await createTestDb();
   // As many rows as the query may return: there were probably more, so the query is too broad
   // to say much about any one answer. The question checker doesn't lean on such a cross-check.
-  const wikidata = { sparql: async () => Array.from({ length: QUERY_LIMIT }, (_, i) => ({ entityId: `Q${i + 1}`, label: `thing ${i}`, title: `thing ${i}`, alts: [] })) };
+  const wikidata = listOf(Array.from({ length: QUERY_LIMIT }, (_, i) => ({ entityId: `Q${i + 1}`, label: `thing ${i}`, title: `thing ${i}`, alts: [] })));
   const gemini = fakeGemini([idea('Name a thing', 40, { wikidata_where: '?item wdt:P31 wd:Q35120.' })]);
   const r = await runBatch(db, { category: 'science', count: 1 }, { gemini, wikidata });
   const { rows: [item] } = await db.query(`select payload from question_review_queue where question_id = $1`, [r.created[0].id]);
@@ -131,7 +134,7 @@ Deno.test('a cross-check whose query filled its limit says so', async () => {
 
 Deno.test('a Wikidata failure only adds a warning', async () => {
   const db = await createTestDb();
-  const wikidata = { sparql: async () => { throw new Error('timeout'); } };
+  const wikidata = { items: async () => { throw new Error('timeout'); } };
   const gemini = fakeGemini([idea('Name a famous comet', 40, { wikidata_where: '?item wdt:P31 wd:Q3559.' })]);
   const r = await runBatch(db, { category: 'science', count: 1 }, { gemini, wikidata });
   assertEquals(r.created.length, 1);

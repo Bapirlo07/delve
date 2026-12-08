@@ -1240,6 +1240,7 @@ const ACTION_LABEL = {
   accept_as_alias: 'Accepted as spelling', accept_as_answer: 'Accepted as answer', reject_answer: 'Rejected answer',
   approve_generated: 'Approved AI question', reject_generated: 'Rejected AI question', resolve_import: 'Applied import changes',
   import_dataset: 'Imported dataset', queue_ai_batch: 'Queued AI batch',
+  wikidata_import: 'Wikidata import', wikidata_import_skipped: 'Wikidata list skipped',
   checker_run: 'Question checker ran', review_reported: 'Sent reported question back', dismiss_reported: 'Dismissed report',
   set_checker_config: 'Changed checker settings', queue_checker_run: 'Asked for a checker run', undo_checker: 'Undid a checker rejection',
   apply_checker_fixes: 'Applied the checker\'s suggestions',
@@ -1253,6 +1254,12 @@ function describe(a) {
   if (a.action === 'set_status') return `${d.from} → ${d.to}`;
   if (a.action === 'update_question') return Object.keys(d.changed || {}).join(', ');
   if (a.action === 'import_dataset') return `${d.created} created, ${d.failed} skipped · ${d.reference}`;
+  if (a.action === 'wikidata_import') {
+    return [`${d.added ?? 0} new answers`, d.waiting_review ? `${d.waiting_review} waiting for review` : '',
+      d.difficulty ? `${DIFF[d.difficulty.from] || d.difficulty.from} → ${DIFF[d.difficulty.to] || d.difficulty.to}` : ''].filter(Boolean).join(' · ');
+  }
+  // The list's key and why the import left it as it was.
+  if (a.action === 'wikidata_import_skipped') return `${String(a.target_id || '').replace(/^wd-/, '')}: ${d.message || d.code || ''}`;
   if (a.action === 'add_alias' || a.action === 'accept_as_alias') return d.alias || '';
   if (a.action === 'accept_as_answer') return d.canonical || '';
   if (a.action === 'checker_run') return checkerSummary(d);

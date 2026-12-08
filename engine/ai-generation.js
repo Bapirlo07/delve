@@ -11,7 +11,7 @@
 
 import { normalizeAnswer, questionTokens, jaccard } from './normalize.js';
 import { createQuestion, SIMILARITY, PLAYABLE } from './question-bank.js';
-import { buildQuery, cleanRows, QUERY_LIMIT } from './wikidata.js';
+import { cleanRows } from './wikidata.js';
 
 const DEFAULTS = { enabled: true, batch_size: 5, min_answers: 30, max_answers: 400 };
 
@@ -159,8 +159,7 @@ export function duplicateOf(question, existing) {
 // question checker reads the rest as answers Wikidata's list has, unless the list was cut off at
 // the query's limit (`truncated`), which a query too broad for the question is.
 async function crossCheck(wikidata, where, answers) {
-  const rows = await wikidata.sparql(buildQuery({ where }));
-  const truncated = rows.length >= QUERY_LIMIT;
+  const { rows, truncated } = await wikidata.items({ where });
   const { items } = cleanRows(rows, {});
   const known = new Set();
   for (const it of items) for (const n of [it.label, ...it.aliases]) known.add(normalizeAnswer(n));
