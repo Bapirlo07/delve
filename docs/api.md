@@ -16,7 +16,7 @@ Content-Type: application/json
 - **Sign-in:** every request needs a Supabase session. Players may sign in anonymously; the user id is all the server uses. Nothing in the body can name another user.
 - **Success:** `200` with the action's result. Raid answers its fields directly; admin wraps them as `{ "result": ... }`.
 - **Errors:** a status from the table below with `{ "error": { "code": "...", "message": "..." } }`. The message is written for people and can be shown as it is.
-- **Limits:** request bodies of at most 4 KB (Raid) or 5 MB (admin, for dataset imports). Per user, at most `limits.raid_per_window` (240) Raid requests and `limits.admin_per_window` (300) admin requests per `limits.window_seconds` (60). Over the limit: `429` with code `rate_limited`, `retryAfter` (seconds) in the error, and a `Retry-After` header.
+- **Limits:** request bodies of at most 4 KB (daily, Raid) or 5 MB (admin, for dataset imports). Per user, at most `limits.raid_per_window` (240) Raid requests and `limits.admin_per_window` (300) admin requests per `limits.window_seconds` (60). Over the limit: `429` with code `rate_limited`, `retryAfter` (seconds) in the error, and a `Retry-After` header.
 
 | Status | Meaning | Codes |
 |---|---|---|
@@ -25,25 +25,31 @@ Content-Type: application/json
 | 403 | Not allowed | `forbidden` (players, admin function), `admin_only`, `not_in_room`, `not_host` |
 | 404 | Not found | `room_not_found`, `unknown_round`, `not_found` |
 | 405 | Not a POST | `method` |
-| 409 | Conflicts with the current state | `room_full`, `name_taken`, `already_started`, `round_closed`, `invalid_transition`, `status_changed`, `not_swappable`, `not_eligible`, `not_enough_questions`, `duplicate`, `already_resolved`, `already_live`, `not_waiting`, `alias_conflict`, `answer_exists`, `slug_taken`, `in_use` |
+| 409 | Conflicts with the current state | `room_full`, `name_taken`, `already_started`, `round_closed`, `invalid_transition`, `status_changed`, `not_swappable`, `not_eligible`, `not_enough_questions`, `duplicate`, `already_resolved`, `already_live`, `not_waiting`, `alias_conflict`, `answer_exists`, `slug_taken`, `in_use`, `not_in_play`, `not_playable` |
 | 413 | Body too large | `too_large` |
 | 429 | Too many requests | `rate_limited` |
 | 500 | Server error (logged; no details returned) | `server` |
 
 ## Daily function (`daily`)
 
-Code: `supabase/functions/daily` → `engine/daily-api.js`. The game signs each device in anonymously (`js/online.js`) and plays the daily through this function whenever today's challenge is scheduled and locked; otherwise it plays its offline daily.
+Code: `supabase/functions/daily` → `engine/daily-api.js`, `engine/endless.js`. The game signs each device in anonymously (`js/online.js`) and plays the daily through this function whenever today's challenge is scheduled and locked; otherwise it plays its offline daily. An endless delve takes its questions from the bank through the same function, and from the game's own files when it can't.
 
 | Action | Fields | Returns |
 |---|---|---|
 | `today` | – | `available` (false when there is no locked challenge for today), `day`, `number` (the day's number, as in "Delve #338"), `challengeId`, `prompts` (`position`, `questionId`, `text`; never answers), `answered` (this player's answers so far today, to resume a run) |
 | `submit` | `challengeId`, `questionId`, `answer` (empty when the time ran out) | `result` (`outcome`, `tier`, `points`, `display`, `repeated`), `finds` (up to three of the day's rarest answers, not the player's own) |
 | `deleteMyData` | `confirm: true` | `deleted: true`, `account`: `deleted`; `unlinked` when the database user may not delete accounts (the profile goes, an empty anonymous account stays); `kept` for a dashboard account. "Delete my data" in the game's Settings; see `engine/privacy.js` |
+| `endlessQuestions` | all optional: `count` (1 to 20, 12 if left out), `holding` (ids of questions the run was handed and hasn't asked yet, at most 40), `seen` (`{ slug: time in ms }`: questions the device asked from its own files, and when; the most recent 80 are used) | `questions` in the order to ask them (`questionId`, `slug`, `text`; never answers), `bank` (how many questions this player's bank holds right now) |
+| `endlessSubmit` | `questionId`, `answer` (empty when the time ran out) | `result` (`outcome`, `tier`, `points`, `display`), `finds` (up to three of the question's rarest answers, not the player's own) |
 
 - A second answer to the same prompt changes nothing: the first one comes back, marked `repeated`.
 - Only today's challenge can be answered, and only its own prompts.
-- `deleteMyData` leaves any Raid the player is in, deletes their daily answers, rate-limit counters and anonymous account (with its entries in Supabase Auth's sign-in log), and keeps their part in past Raids for the other players under a new random id per Raid, named Delver, with no answer text. Without `confirm: true` nothing is deleted. Safe to repeat.
-- Limit: `limits.daily_per_window` (120) requests per minute per player.
+- `deleteMyData` leaves any Raid the player is in, deletes their daily and endless answers, rate-limit counters and anonymous account (with its entries in Supabase Auth's sign-in log), and keeps their part in past Raids for the other players under a new random id per Raid, named Delver, with no answer text. Without `confirm: true` nothing is deleted. Safe to repeat.
+- `endlessQuestions` deals from every approved question that has answers: each once before any comes back, those the player has never seen first, the rest at random with the most recently seen half last (the rules are in [architecture.md](architecture.md), The endless delve). A question in `holding` is never handed out again and counts as asked. Nothing is stored by this action; `seen` is used for the one request.
+- Held back from both endless actions: the prompts of today's daily challenge and of every day already scheduled, the questions of a Raid in progress that the player is in, and duplicates of those. `endlessSubmit` for one of them is refused with `not_in_play` (409) and stores nothing; for a question that isn't live, `not_playable` (409); for one that doesn't exist, `not_found` (404).
+- An endless answer is stored as a practice answer: scored from the latest rarity snapshot (the provisional tiers when there is none), never counted for rarity, and deleted after 90 days. The same question can be answered again; every answer is stored. The depth and record of a run are kept on the device only.
+- A game newer than the function gets `unknown_action` (400) for the endless actions and plays the run from its own files.
+- Limits: `limits.daily_per_window` (120) requests per minute per player for `today`, `submit` and `deleteMyData`; `limits.endless_per_window` (40) for the two endless actions, counted apart.
 
 ## Raid function (`raid`)
 
@@ -139,9 +145,10 @@ Plain ES modules in `engine/`, used by the functions, the tools in `tools/` and 
 | `match.js` | Answer matching shared by the server and the game in the browser: exact forms, plurals and close spellings |
 | `question-bank.js` | Create, edit, status workflow, answers and spellings, duplicate detection, list, export |
 | `validate.js` | `submitAnswer` (daily, practice, Raid), `raidRoundAnswers` |
+| `endless.js` | The endless delve on the server: the batches of questions a run is handed (`endlessPicks`), what is held back for ranked play, and its answer check (`endlessAnswer`) |
 | `review.js` | Accept or reject unrecognised player answers |
 | `rarity.js` | Rarity from distinct players, smoothing, snapshots, locked scoring for days and Raid rounds |
-| `scheduler.js` | Daily challenges: selection, scheduling ahead, swapping a question on a day not yet locked, locking, daily files, practice picks |
+| `scheduler.js` | Daily challenges: selection, scheduling ahead, swapping a question on a day not yet locked, locking, daily files |
 | `wikidata.js`, `wikidata-categories.js`, `wikidata-import.js` | Wikidata client, category list and import into the bank |
 | `gemini.js`, `ai-generation.js` | Gemini client and AI batches |
 | `checker.js` | The question checker: verdicts on typed answers, waiting questions and live questions, tier proposals from page views, applying its suggestions, runs asked for from the dashboard |
@@ -150,5 +157,5 @@ Plain ES modules in `engine/`, used by the functions, the tools in `tools/` and 
 | `admin.js`, `admin-game.js`, `admin-api.js` | Dashboard reads and review decisions, the game pages (schedule, play and Raid totals, settings), and the admin function's request handling |
 | `daily-api.js` | The daily function's request handling |
 | `rate-limit.js` | Per-user request limits |
-| `privacy.js` | "Delete my data" (`deletePlayerData`) and the nightly clean-up of old player data (`cleanUpPlayerData`) |
+| `privacy.js` | "Delete my data" (`deletePlayerData`) and the nightly clean-up of old player data (`cleanUpPlayerData`): answer text, endless answers, Raid names, the sign-in log |
 | `backup.js` | Back up and restore the question bank |

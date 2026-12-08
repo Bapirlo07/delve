@@ -22,6 +22,13 @@ const LOOKUPS = {
     and r.status in ('finished', 'abandoned') and coalesce(r.finished_at, r.updated_at) < now() - make_interval(hours => $1)`, [24]],
   'every Raid a player was in or hosted': [`select room_id from raid_participants where player_id = $1 union select id from raid_rooms where host_id = $1`, ['00000000-0000-0000-0000-000000000000']],
   "a player's rate-limit counters": [`select 1 from rate_limits where key = any($1::text[])`, ['{daily:x,raid:x}']],
+  // The endless delve (engine/endless.js): what a player has been asked, for every batch, and
+  // the nightly deletion of old endless answers.
+  "what a player has been asked": [`select question_id, count(*) filter (where context = 'practice'), max(submitted_at) from player_submissions where player_id = $1 group by question_id`, ['00000000-0000-0000-0000-000000000000']],
+  "the prompts of today's and upcoming daily challenges": [`select dq.question_id from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id where d.day >= $1::date`, ['2026-12-08']],
+  "the questions of a player's Raids in progress": [`select rq.question_id from raid_room_questions rq join raid_rooms r on r.id = rq.room_id
+    join raid_participants p on p.room_id = r.id where p.player_id = $1 and r.status = 'playing'`, ['00000000-0000-0000-0000-000000000000']],
+  'endless answers due for deletion': [`select id from player_submissions where context = 'practice' and submitted_at < now() - make_interval(days => $1) limit $2`, [90, 5000]],
 };
 
 for (const [name, [sql, params]] of Object.entries(LOOKUPS)) {

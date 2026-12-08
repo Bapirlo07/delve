@@ -6,8 +6,9 @@
 //
 // Locked daily challenges and raid rounds are never changed by this; new snapshots only affect
 // challenges locked afterwards and practice play. It also clears rate-limit counters older than
-// an hour, and cleans up old player data (engine/privacy.js): typed answer text after 90 days,
-// Raid names a day after the Raid ends, Supabase Auth's sign-in log after 30 days.
+// an hour, and cleans up old player data (engine/privacy.js): typed answer text and endless
+// answers after 90 days, Raid names a day after the Raid ends, Supabase Auth's sign-in log after
+// 30 days.
 
 import postgres from 'npm:postgres@4.2.0';
 import { refreshRarity } from '../engine/rarity.js';
@@ -41,7 +42,7 @@ try {
   await step('Rate-limit clean-up', async () => console.log(`Removed ${await pruneRateLimits(db)} old rate-limit counters.`));
   await step('Player data clean-up', async () => {
     const c = await cleanUpPlayerData(db);
-    console.log(`Closed ${c.closed} idle Raids; removed the text of ${c.texts} old answers, ${c.names} Raid names and ${c.signIns} old sign-in log entries.`);
+    console.log(`Closed ${c.closed} idle Raids; removed ${c.endless} old endless answers, the text of ${c.texts} old answers, ${c.names} Raid names and ${c.signIns} old sign-in log entries.`);
   });
 } finally {
   await db.close();

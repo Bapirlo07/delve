@@ -107,7 +107,46 @@ Deno.test({
       await pg.query(`insert into auth.audit_log_entries (id, payload, created_at) values ($1, $2, now() - interval '40 days')`,
         [crypto.randomUUID(), JSON.stringify({ actor_id: bob })]);
       const clean = await cleanUpPlayerData(db);
-      assertEquals(clean, { texts: 0, names: 1, closed: 0, signIns: 1 });
+      assertEquals(clean, { texts: 0, endless: 0, names: 1, closed: 0, signIns: 1 });
+    }, createTestDb);
+  },
+});
+
+Deno.test({
+  name: 'an endless batch reads what the run holds and what the device has seen through the driver',
+  sanitizeResources: false,
+  sanitizeOps: false,
+  fn: async () => {
+    const { createTestDb } = await import('./helpers/db.js');
+    const { createQuestion, setStatus, approveQuestion } = await import('../engine/question-bank.js');
+    const { endlessPicks, endlessFinds, heldBack } = await import('../engine/endless.js');
+    await withDriver(async (db, pg) => {
+      // The bank is made on the in-memory database directly (see the note at the top).
+      const ids = [];
+      for (const w of ['river', 'mountain', 'island', 'desert', 'planet']) {
+        const answers = Array.from({ length: 8 }, (_, k) => ({ canonical: `${w} ${k}`, provisionalTier: k % 4 }));
+        const q = await createQuestion(pg, { slug: `q-${w}`, text: `Name a famous ${w}`, category: 'geography', answers });
+        await setStatus(pg, q.id, 'reviewing');
+        await approveQuestion(pg, q.id);
+        ids.push(q.id);
+      }
+      const player = crypto.randomUUID();
+      const all = await endlessPicks(db, { playerId: player, count: 20 });
+      assertEquals([all.bank, new Set(all.questions.map(q => q.questionId))], [5, new Set(ids)]);
+      // The list of held ids and the device's own sightings arrive as the database reads them.
+      const some = await endlessPicks(db, { playerId: player, count: 20, holding: ids.slice(0, 2), seen: { 'q-planet': Date.now() - 1000 } });
+      assertEquals(some.questions.map(q => [q.slug, q.seenBefore]).sort(), [['q-desert', false], ['q-island', false], ['q-planet', true]]);
+      assertEquals(some.questions[2].slug, 'q-planet', 'a question the device has shown comes after those it has not');
+      assertEquals(await heldBack(db, { playerId: player, questionId: ids[0] }), false);
+      const { rows: [c] } = await pg.query(`insert into daily_challenges (day, status) values ((now() at time zone 'utc')::date, 'locked') returning id`);
+      await pg.query(`insert into daily_challenge_questions (challenge_id, position, question_id, scoring) values ($1, 1, $2, '{}')`, [c.id, ids[0]]);
+      assertEquals(await heldBack(db, { playerId: player, questionId: ids[0] }), true);
+      assertEquals((await endlessPicks(db, { playerId: player, count: 20 })).bank, 4);
+      // The finds read the latest snapshot's tiers as an object.
+      const { rows: answers } = await pg.query('select id, canonical from accepted_answers where question_id = $1 order by id', [ids[1]]);
+      await pg.query(`insert into rarity_snapshots (question_id, distribution, total_players, method) values ($1, $2, 50, 'observed')`,
+        [ids[1], JSON.stringify(Object.fromEntries(answers.map((a, i) => [a.id, { tier: i === 0 ? 3 : 0 }])))]);
+      assertEquals(await endlessFinds(db, ids[1]), [{ answer: answers[0].canonical, tier: 3 }]);
     }, createTestDb);
   },
 });

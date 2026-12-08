@@ -12,6 +12,7 @@
     "raid-visual": "deno run --allow-net=127.0.0.1 --allow-read --allow-env --allow-sys --allow-write --allow-run tools/raid-visual.mjs",
     "admin-visual": "deno run --allow-net=127.0.0.1 --allow-read --allow-env --allow-sys --allow-write --allow-run tools/admin-visual.mjs",
     "privacy-visual": "deno run --allow-net=127.0.0.1 --allow-read --allow-env --allow-sys --allow-write --allow-run tools/privacy-visual.mjs",
+    "endless-visual": "deno run --allow-net=127.0.0.1 --allow-read --allow-env --allow-sys --allow-write --allow-run tools/endless-visual.mjs",
     "backup": "deno run --allow-net --allow-read --allow-write --allow-env tools/backup.mjs",
     "bench": "deno run --allow-read --allow-env tools/bench.mjs"
   },

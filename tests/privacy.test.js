@@ -63,6 +63,11 @@ Deno.test('delete my data: daily answers, account and counters go; past Raids ke
     await handleDaily(db, ann, { action: 'submit', challengeId: today.challengeId, questionId: p.questionId, answer });
   }
 
+  // And two questions of an endless delve.
+  const { body: batch } = await handleDaily(db, ann, { action: 'endlessQuestions', count: 2 });
+  for (const q of batch.questions) await handleDaily(db, ann, { action: 'endlessSubmit', questionId: q.questionId, answer: await firstAnswer(db, q.questionId) });
+  assertEquals((await one(db, `select count(*)::int as n from player_submissions where context = 'practice' and player_id = $1`, [ann])).n, 2);
+
   // A finished Raid Ann hosted with Bob, which she then started a new one from (still a lobby).
   const r1 = await createRoom(db, { hostId: ann, displayName: 'Ann' });
   await joinRoom(db, { code: r1.code, playerId: bob, displayName: 'Bob' });
@@ -78,7 +83,7 @@ Deno.test('delete my data: daily answers, account and counters go; past Raids ke
   await startRaid(db, { roomId: r2.roomId, playerId: cat });
 
   const before = await one(db, `select count(*)::int as n from rate_limits where key like '%' || $1`, [ann]);
-  assert(before.n >= 2, 'Ann has daily and Raid counters');
+  assertEquals(before.n, 3, 'Ann has daily, endless and Raid counters');
   await signIn(db, ann);
   await signIn(db, ann, 3);
   await signIn(db, bob);
@@ -97,7 +102,7 @@ Deno.test('delete my data: daily answers, account and counters go; past Raids ke
   assertEquals((await one(db, `select count(*)::int as n from rate_limits where key like '%' || $1`, [ann])).n, 0);
   const log = await all(db, `select payload->>'actor_id' as who from auth.audit_log_entries`);
   assertEquals(log.map(l => l.who), [bob], 'her sign-in log entries go; other players\' stay');
-  assertEquals((await one(db, `select count(*)::int as n from player_submissions where context = 'daily'`)).n, 0, 'her daily answers are deleted');
+  assertEquals((await one(db, `select count(*)::int as n from player_submissions where context in ('daily', 'practice')`)).n, 0, 'her daily and endless answers are deleted');
   assert((await one(db, `select count(*)::int as n from rate_limits where key = $1`, [`raid:${bob}`])).n === 1, 'other players keep theirs');
 
   // The finished Raid still adds up for Bob: Ann's place is a stand-in called Delver, with her
@@ -185,17 +190,27 @@ Deno.test('delete my data through the daily function: asked for in so many words
   assertEquals((await one(db, 'select count(*)::int as n from rate_limits where key = $1', [`daily:${p}`])).n, 0);
 });
 
-Deno.test('nightly clean-up: answer text goes after 90 days, scores stay; Raid names a day after the Raid; the sign-in log after 30 days', async () => {
+Deno.test('nightly clean-up: answer text goes after 90 days, scores stay; endless answers go whole; Raid names a day after the Raid; the sign-in log after 30 days', async () => {
   const db = await setup();
-  const { id: q } = await one(db, 'select id from questions limit 1');
   const player = crypto.randomUUID();
+  // Daily answers, one to each of the challenge's seven prompts.
+  const { id: challenge } = await one(db, 'select id from daily_challenges limit 1');
+  const prompts = (await all(db, 'select question_id from daily_challenge_questions where challenge_id = $1 order by position', [challenge])).map(r => r.question_id);
   const add = (text, days, points) => db.query(
-    `insert into player_submissions (question_id, player_id, context, raw_text, normalized, outcome, tier, points, submitted_at)
-     values ($1, $2, 'practice', $3, $3, $4, $5, $6, now() - make_interval(days => $7))`,
-    [q, player, text, points ? 'correct' : 'incorrect', points ? 2 : null, points, days]);
+    `insert into player_submissions (question_id, player_id, context, challenge_id, raw_text, normalized, outcome, tier, points, submitted_at)
+     values ($1, $2, 'daily', $3, $4, $4, $5, $6, $7, now() - make_interval(days => $8))`,
+    [prompts.shift(), player, challenge, text, points ? 'correct' : 'incorrect', points ? 2 : null, points, days]);
   for (let i = 0; i < 5; i++) await add(`old ${i}`, 91 + i, i % 2 ? 40 : 0);
   await add('recent', 89, 40);
   await add('today', 0, 0);
+  // Endless answers: three past their 90 days, two within them.
+  const { id: q } = await one(db, 'select id from questions limit 1');
+  const endless = (text, days) => db.query(
+    `insert into player_submissions (question_id, player_id, context, raw_text, normalized, outcome, tier, points, submitted_at)
+     values ($1, $2, 'practice', $3, $3, 'correct', 2, 60, now() - make_interval(days => $4))`, [q, player, text, days]);
+  for (const days of [91, 120, 400]) await endless(`endless ${days}`, days);
+  await endless('endless 89', 89);
+  await endless('endless today', 0);
 
   // Rooms: one that ended two days ago (with a "Raid again" note), one that ended an hour ago,
   // one abandoned long ago without an end time, one still open, and a lobby everyone walked
@@ -215,9 +230,13 @@ Deno.test('nightly clean-up: answer text goes after 90 days, scores stay; Raid n
   for (const days of [31, 40, 29, 0]) await signIn(db, player, days);
 
   const out = await cleanUpPlayerData(db, { batch: 2 });
-  assertEquals(out, { texts: 5, names: 3, closed: 1, signIns: 2 });
+  assertEquals(out, { texts: 5, endless: 3, names: 3, closed: 1, signIns: 2 });
 
-  const subs = await all(db, 'select raw_text, normalized, outcome::text, tier, points from player_submissions where player_id = $1 order by submitted_at', [player]);
+  // Endless answers past 90 days are gone, score and all; the newer ones are whole.
+  const kept = await all(db, `select raw_text, points from player_submissions where player_id = $1 and context = 'practice' order by submitted_at`, [player]);
+  assertEquals(kept, [{ raw_text: 'endless 89', points: 60 }, { raw_text: 'endless today', points: 60 }]);
+
+  const subs = await all(db, `select raw_text, normalized, outcome::text, tier, points from player_submissions where player_id = $1 and context = 'daily' order by submitted_at`, [player]);
   assertEquals(subs.map(s => s.raw_text), ['', '', '', '', '', 'recent', 'today']);
   assert(subs.slice(0, 5).every(s => s.normalized === ''));
   assertEquals(subs.slice(0, 5).map(s => [s.outcome, s.tier, s.points]).sort(),
@@ -235,5 +254,5 @@ Deno.test('nightly clean-up: answer text goes after 90 days, scores stay; Raid n
   assertEquals(await nextOf(rooms.old), { roomId: rooms.open, code: 'ABCD' });
   assertEquals((await nextOf(rooms.fresh)).by, 'Ann');
 
-  assertEquals(await cleanUpPlayerData(db), { texts: 0, names: 0, closed: 0, signIns: 0 }, 'a second run finds nothing left to do');
+  assertEquals(await cleanUpPlayerData(db), { texts: 0, endless: 0, names: 0, closed: 0, signIns: 0 }, 'a second run finds nothing left to do');
 });

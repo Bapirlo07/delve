@@ -1,6 +1,10 @@
 // The rules of an endless delve that need no page: which questions are in its pool, the order
 // they are asked in, and where a depth lies once the run has gone below the first dungeon.
 // A plain script: the game reads Deal from the page, and tests/deal.test.js loads this file as text.
+//
+// Online, the server deals from its question bank by the same rules (engine/endless.js), a batch
+// at a time; hints() and take() are how the two fit together, so the rules hold when a run asks
+// from both.
 const Deal = (() => {
   'use strict';
 
@@ -114,5 +118,50 @@ const Deal = (() => {
     return out;
   }
 
-  return { shuffle, order, distinct, place, marks };
+  // What the device tells the server it has shown, so a question asked from the device's own
+  // files counts as seen there too: the `max` most recent of seen, { [id]: when }. A question in
+  // both places has the same id in both. Ids starting "srv-" are ones the game made for server
+  // questions without one, which only the server knows. `room` is how long the list may get as
+  // text: the server refuses a request over 4 KB.
+  function hints(seen = {}, max = 60, room = 2400) {
+    const recent = Object.entries(seen)
+      .filter(([id, at]) => !id.startsWith('srv-') && Number.isFinite(at))
+      .sort((a, b) => b[1] - a[1]).slice(0, max);
+    const out = {};
+    let size = 2;
+    for (const [id, at] of recent) {
+      size += id.length + String(at).length + 4;
+      if (size > room) break;
+      out[id] = at;
+    }
+    return out;
+  }
+
+  // A run's questions once a batch from the server has come in. deck: every question of the run
+  // so far, asked or still to ask; at: the place of the one on screen (-1 before the first).
+  // Server questions (they have .server) still waiting keep their places, the device's own that
+  // were waiting give way, and the batch follows in the server's order. Left out of the batch:
+  // what the run already holds, and what the device has shown since the batch was asked for
+  // (`since`, by `seen`), which the server couldn't know about yet.
+  function take(deck, at, batch, seen = {}, since = Infinity) {
+    const kept = deck.slice(0, at + 1).concat(deck.slice(at + 1).filter(p => p.server));
+    const have = new Set(kept.slice(Math.max(at, 0)).map(p => p.id));
+    const fresh = batch.filter(p => !have.has(p.id) && !(seen[p.id] >= since) && have.add(p.id));
+    return kept.concat(fresh);
+  }
+
+  // seen, with each question of the pool also under the ids it stands for (`also`, see
+  // distinct), all at the time it was last shown as any of them. The server knows the question
+  // dropped from the pool by its own id, and may ask it.
+  function twins(seen = {}, pool = []) {
+    const out = { ...seen };
+    for (const p of pool) {
+      if (!p || !p.also || !p.also.length) continue;
+      const at = shownAt(p, seen);
+      if (at) for (const id of [p.id, ...p.also]) out[id] = at;
+    }
+    return out;
+  }
+
+  return { shuffle, order, distinct, place, marks, hints, take, twins };
 })();

@@ -10,8 +10,11 @@
 //                      after TEXT_DAYS (rarity and the dashboard's missed answers look back that
 //                      far), Raid names a day after the Raid ends (idle Raids are closed first, so
 //                      they end too), and sign-in log entries after AUDIT_DAYS. Scores stay:
-//                      every answer keeps its outcome, tier and points, so a player's score for
-//                      each day can still be added up (Guilds and streaks need them).
+//                      every daily and Raid answer keeps its outcome, tier and points, so a
+//                      player's score for each day can still be added up (Guilds and streaks need
+//                      them). Endless answers are not added up anywhere, so they go altogether
+//                      after ENDLESS_DAYS: until then they tell the bank what a player was asked
+//                      lately (engine/endless.js).
 //
 // A stand-in per Raid keeps a deleted player's Raids from being linked to one another, at a
 // small cost: counts of distinct players that span Raids (rarity, the dashboard's player totals)
@@ -20,6 +23,7 @@
 import { leaveRoom, expireRooms } from './raid.js';
 
 export const TEXT_DAYS = 90;
+export const ENDLESS_DAYS = 90;
 export const RAID_NAME_HOURS = 24;
 export const AUDIT_DAYS = 30;
 export const ANON_NAME = 'Delver';
@@ -34,7 +38,7 @@ const AUTH_ACCESS = `select
     and coalesce(has_table_privilege(to_regclass('auth.audit_log_entries'), 'delete'), false) as audit`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SCOPES = ['daily', 'raid', 'admin'];
+const SCOPES = ['daily', 'raid', 'admin', 'endless'];
 
 export async function deletePlayerData(db, playerId) {
   if (!UUID.test(String(playerId || ''))) throw new Error('A valid player id is required');
@@ -82,7 +86,7 @@ export async function deletePlayerData(db, playerId) {
       // Games showing these Raids fetch them again when the version moves, and see the stand-in.
       await tx.query('update raid_rooms set version = version + 1 where id = any($1::uuid[])', [map[0]]);
     }
-    // Daily and practice answers, and anything else still under their id.
+    // Daily and endless answers, and anything else still under their id.
     const { rows: answers } = await tx.query('delete from player_submissions where player_id = $1 returning 1', [player]);
     await tx.query('delete from rate_limits where key = any($1::text[])', [`{${SCOPES.map(s => `${s}:${player}`).join(',')}}`]);
 
@@ -106,10 +110,23 @@ export async function deletePlayerData(db, playerId) {
 }
 
 // The nightly clean-up. Text goes in batches, so a long first run never holds many rows at once.
-export async function cleanUpPlayerData(db, { textDays = TEXT_DAYS, raidNameHours = RAID_NAME_HOURS, auditDays = AUDIT_DAYS, batch = 5000 } = {}) {
+export async function cleanUpPlayerData(db, { textDays = TEXT_DAYS, endlessDays = ENDLESS_DAYS, raidNameHours = RAID_NAME_HOURS, auditDays = AUDIT_DAYS, batch = 5000 } = {}) {
   // Raids everyone walked away from end here too, not only when someone next plays a Raid, so
   // their names don't stay for want of an end time.
   const closed = await expireRooms(db);
+  // Old endless answers go whole, before the text of the rest.
+  let endless = 0;
+  for (;;) {
+    const { rows } = await db.query(
+      `with old as (
+         select id from player_submissions
+          where context = 'practice' and submitted_at < now() - make_interval(days => $1)
+          limit $2 for update skip locked)
+       delete from player_submissions s using old where s.id = old.id returning 1`,
+      [endlessDays, batch]);
+    endless += rows.length;
+    if (rows.length < batch) break;
+  }
   let texts = 0;
   for (;;) {
     const { rows } = await db.query(
@@ -139,5 +156,5 @@ export async function cleanUpPlayerData(db, { textDays = TEXT_DAYS, raidNameHour
        select count(*)::int as n from gone`, [auditDays]);
     signIns = n.n;
   }
-  return { texts, names: names.length, closed, signIns };
+  return { texts, endless, names: names.length, closed, signIns };
 }

@@ -145,6 +145,13 @@
     today: () => call('daily', { action: 'today' }, 6000),
     submit: ({ challengeId, questionId, answer }) => call('daily', { action: 'submit', challengeId, questionId, answer }, 8000),
     forget,
+    // An endless delve from the server's question bank: a batch of prompts (text only), and each
+    // answer checked there. holding: the questions the run has and hasn't asked yet; seen: what
+    // this device has shown from its own files, and when.
+    endless: {
+      questions: ({ count, holding, seen }) => call('daily', { action: 'endlessQuestions', count, holding, seen }, 6000),
+      submit: ({ questionId, answer }) => call('daily', { action: 'endlessSubmit', questionId, answer }, 5000),
+    },
     // Raid: every call returns the room's state as this player may see it.
     raid: {
       create: ({ name, hero }) => call('raid', { action: 'create', name, hero }, 8000),
