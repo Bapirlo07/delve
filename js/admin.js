@@ -698,7 +698,16 @@ async function viewReview(kind = 'generated_question') {
   const pick = REVIEW_BULK[kind] ? bulk(REVIEW_BULK[kind].noun, REVIEW_BULK[kind].actions) : null;
   let list;
   if (kind === 'generated_question') list = items.map(it => generatedItem(it, done, pick));
-  else if (kind === 'unrecognised_answer') list = await Promise.all(items.map(it => unrecognisedItem(it, done, pick)));
+  else if (kind === 'unrecognised_answer') {
+    // The server lists counted spellings last: players have their points, so they can wait.
+    list = await Promise.all(items.map(it => unrecognisedItem(it, done, pick)));
+    const first = items.findIndex(isCounted);
+    if (first >= 0) {
+      list.splice(first, 0, h('div', { class: 'stack', style: 'gap:4px' },
+        h('h2', { style: 'margin:8px 0 0' }, 'Already counted as close spellings'),
+        h('p', { class: 'muted', style: 'margin:0' }, 'The game gives the answer for these, so nothing is waiting on you. Keep one as a spelling to stop it coming here, or mark it not correct to stop it counting.')));
+    }
+  }
   else if (kind === 'reported_question') list = items.map(it => reportedItem(it, done, pick));
   else list = items.map(it => importedItem(it, done));
   return [
@@ -759,8 +768,12 @@ function generatedItem(it, done, pick) {
       h('button', { class: 'btn btn-small btn-danger', type: 'button', onclick: e => act(e.currentTarget, () => api('resolveGenerated', { itemId: it.id, decision: 'reject' }), 'Rejected').then(r => r && done()) }, 'Reject')));
 }
 
+// An answer the game counted as a close spelling of a known answer, kept in Review to be checked.
+const isCounted = it => it.payload?.reason === 'accepted_as_spelling';
+
 async function unrecognisedItem(it, done, pick) {
   const p = it.payload || {};
+  const counted = isCounted(it) ? p.closest?.[0] : null;
   const closest = [...(p.closest || [])];
   const suggested = it.bot?.details?.suggestedAnswerId;
   if (suggested && it.bot.details.suggestedAnswer && !closest.some(c => c.answerId === suggested)) {
@@ -770,12 +783,12 @@ async function unrecognisedItem(it, done, pick) {
   return h('article', { class: 'item' },
     h('div', { class: 'item-head' }, h('span', {}, pick?.box(it, `“${it.sample_text}”`), h('b', {}, `“${it.sample_text}”`)), h('span', { class: 'muted' }, `${it.occurrences} time${it.occurrences === 1 ? '' : 's'}`)),
     h('p', { class: 'muted', style: 'margin:0' }, 'For ', h('a', { href: `#question/${it.question_id}` }, it.question || 'a deleted question'),
-      p.reason ? ` · ${{ close_to_known_answer: 'close to a known answer', answer_pending_review: 'matches an answer waiting for review', given_by_several_players: 'given by several players' }[p.reason] || p.reason}` : ''),
+      p.reason ? ` · ${{ close_to_known_answer: 'close to a known answer', accepted_as_spelling: `now counted as “${counted?.answer || 'a known answer'}”, a close spelling`, answer_pending_review: 'matches an answer waiting for review', given_by_several_players: 'given by several players' }[p.reason] || p.reason}` : ''),
     botNote(it.bot),
     h('div', { class: 'actions' },
-      closest.map(c => h('button', { class: `btn btn-small ${c.answerId === suggested ? 'btn-main' : ''}`, type: 'button', onclick: e => act(e.currentTarget, () => api('acceptAsAlias', { itemId: it.id, answerId: c.answerId }), r => `Added as a spelling of ${c.answer}. ${r.regraded} past answer(s) now count.`).then(r => r && done()) }, `Spelling of “${c.answer}”`)),
-      h('span', { class: 'actions' }, tier, h('button', { class: 'btn btn-small btn-good', type: 'button', onclick: e => act(e.currentTarget, () => api('acceptAsNewAnswer', { itemId: it.id, tier: Number(tier.value) }), 'Added as a new answer').then(r => r && done()) }, 'New answer')),
-      h('button', { class: 'btn btn-small btn-danger', type: 'button', onclick: e => act(e.currentTarget, () => api('rejectAnswer', { itemId: it.id }), 'Rejected. It won\'t be raised again.').then(r => r && done()) }, 'Not correct')));
+      closest.map(c => h('button', { class: `btn btn-small ${c.answerId === suggested ? 'btn-main' : ''}`, type: 'button', onclick: e => act(e.currentTarget, () => api('acceptAsAlias', { itemId: it.id, answerId: c.answerId }), r => (counted?.answerId === c.answerId && !r.regraded ? `Kept as a spelling of ${c.answer}.` : `Added as a spelling of ${c.answer}. ${r.regraded} past answer(s) now count as it.`)).then(r => r && done()) }, `Spelling of “${c.answer}”`)),
+      h('span', { class: 'actions' }, tier, h('button', { class: 'btn btn-small btn-good', type: 'button', onclick: e => act(e.currentTarget, () => api('acceptAsNewAnswer', { itemId: it.id, tier: Number(tier.value) }), r => `Added as a new answer. ${r.regraded} past answer(s) now count as it.`).then(r => r && done()) }, 'New answer')),
+      h('button', { class: 'btn btn-small btn-danger', type: 'button', onclick: e => act(e.currentTarget, () => api('rejectAnswer', { itemId: it.id }), counted ? 'Rejected. It won\'t be counted again.' : 'Rejected. It won\'t be raised again.').then(r => r && done()) }, 'Not correct')));
 }
 
 function reportedItem(it, done, pick) {
@@ -1139,6 +1152,11 @@ const SETTING_FIELDS = {
   ],
 };
 
+// On or off, for how answers are checked.
+const ANSWER_SWITCHES = [
+  ['accept_spellings', 'Count close spellings', 'A misspelt answer that is clearly one answer counts as it, in the daily and in Raids, from the next answer on. Each one still comes to Review. Off, it scores nothing and waits in Review as before. Practice on the game\'s built-in questions is checked on the player\'s device and always forgives spelling.'],
+];
+
 async function viewSettings() {
   const s = await api('gameSettings');
   const isAdmin = me.role === 'admin';
@@ -1168,7 +1186,12 @@ async function viewSettings() {
     }
     const m = [0, 1, 2].map(i => read(f.elements[`mix.${i}`]));
     if (m.join() !== s.daily.difficulty_mix.join()) change.daily.difficulty_mix = m;
-    if (!Object.keys(change.daily).length && !Object.keys(change.raid).length) return toast('Nothing changed.');
+    change.answers = {};
+    for (const [key] of ANSWER_SWITCHES) {
+      const on = f.elements[`answers.${key}`].checked;
+      if (on !== s.answers[key]) change.answers[key] = on;
+    }
+    if (![change.daily, change.raid, change.answers].some(g => Object.keys(g).length)) return toast('Nothing changed.');
     act(e.submitter, () => api('setGameSettings', change), 'Settings saved').then(r => r && route());
   } },
     h('section', { class: 'panel stack' },
@@ -1180,6 +1203,11 @@ async function viewSettings() {
       h('h2', {}, 'Raid'),
       h('p', { class: 'muted', style: 'margin:0' }, 'Rounds, times, hearts and the bonus apply to Raids that start from now on. Player limits and the lobby and idle times apply at once, to rooms already open too.'),
       h('div', { class: 'settings-grid' }, SETTING_FIELDS.raid.map(f => field('raid', f)))),
+    h('section', { class: 'panel stack' },
+      h('h2', {}, 'Answers'),
+      ANSWER_SWITCHES.map(([key, label, help]) => h('div', { class: 'stack', style: 'gap:4px' },
+        h('label', {}, h('input', { type: 'checkbox', name: `answers.${key}`, checked: s.answers[key], disabled: !isAdmin }), ` ${label}`),
+        h('span', { class: 'muted small-note' }, help)))),
     isAdmin ? h('div', {}, h('button', { class: 'btn btn-main', type: 'submit' }, 'Save settings')) : h('p', { class: 'note' }, 'Only full admins can change the settings.'));
   return [h('h1', {}, 'Game settings'), form];
 }
@@ -1248,7 +1276,7 @@ const ACTION_LABEL = {
 };
 // Game settings by their name on the settings page.
 const settingName = key => (key === 'difficulty_mix' ? 'Difficulty mix'
-  : [...SETTING_FIELDS.daily, ...SETTING_FIELDS.raid].find(([k]) => k === key)?.[1] || key.replace(/_/g, ' '));
+  : [...SETTING_FIELDS.daily, ...SETTING_FIELDS.raid, ...ANSWER_SWITCHES].find(([k]) => k === key)?.[1] || key.replace(/_/g, ' '));
 function describe(a) {
   const d = a.details || {};
   if (a.action === 'set_status') return `${d.from} → ${d.to}`;
@@ -1273,8 +1301,8 @@ function describe(a) {
     return `${day}, question ${d.position}: ${d.fromText || 'one question'} → ${d.toText || 'another'}${d.relaxed?.length ? ` (relaxed: ${d.relaxed.map(r => RELAXED[r] || r).join(', ')})` : ''}`;
   }
   if (a.action === 'set_game_settings') {
-    return [...Object.entries(d.daily || {}), ...Object.entries(d.raid || {})]
-      .map(([k, v]) => `${settingName(k)}: ${Array.isArray(v) ? v.join('/') : v}`).join(', ');
+    return [...Object.entries(d.daily || {}), ...Object.entries(d.raid || {}), ...Object.entries(d.answers || {})]
+      .map(([k, v]) => `${settingName(k)}: ${Array.isArray(v) ? v.join('/') : typeof v === 'boolean' ? (v ? 'on' : 'off') : v}`).join(', ');
   }
   return '';
 }

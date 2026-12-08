@@ -60,6 +60,9 @@ Deno.test('a spelling must be close to exactly one known answer', () => {
   assertEquals(spellingOf(index, 'chda'), null, 'too short to judge');
   assertEquals(spellingOf(index, 'paraguy'), null, 'the answer is still waiting for review');
   assertEquals(spellingOf(index, 'australia'), null, 'an exact match is not a misspelling');
+  // Wider than the game's own rule: any first letter, since the AI must agree before it acts.
+  assertEquals(spellingOf(index, 'ustralia')?.id, 1);
+  assertEquals(spellingOf(index, 'oustralia')?.id, 1);
 });
 
 // ---------------------------------------------------------------- unrecognised answers
@@ -92,6 +95,73 @@ Deno.test('a spelling is accepted by itself only when the rule and a confident A
   assertEquals((await check(db, 'answer', fresh)).verdict, 'new_answer');
   assertStringIncludes(ai.calls[0].prompt, 'Name a country in the world');
   assertStringIncludes(ai.calls[0].prompt, '"Lesotho"');
+});
+
+Deno.test('a spelling the game already counted is checked like any other, and said to have been counted', async () => {
+  const db = await createTestDb();
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  await typedBy(db, q, 'Germny', 2);
+  await typedBy(db, q, 'Icland', 1);
+  const { rows: items } = await db.query(`select id, sample_text, occurrences, payload from question_review_queue where question_id = $1 order by id`, [q]);
+  assertEquals(items.map(i => [i.sample_text, i.occurrences, i.payload.reason]), [['Germny', 2, 'accepted_as_spelling'], ['Icland', 1, 'accepted_as_spelling']]);
+  const [germny, icland] = items.map(i => Number(i.id));
+  const ger = await answerId(db, q, 'Germany');
+  const ai = fakeAi(() => ({ results: [
+    { id: germny, verdict: 'spelling', answer_id: ger, confidence: 'high', reason: 'Missing a.' },
+    { id: icland, verdict: 'wrong', answer_id: 0, confidence: 'high', reason: 'Not a country.' },
+  ] }));
+  const r = await runChecker(db, { gemini: ai }, { only: 'answers' });
+  assertEquals([r.answers.checked, r.answers.autoAccepted], [2, 1]);
+  // Agreed: kept as a spelling, so it is an exact match from now on.
+  assertEquals((await item(db, germny)).status, 'accepted');
+  const exact = await submitAnswer(db, { questionId: q, playerId: crypto.randomUUID(), context: 'practice', raw: 'germny' });
+  assertEquals([exact.outcome, exact.matchedBy], ['correct', 'exact']);
+  // Disputed: left for an editor, who is told the game counts it.
+  assertEquals((await item(db, icland)).status, 'open');
+  const c = await check(db, 'answer', icland);
+  assertEquals([c.verdict, c.details.countedAs], ['wrong', 'Iceland']);
+  assertStringIncludes(c.summary, 'The game now counts this as “Iceland”.');
+});
+
+Deno.test('a wrong first letter: the game doesn\'t count it, the checker adds it when a confident AI agrees', async () => {
+  const db = await createTestDb();
+  const q = await live(db, 'Name a country in the world', COUNTRIES);
+  await typedBy(db, q, 'Ustralia', 1);
+  const [it] = await listReviewItems(db, { kind: 'unrecognised_answer' });
+  assertEquals([it.sample_text, it.payload.reason], ['Ustralia', 'close_to_known_answer'], 'not counted by the game');
+  const aus = await answerId(db, q, 'Australia');
+  const ai = fakeAi(() => ({ results: [{ id: Number(it.id), verdict: 'spelling', answer_id: aus, confidence: 'high', reason: 'Missing its first letter.' }] }));
+  const r = await runChecker(db, { gemini: ai }, { only: 'answers' });
+  assertEquals(r.answers.autoAccepted, 1);
+  assertEquals((await item(db, it.id)).status, 'accepted');
+  const now = await submitAnswer(db, { questionId: q, playerId: crypto.randomUUID(), context: 'practice', raw: 'ustralia' });
+  assertEquals([now.outcome, now.display, now.matchedBy], ['correct', 'Australia', 'exact']);
+});
+
+Deno.test('an answer to another question is never called a spelling by the rule, or added by itself', async () => {
+  const db = await createTestDb();
+  const nordic = await live(db, 'Name a Nordic country', ['Iceland', 'Norway', 'Sweden', 'Finland', 'Denmark', 'Greenland', 'Faroe Islands', 'Aland']);
+  await live(db, 'Name a country in northern Europe', ['Ireland', 'United Kingdom', 'Sweden', 'Norway', 'Estonia', 'Latvia', 'Lithuania', 'Denmark']);
+  const ireland = await typed(db, nordic, 'Ireland');
+  const icland = await typed(db, nordic, 'Icland');
+  // Without the AI: the rule alone.
+  await runChecker(db, {}, { only: 'answers' });
+  const c = await check(db, 'answer', ireland);
+  assertEquals([c.verdict, c.details.near, c.details.suggestedAnswerId ?? null, c.details.elsewhere.answer], ['unsure', null, null, 'Iceland']);
+  assertStringIncludes(c.summary, 'an answer to another question');
+  assertEquals([(await check(db, 'answer', icland)).verdict, (await check(db, 'answer', icland)).details.suggestedAnswer], ['spelling', 'Iceland']);
+  // With an AI that is sure it is a spelling: still not added by itself.
+  const ice = await answerId(db, nordic, 'Iceland');
+  const ai = fakeAi(() => ({ results: [
+    { id: ireland, verdict: 'spelling', answer_id: ice, confidence: 'high', reason: 'One letter off.' },
+    { id: icland, verdict: 'spelling', answer_id: ice, confidence: 'high', reason: 'Missing e.' },
+  ] }));
+  const r = await runChecker(db, { gemini: ai }, { only: 'answers' });
+  assertEquals(r.answers.autoAccepted, 1);
+  assertEquals([(await item(db, ireland)).status, (await item(db, icland)).status], ['open', 'accepted']);
+  const after = await check(db, 'answer', ireland);
+  assertEquals([after.verdict, after.details.suggestedAnswerId ?? null], ['unsure', null], 'not among the spellings accepted several at a time');
+  assertStringIncludes(after.summary, 'it may be what the player meant');
 });
 
 Deno.test('keyboard mashing is rejected by itself; a confident AI can save a real answer from the rule', async () => {

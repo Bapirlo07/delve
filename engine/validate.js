@@ -4,14 +4,19 @@
 //   1. clean and normalise the text
 //   2. look it up as an exact stored form (canonical names and approved aliases)
 //   3. try singular/plural forms, still as exact lookups, if the question allows it
-//   4. otherwise it scores nothing. It is "unrecognised" (saved for admin review) when it is
+//   4. see whether it is a close spelling of exactly one answer (match.js, closeSpelling): then
+//      it counts as that answer, and is saved for admin review so a spelling that should not
+//      count can be stopped. Not if an admin rejected that text before, and not if the text is
+//      itself an answer to another question (unless it is another name of this very answer
+//      there): then it is what the player meant
+//   5. otherwise it scores nothing. It is "unrecognised" (saved for admin review) when it is
 //      close to a known answer, matches an answer still waiting for review, or several
 //      different players have typed it; else it is plain "incorrect"
 // Every submission is stored, so wrong answers can improve the question bank later.
-// A near miss is never accepted. AI is never involved.
+// AI is never involved.
 
 import { normalizeAnswer } from './normalize.js';
-import { createIndex, nearMisses, singularCandidates } from './match.js';
+import { createIndex, nearMisses, closeSpelling, formsOf, singularCandidates } from './match.js';
 import { PLAYABLE } from './question-bank.js';
 import { scoringFor, pointsTable } from './rarity.js';
 
@@ -59,12 +64,29 @@ export async function findAnswer(q, question, norm) {
   return { answer: null, matchedBy: null };
 }
 
-async function loadIndex(q, questionId) {
+async function loadIndex(q, question) {
   const { rows } = await q.query(
-    `select a.id, a.canonical, a.active, array_agg(al.alias) as forms
+    `select a.id, a.canonical, a.provisional_tier, a.active, array_agg(al.alias) as forms
        from accepted_answers a join answer_aliases al on al.answer_id = a.id
-      where a.question_id = $1 group by a.id`, [questionId]);
-  return createIndex(rows.map(r => ({ id: Number(r.id), display: r.canonical, active: r.active, forms: r.forms })));
+      where a.question_id = $1 group by a.id`, [question.id]);
+  const index = createIndex(rows.map(r => ({ id: Number(r.id), display: r.canonical, active: r.active, forms: r.forms, row: r })));
+  index.plurals = question.match_plurals;
+  return index;
+}
+
+// Whether a text is, as typed, an answer to some other question: a real thing of its own
+// ("Zambia"), so not a misspelling of an answer to this one ("Gambia"). Two things are not:
+// a misspelling stored for another question's answer, and another name of the very answer the
+// text is close to here. `names` are that answer's forms in this question; where the other
+// question files the text under an answer that goes by one of them, it is the same thing
+// ("Tchaikovski" stored there for Tchaikovsky).
+export async function answersAnotherQuestion(q, questionId, norm, names = []) {
+  const { rows } = await q.query(
+    `select 1 from answer_aliases al
+      where al.alias_norm = $2 and al.question_id <> $1 and al.kind <> 'spelling'
+        and not exists (select 1 from answer_aliases same where same.answer_id = al.answer_id and same.alias_norm = any($3::text[]))
+      limit 1`, [questionId, norm, pgArray(names)]);
+  return rows.length > 0;
 }
 
 async function previousSubmission(q, { questionId, playerId, context, challengeId, raidRoundId }) {
@@ -206,25 +228,38 @@ export async function submitAnswerTx(tx, input, { scoring = null } = {}) {
     } else {
       const found = await findAnswer(tx, question, norm);
       matchedBy = found.matchedBy;
-      if (found.answer) {
-        answer = found.answer;
+      const credit = async a => {
+        answer = a;
         const tiersCfg = await config(tx, 'tiers');
         const pts = Array.isArray(table?.points) && table.points.length === 4 ? pointsTable({ points: table.points }) : pointsTable(tiersCfg);
         tier = tierFor(answer, table, tiersCfg);
         points = pts[tier];
         outcome = 'correct';
+      };
+      if (found.answer) {
+        await credit(found.answer);
       } else if (!norm || await wasRejected(tx, questionId, norm)) {
         outcome = 'incorrect';
       } else {
-        const closest = nearMisses(await loadIndex(tx, questionId), norm).map(m => ({ answerId: m.id, answer: m.display, form: m.form, distance: m.distance }));
-        const { rows: [crowd] } = await tx.query(
-          `select count(distinct player_id)::int as n from player_submissions
-            where question_id = $1 and normalized = $2 and outcome in ('incorrect', 'unrecognised') and player_id <> $3`,
-          [questionId, norm, playerId]);
-        const players = crowd.n + 1;
-        const reason = found.pending ? 'answer_pending_review' : closest.length ? 'close_to_known_answer' : players >= (vcfg.crowd_min_players ?? 3) ? 'given_by_several_players' : null;
-        if (reason) review = { reason, closest, players, pending_answer: found.pending ? { id: Number(found.pending.id), canonical: found.pending.canonical } : null };
-        outcome = review ? 'unrecognised' : 'incorrect';
+        const index = await loadIndex(tx, question);
+        const closest = nearMisses(index, norm).map(m => ({ answerId: m.id, answer: m.display, form: m.form, distance: m.distance }));
+        // Typed exactly as an answer that is waiting for review: that is what was meant.
+        const spelt = found.pending || vcfg.accept_spellings === false ? null : closeSpelling(index, norm);
+        if (spelt && !(await answersAnotherQuestion(tx, questionId, norm, formsOf(index, spelt.entry)))) {
+          await credit(spelt.entry.row);
+          matchedBy = 'spelling';
+          const counted = { answerId: spelt.entry.id, answer: spelt.entry.display, form: spelt.form, distance: spelt.distance };
+          review = { reason: 'accepted_as_spelling', closest: [counted, ...closest.filter(c => c.answerId !== counted.answerId)], players: null, pending_answer: null };
+        } else {
+          const { rows: [crowd] } = await tx.query(
+            `select count(distinct player_id)::int as n from player_submissions
+              where question_id = $1 and normalized = $2 and outcome in ('incorrect', 'unrecognised') and player_id <> $3`,
+            [questionId, norm, playerId]);
+          const players = crowd.n + 1;
+          const reason = found.pending ? 'answer_pending_review' : closest.length ? 'close_to_known_answer' : players >= (vcfg.crowd_min_players ?? 3) ? 'given_by_several_players' : null;
+          if (reason) review = { reason, closest, players, pending_answer: found.pending ? { id: Number(found.pending.id), canonical: found.pending.canonical } : null };
+          outcome = review ? 'unrecognised' : 'incorrect';
+        }
       }
     }
 

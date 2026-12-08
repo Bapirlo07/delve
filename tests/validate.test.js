@@ -1,7 +1,7 @@
 // Server-side validation and submission against a real (in-memory) Postgres.
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { createTestDb } from './helpers/db.js';
-import { createQuestion, setStatus, approveQuestion, setAnswerActive, getQuestion, QuestionBankError } from '../engine/question-bank.js';
+import { createQuestion, setStatus, approveQuestion, setAnswerActive, getQuestion, addAlias, QuestionBankError } from '../engine/question-bank.js';
 import { submitAnswer, raidRoundAnswers, ValidationError } from '../engine/validate.js';
 import { lockDailyScoring, lockRaidRoundScoring } from '../engine/rarity.js';
 import { listReviewItems, acceptAsAlias, acceptAsNewAnswer, rejectItem } from '../engine/review.js';
@@ -52,13 +52,119 @@ Deno.test('a wrong answer scores nothing and is stored', async () => {
   assertEquals(rows[0], { raw_text: 'Pluto', normalized: 'pluto', outcome: 'incorrect' });
 });
 
-Deno.test('a near miss is not accepted; it goes to review with the closest answer', async () => {
+Deno.test('a close spelling counts as its answer, with its points, and is saved for review', async () => {
   const s = await setup();
   const r = await practice(s, 'Neptun');
-  assertEquals([r.outcome, r.points], ['unrecognised', 0]);
-  assert(!('closest' in r), 'the player must not be told the answer');
+  assertEquals([r.outcome, r.tier, r.points, r.display, r.matchedBy], ['correct', 3, 100, 'Neptune', 'spelling']);
+  const { rows: [sub] } = await s.db.query('select raw_text, normalized, outcome, answer_id from player_submissions where id = $1', [r.submissionId]);
+  assertEquals([sub.raw_text, sub.normalized, sub.outcome, Number(sub.answer_id)], ['Neptun', 'neptun', 'correct', r.answerId]);
   const [item] = await listReviewItems(s.db, { kind: 'unrecognised_answer' });
-  assertEquals(item.sample_text, 'Neptun');
+  assertEquals([item.id, item.sample_text, item.payload.reason], [r.reviewId, 'Neptun', 'accepted_as_spelling']);
+  assertEquals(item.payload.closest[0], { answerId: r.answerId, answer: 'Neptune', form: 'neptune', distance: 1 });
+  // In a daily it scores like the answer itself.
+  const d = await daily(s, 'Jupitor');
+  assertEquals([d.outcome, d.display, d.points], ['correct', 'Jupiter', 10]);
+  // Counted spellings are listed after the answers that scored nothing, however often typed.
+  await practice(s, 'Neptun');
+  await practice(s, 'Heptune');
+  const listed = await listReviewItems(s.db, { kind: 'unrecognised_answer' });
+  assertEquals(listed.map(i => [i.sample_text, i.occurrences, i.payload.reason]),
+    [['Heptune', 1, 'close_to_known_answer'], ['Neptun', 2, 'accepted_as_spelling'], ['Jupitor', 1, 'accepted_as_spelling']]);
+});
+
+Deno.test('an admin can stop a spelling from counting, or keep it as a spelling', async () => {
+  const s = await setup();
+  const first = await practice(s, 'Neptun');
+  await rejectItem(s.db, first.reviewId);
+  const after = await practice(s, 'Neptun');
+  assertEquals([after.outcome, after.points, after.reviewId], ['incorrect', 0, null]);
+  // The points already given stay.
+  const { rows: [kept] } = await s.db.query('select outcome, points from player_submissions where id = $1', [first.submissionId]);
+  assertEquals(kept, { outcome: 'correct', points: 100 });
+  // Kept as a spelling, it is an exact match from then on and no longer comes to review.
+  const sat = await practice(s, 'Satrun');
+  const again = await acceptAsAlias(s.db, sat.reviewId, sat.answerId);
+  assertEquals(again.regraded, 0, 'it already counted for that answer');
+  const exact = await practice(s, 'satrun');
+  assertEquals([exact.outcome, exact.display, exact.matchedBy, exact.reviewId], ['correct', 'Saturn', 'exact', null]);
+});
+
+Deno.test('a counted spelling that turns out to be another answer takes its finds with it', async () => {
+  const db = await createTestDb();
+  const q = await createQuestion(db, { text: 'Name an Impressionist painter', category: 'entertainment', answers: [
+    { canonical: 'Monet', provisionalTier: 0 }, { canonical: 'Degas', provisionalTier: 1 }, { canonical: 'Renoir', provisionalTier: 0 }, { canonical: 'Pissarro', provisionalTier: 2 },
+    { canonical: 'Sisley', provisionalTier: 2 }, { canonical: 'Morisot', provisionalTier: 3 }, { canonical: 'Cassatt', provisionalTier: 3 }, { canonical: 'Caillebotte', provisionalTier: 3 },
+  ] });
+  await setStatus(db, q.id, 'reviewing');
+  await approveQuestion(db, q.id);
+  const go = raw => submitAnswer(db, { questionId: q.id, playerId: player(), context: 'practice', raw });
+  const [a, b] = [await go('Manet'), await go('manet')];
+  assertEquals([a.display, a.points, b.display], ['Monet', 10, 'Monet'], 'nothing says Manet is a painter of his own yet');
+  const monet = a.answerId;
+  const added = await acceptAsNewAnswer(db, a.reviewId, { tier: 1 });
+  assertEquals(added.regraded, 2);
+  const { rows } = await db.query('select answer_id, outcome, points from player_submissions where question_id = $1 order by id', [q.id]);
+  assertEquals(rows.map(r => [Number(r.answer_id), r.outcome, r.points]), [[added.answerId, 'correct', 10], [added.answerId, 'correct', 10]], 'Manet\'s finds now, with the points they scored');
+  const { rows: [left] } = await db.query(`select count(*)::int as n from player_submissions where answer_id = $1`, [monet]);
+  assertEquals(left.n, 0);
+  const later = await go('Manet');
+  assertEquals([later.display, later.matchedBy, later.points], ['Manet', 'exact', 30]);
+});
+
+Deno.test('a text close to two answers, or to none closely enough, is not counted', async () => {
+  const db = await createTestDb();
+  const q = await createQuestion(db, { text: 'Name a country in West Africa', category: 'geography', answers: ['Niger', 'Nigeria', 'Gambia', 'Ghana', 'Benin', 'Togo', 'Mali', 'Senegal'] });
+  await setStatus(db, q.id, 'reviewing');
+  await approveQuestion(db, q.id);
+  const go = raw => submitAnswer(db, { questionId: q.id, playerId: player(), context: 'practice', raw });
+  const both = await go('Nigera');
+  assertEquals([both.outcome, both.points], ['unrecognised', 0]);
+  assert(!('closest' in both), 'the player must not be told the answer');
+  const [item] = await listReviewItems(db, { kind: 'unrecognised_answer' });
+  assertEquals(item.payload.reason, 'close_to_known_answer');
+  assertEquals(item.payload.closest.map(c => c.answer).sort(), ['Niger', 'Nigeria']);
+  assertEquals((await go('Mala')).outcome, 'incorrect', 'four letters: exact only');
+  assertEquals((await go('Zambia')).outcome, 'unrecognised', 'another first letter: close, but not a spelling');
+  assertEquals((await go('Senagal')).display, 'Senegal');
+});
+
+Deno.test('an answer to another question is not a misspelling of this one', async () => {
+  const db = await createTestDb();
+  const make = async (text, answers) => {
+    const q = await createQuestion(db, { text, category: 'geography', answers });
+    await setStatus(db, q.id, 'reviewing');
+    await approveQuestion(db, q.id);
+    return q.id;
+  };
+  const nordic = await make('Name a Nordic country', ['Iceland', 'Norway', 'Sweden', 'Finland', 'Denmark', 'Greenland', 'Faroe Islands', 'Aland']);
+  const go = raw => submitAnswer(db, { questionId: nordic, playerId: player(), context: 'practice', raw });
+  assertEquals((await go('Ireland')).display, 'Iceland', 'nothing says Ireland is a thing of its own yet');
+  const north = await make('Name a country in northern Europe', ['Ireland', 'United Kingdom', 'Sweden', 'Norway', 'Estonia', 'Latvia', 'Lithuania', 'Denmark']);
+  const r = await go('Ireland');
+  assertEquals([r.outcome, r.points], ['unrecognised', 0]);
+  assertEquals((await go('Icland')).display, 'Iceland');
+  // A misspelling stored for the other question's answer is not a thing of its own.
+  const sweden = (await getQuestion(db, north)).answers.find(a => a.canonical === 'Sweden');
+  await addAlias(db, sweden.id, { text: 'Sweeden', kind: 'spelling' });
+  const sw = await go('Sweeden');
+  assertEquals([sw.outcome, sw.display, sw.matchedBy], ['correct', 'Sweden', 'spelling']);
+  // Nor is another name the other question has for the very answer it is close to here.
+  const norway = (await getQuestion(db, north)).answers.find(a => a.canonical === 'Norway');
+  await addAlias(db, norway.id, { text: 'Norwey', kind: 'alias' });
+  const no = await go('Norwey');
+  assertEquals([no.outcome, no.display, no.matchedBy], ['correct', 'Norway', 'spelling']);
+  // But a name it has for a different answer is.
+  const estonia = (await getQuestion(db, north)).answers.find(a => a.canonical === 'Estonia');
+  await addAlias(db, estonia.id, { text: 'Finlandia', kind: 'alias' });
+  assertEquals((await go('Finlandia')).outcome, 'unrecognised');
+});
+
+Deno.test('counting close spellings can be switched off', async () => {
+  const s = await setup();
+  await s.db.query(`update scoring_config set value = value || '{"accept_spellings": false}' where key = 'validation'`);
+  const r = await practice(s, 'Neptun');
+  assertEquals([r.outcome, r.points], ['unrecognised', 0]);
+  const [item] = await listReviewItems(s.db, { kind: 'unrecognised_answer' });
   assertEquals(item.payload.reason, 'close_to_known_answer');
   assertEquals(item.payload.closest[0].answer, 'Neptune');
 });
@@ -173,7 +279,9 @@ Deno.test('points per tier come from configuration and never exceed 100', async 
 
 Deno.test('admin accepts an unrecognised answer as a spelling; later and earlier answers count', async () => {
   const s = await setup();
-  const earlier = await practice(s, 'Neptun');
+  // Close to Neptune, but with another first letter: not counted as a spelling by the game.
+  const earlier = await practice(s, 'Heptune');
+  assertEquals(earlier.outcome, 'unrecognised');
   const [item] = await listReviewItems(s.db, { kind: 'unrecognised_answer' });
   const q = await getQuestion(s.db, s.questionId);
   const neptune = q.answers.find(a => a.canonical === 'Neptune');
@@ -181,7 +289,7 @@ Deno.test('admin accepts an unrecognised answer as a spelling; later and earlier
   assertEquals(r.regraded, 1);
   const { rows: [old] } = await s.db.query('select outcome, answer_id, points from player_submissions where id = $1', [earlier.submissionId]);
   assertEquals([old.outcome, Number(old.answer_id), old.points], ['correct', Number(neptune.id), 0]);
-  const later = await practice(s, 'neptun');
+  const later = await practice(s, 'heptune');
   assertEquals([later.outcome, later.display], ['correct', 'Neptune']);
   await assertRejects(() => rejectItem(s.db, item.id), QuestionBankError, 'already accepted');
 });
@@ -247,14 +355,17 @@ Deno.test('spelling variants of one answer are the same answer for lone finds', 
   // In a Raid a player answers many times a round; only their own repeat is a duplicate.
   assertEquals((await r.answer('Earth', r.ids[0])).outcome, 'duplicate');
   assertEquals((await r.answer('Saturn', r.ids[0])).outcome, 'correct');
+  // An answer given as a close spelling is that answer too.
+  assertEquals((await r.answer('Jupitor', r.ids[1])).outcome, 'correct');
+  assertEquals((await r.answer('Jupiter', r.ids[1])).outcome, 'duplicate');
 });
 
 Deno.test('accepting a Raid answer a player also gave another way that round doesn\'t count it twice', async () => {
   const s = await setup();
   const r = await raidRound(s, { players: 2 });
-  await r.answer('Neptun', r.ids[0]); // unrecognised for now
+  await r.answer('Heptune', r.ids[0]); // unrecognised for now
   await r.answer('Neptune', r.ids[0]);
-  await r.answer('Neptun', r.ids[1]);
+  await r.answer('Heptune', r.ids[1]);
   const [item] = await listReviewItems(s.db, { kind: 'unrecognised_answer' });
   const neptune = (await getQuestion(s.db, s.questionId)).answers.find(a => a.canonical === 'Neptune');
   assertEquals((await acceptAsAlias(s.db, item.id, neptune.id)).regraded, 2);
@@ -297,7 +408,7 @@ Deno.test('a daily answer must be for a question in today\'s challenge', async (
 Deno.test('a double-tapped wrong answer is counted once for review', async () => {
   const s = await setup();
   const p = player();
-  const [a, b] = await Promise.all([daily(s, 'Neptun', p), daily(s, 'Neptun', p)]);
+  const [a, b] = await Promise.all([daily(s, 'Heptune', p), daily(s, 'Heptune', p)]);
   assertEquals([a.outcome, b.outcome].sort(), ['duplicate', 'unrecognised']);
   const [item] = await listReviewItems(s.db, { kind: 'unrecognised_answer' });
   assertEquals(item.occurrences, 1);

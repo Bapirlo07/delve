@@ -11,7 +11,8 @@
 //
 // It only acts by itself in clear-cut cases, each switchable in scoring_config 'checker':
 //   auto_spelling    accept a typed answer as a spelling of a known answer, when the spelling is
-//                    one or two letters off exactly one answer AND the AI agrees with high confidence
+//                    one or two slips off exactly one answer, isn't an answer to another question,
+//                    AND the AI agrees with high confidence
 //   auto_nonsense    reject typed answers that aren't a real attempt (keyboard mashing, no letters);
 //                    rejected answers are only not raised again, nobody loses points
 //   auto_duplicates  reject a waiting question that duplicates a live one and has no more answers
@@ -27,7 +28,8 @@
 // each answer that sits clearly in the wrong tier. What it suggests for a waiting question
 // (answers to switch off or add, tier changes) an editor applies with applyCheckerFixes.
 
-import { createIndex, nearMisses, normalizeAnswer } from './match.js';
+import { createIndex, closeSpelling, formsOf, normalizeAnswer } from './match.js';
+import { answersAnotherQuestion } from './validate.js';
 import { acceptAsAlias, rejectItem } from './review.js';
 import { setStatus, addAnswersTx, detectRelated, PLAYABLE } from './question-bank.js';
 import { lowQuality } from './admin.js';
@@ -136,17 +138,13 @@ export function looksLikeNonsense(norm) {
   return false;
 }
 
-// The one known answer a typed answer is a near spelling of, or null if none or several.
+// The one known answer a typed answer is a close spelling of, or null if none or several: the
+// rule the game uses when it counts a spelling (match.js), without its first-letter rule. The
+// game has only the rule to go by; here the AI must name the same answer before anything is
+// added, so "Jokovic" can be Djokovic.
 export function spellingOf(index, norm) {
-  if (norm.replace(/\s+/g, '').length < 5 || index.forms.has(norm)) return null;
-  const near = nearMisses(index, norm, { limit: 10 }).filter(m => m.distance > 0);
-  if (!near.length) return null;
-  const best = near[0].distance;
-  const ids = new Set(near.filter(m => m.distance === best).map(m => m.id));
-  if (ids.size !== 1) return null;
-  const entry = [...index.forms.values()].find(e => e.id === near[0].id);
-  if (!entry || entry.active === false) return null;
-  return { id: entry.id, display: entry.display, distance: best };
+  const close = closeSpelling(index, norm, { anyStart: true });
+  return close ? { id: close.entry.id, display: close.entry.display, distance: close.distance } : null;
 }
 
 // ---------------------------------------------------------------- tiers from page views
@@ -286,11 +284,12 @@ Answers: ${b.q.answers.filter(a => a.active).slice(0, 400).map(a => `${a.canonic
 // ---------------------------------------------------------------- unrecognised answers
 async function checkAnswers(db, cfg, deps, out) {
   const { rows: items } = await db.query(
-    `select r.id, r.question_id, r.normalized, r.sample_text, r.occurrences, q.text, c.slug as category, q.match_plurals
+    `select r.id, r.question_id, r.normalized, r.sample_text, r.occurrences, q.text, c.slug as category, q.match_plurals,
+            case when r.payload->>'reason' = 'accepted_as_spelling' then r.payload->'closest'->0->>'answer' end as counted_as
        from question_review_queue r join questions q on q.id = r.question_id join categories c on c.id = q.category_id
        left join bot_checks b on b.target_type = 'answer' and b.target_id = r.id::text
       where r.kind = 'unrecognised_answer' and r.status = 'open'
-      order by ${UNCHECKED_FIRST}, r.occurrences desc, r.id limit 500`);
+      order by ${UNCHECKED_FIRST}, coalesce(r.payload->>'reason', '') = 'accepted_as_spelling', r.occurrences desc, r.id limit 500`);
   const prev = await previousChecks(db, 'answer', items.map(i => String(i.id)));
   // Every answer of every question with open items, in one query.
   const questionIds = [...new Set(items.map(i => i.question_id))];
@@ -322,7 +321,7 @@ async function checkAnswers(db, cfg, deps, out) {
     // import is dealt with.
     const hit = bank.get(it.question_id).index.forms.get(it.normalized);
     it.listedId = hit && hit.active === false && fromImport.has(hit.id) ? hit.id : null;
-    it.base = `${it.normalized}|${bank.get(it.question_id).version}${it.listedId ? `|import:${it.listedId}` : ''}`;
+    it.base = `${it.normalized}|${bank.get(it.question_id).version}${it.listedId ? `|import:${it.listedId}` : ''}${it.counted_as ? '|counted' : ''}`;
     const st = stateOf(prev.get(String(it.id)), it.base, { ai: !!deps.gemini });
     if (!st) continue;
     it.tries = st.tries;
@@ -366,8 +365,18 @@ async function checkAnswers(db, cfg, deps, out) {
       const missed = !!deps.gemini && !fromAi;
       const miss = missed ? afterMiss(it.tries, aiError) : null;
       let final = !!fromAi || !!miss?.final;
-      const near = spellingOf(index, it.normalized);
+      // A text that is an answer to another question is what the player meant, not a misspelling
+      // of this answer (the game doesn't count it either), unless the other question has it as
+      // another name of this very answer. Then the rule points at nothing.
+      const answerElsewhere = answerId => {
+        const entry = [...index.forms.values()].find(e => e.id === answerId);
+        return answersAnotherQuestion(db, it.question_id, it.normalized, entry ? formsOf(index, entry) : []);
+      };
+      const close = spellingOf(index, it.normalized);
+      const elsewhere = !!close && await answerElsewhere(close.id);
+      const near = elsewhere ? null : close;
       const details = { near: near ? { answerId: near.id, answer: near.display, distance: near.distance } : null, ai: fromAi };
+      if (elsewhere) details.elsewhere = { answerId: close.id, answer: close.display };
       if (missed) Object.assign(details, { tries: miss.tries, aiError });
       const noAi = !missed ? 'No AI check ran.'
         : miss.final ? `The AI gave no verdict after ${MAX_TRIES} tries.`
@@ -398,7 +407,14 @@ async function checkAnswers(db, cfg, deps, out) {
       } else if (fromAi) {
         verdict = fromAi.verdict; confidence = fromAi.confidence; summary = fromAi.reason;
         const target = fromAi.answerId ? answers.find(a => Number(a.id) === fromAi.answerId) : null;
-        if (verdict === 'spelling' && target) {
+        const taken = verdict === 'spelling' && target
+          && (close?.id === Number(target.id) ? elsewhere : await answerElsewhere(Number(target.id)));
+        if (taken) {
+          // For an editor to decide, and not one of the spellings accepted several at a time.
+          verdict = 'unsure'; confidence = 'low';
+          details.elsewhere = { answerId: Number(target.id), answer: target.canonical };
+          summary = `The AI calls it a spelling of “${target.canonical}”, but it is an answer to another question, so it may be what the player meant. The AI said: ${fromAi.reason}`;
+        } else if (verdict === 'spelling' && target) {
           details.suggestedAnswerId = Number(target.id);
           details.suggestedAnswer = target.canonical;
           summary = `Looks like a spelling of “${target.canonical}”. ${fromAi.reason}`;
@@ -414,9 +430,18 @@ async function checkAnswers(db, cfg, deps, out) {
         }
       } else if (near) {
         verdict = 'spelling'; confidence = 'medium'; details.suggestedAnswerId = near.id; details.suggestedAnswer = near.display;
-        summary = `${near.distance === 1 ? 'One letter' : 'Two letters'} off “${near.display}”. ${noAi} So it wasn't accepted automatically.`;
+        summary = `${near.distance === 1 ? 'One slip' : 'Two slips'} from “${near.display}”. ${noAi} So it wasn't added as a spelling automatically.`;
+      } else if (elsewhere) {
+        summary = `${noAi} It is ${close.distance === 1 ? 'one slip' : 'two slips'} from “${close.display}”, but it is an answer to another question, so it is probably what the player meant.`;
       } else {
-        summary = `${noAi} It isn't close to a known answer.`;
+        summary = `${noAi} It isn't a close spelling of one known answer.`;
+      }
+      // The game gives players this answer for it now; ones who typed it before it did, or
+      // while spellings were switched off, got nothing. Said first, so a verdict of "not
+      // correct" is read as a reason to stop that.
+      if (it.counted_as) {
+        details.countedAs = it.counted_as;
+        summary = `The game now counts this as “${it.counted_as}”. ${summary}`;
       }
       await saveCheck(db, { type: 'answer', id, fingerprint: `${it.base}|${final ? 'final' : 'rules'}`, verdict, confidence, summary, details, acted, model });
       if (missed && !final) out.answers.retried++;

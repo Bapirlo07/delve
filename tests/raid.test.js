@@ -170,6 +170,26 @@ Deno.test('correct scores, wrong costs a heart, your own repeat costs nothing; e
   assertEquals(theirs.round.yours.map(a => [a.answer, a.outcome]), [['not even close', 'incorrect'], [answers[1], 'correct']]);
 });
 
+Deno.test('a misspelt answer scores as its answer and costs no heart; given again, however spelled, it is a repeat', async () => {
+  const db = await setup();
+  const r = await started(db, 1);
+  const st = await open(db, r);
+  const answers = await answersOf(db, st.round.questionId);
+  const slip = s => s.slice(0, 1) + s.slice(2); // its second letter left out
+  let res = await takeTurn(db, r, st, slip(answers[1])); // host: Silver, misspelt
+  assertEquals([res.result.outcome, res.result.answer, res.result.tier, res.result.points, res.result.lives], ['correct', answers[1], 1, 30, 3]);
+  res = await takeTurn(db, r, res.state, slip(answers[3])); // P1: a Relic, misspelt
+  assertEquals([res.result.outcome, res.result.answer, res.result.points, res.result.lives], ['correct', answers[3], 100, 3]);
+  res = await takeTurn(db, r, res.state, answers[1]); // host: the same answer, spelled right this time
+  assertEquals([res.result.outcome, res.result.repeat, res.result.points, res.result.lives], ['duplicate', true, 0, 3]);
+  res = await takeTurn(db, r, res.state, slip(answers[7])); // P1: another Relic, past the round's 100 points
+  assertEquals([res.result.outcome, res.result.points, res.result.lives], ['correct', 0, 3]);
+  assertEquals([byName(res.state).Host.lives, byName(res.state).P1.lives], [3, 3]);
+  // Each counted spelling is in Review for an editor, like in the daily.
+  const { rows } = await db.query(`select payload->>'reason' as reason from question_review_queue where kind = 'unrecognised_answer' order by id`);
+  assertEquals(rows.map(x => x.reason), ['accepted_as_spelling', 'accepted_as_spelling', 'accepted_as_spelling']);
+});
+
 Deno.test('at most 100 points a round per player', async () => {
   const db = await setup();
   const r = await started(db, 1);
