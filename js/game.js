@@ -72,7 +72,8 @@
     const m = matcher();
     if (!m) return null;
     // An answer to another built-in question is what the player meant, not a misspelling here.
-    const known = n => PROMPTS.some(o => o.id !== p.id && indexOf(o).forms.has(n));
+    // (A matcher still cached from before it had this helper goes without the check.)
+    const known = m.answersElsewhere && m.answersElsewhere(() => PROMPTS.filter(o => o.id !== p.id).map(indexOf));
     const r = m.lookup(indexOf(p), raw, { known });
     return r.entry ? { display: r.entry.display, tier: r.entry.tier } : null;
   }

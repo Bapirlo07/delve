@@ -146,7 +146,7 @@ const ACTIONS = {
   dayAnswers: ['editor', (db, b) => dayAnswers(db, day(b.day))],
   raidActivity: ['editor', db => raidActivity(db)],
   gameSettings: ['editor', db => gameSettings(db)],
-  setGameSettings: ['admin', (db, b, { actor }) => setGameSettings(db, { daily: b.daily, raid: b.raid }, { actor })],
+  setGameSettings: ['admin', (db, b, { actor }) => setGameSettings(db, { daily: b.daily, raid: b.raid, answers: b.answers }, { actor })],
 
   checkerOverview: ['editor', (db, b, { deps }) => checkerOverview(db, { instant: !!deps.startChecker })],
   setCheckerConfig: ['admin', (db, b, { actor }) => setCheckerConfig(db, b.config && typeof b.config === 'object' ? b.config : {}, { actor })],

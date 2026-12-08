@@ -236,13 +236,19 @@ export const SETTING_LIMITS = {
   },
 };
 
+// Switches for how answers are checked (scoring_config 'validation'), each on unless set to false.
+//   accept_spellings  a misspelt answer that is clearly one answer counts as it (engine/validate.js)
+export const ANSWER_SWITCHES = ['accept_spellings'];
+
 export async function gameSettings(db) {
   const daily = await dailyConfig(db);
   const raid = await raidConfig(db);
+  const { rows: [validation] } = await db.query(`select value from scoring_config where key = 'validation'`);
   const pickKeys = (obj, keys) => Object.fromEntries(keys.map(k => [k, obj[k]]));
   return {
     daily: { ...pickKeys(daily, Object.keys(SETTING_LIMITS.daily)), difficulty_mix: daily.difficulty_mix },
     raid: pickKeys(raid, Object.keys(SETTING_LIMITS.raid)),
+    answers: Object.fromEntries(ANSWER_SWITCHES.map(k => [k, validation?.value?.[k] !== false])),
     // Shown, not changed here: the game is built around this many daily prompts, and it counts
     // days by the player's own date, so moving the reset hour would split days.
     fixed: { questions: daily.questions, reset_utc_hour: daily.reset_utc_hour },
@@ -256,6 +262,7 @@ const LABELS = {
   rounds: 'Rounds', seconds: 'Round time', turn_seconds: 'Turn time', lives: 'Hearts', min_players: 'Fewest players',
   max_players: 'Most players', lone_find_bonus: 'Lone find bonus', countdown_seconds: 'Countdown',
   reveal_seconds: 'Results time', lobby_minutes: 'Lobby wait', idle_minutes: 'Idle time',
+  accept_spellings: 'Count close spellings',
 };
 
 function cleanGroup(patch, limits) {
@@ -274,11 +281,25 @@ function cleanGroup(patch, limits) {
   return clean;
 }
 
+function cleanSwitches(patch) {
+  const clean = {};
+  if (patch == null) return clean;
+  if (typeof patch !== 'object' || Array.isArray(patch)) throw new GameAdminError('bad_request', 'Send the settings as an object');
+  for (const [k, v] of Object.entries(patch)) {
+    if (!ANSWER_SWITCHES.includes(k)) continue;
+    if (typeof v !== 'boolean') throw new GameAdminError('bad_request', `${LABELS[k] || k} must be on or off`);
+    clean[k] = v;
+  }
+  return clean;
+}
+
 // Changes only what's sent. Daily rules apply to days scheduled from now on (days already made
-// keep their questions); Raid settings to Raids that start from now on.
-export async function setGameSettings(db, { daily, raid } = {}, { actor = null } = {}) {
+// keep their questions); Raid settings to Raids that start from now on; answer switches to
+// answers given from now on.
+export async function setGameSettings(db, { daily, raid, answers } = {}, { actor = null } = {}) {
   const d = cleanGroup(daily, SETTING_LIMITS.daily);
   const r = cleanGroup(raid, SETTING_LIMITS.raid);
+  const a = cleanSwitches(answers);
   const current = await gameSettings(db);
   if (daily && Object.hasOwn(daily, 'difficulty_mix')) {
     const mix = daily.difficulty_mix;
@@ -291,16 +312,16 @@ export async function setGameSettings(db, { daily, raid } = {}, { actor = null }
   }
   const players = { ...current.raid, ...r };
   if (players.max_players < players.min_players) throw new GameAdminError('bad_request', 'Most players can\'t be fewer than fewest players');
-  if (!Object.keys(d).length && !Object.keys(r).length) throw new GameAdminError('bad_request', 'Nothing to change');
+  if (!Object.keys(d).length && !Object.keys(r).length && !Object.keys(a).length) throw new GameAdminError('bad_request', 'Nothing to change');
   return db.transaction(async tx => {
-    for (const [key, patch] of [['daily', d], ['raid', r]]) {
+    for (const [key, patch] of [['daily', d], ['raid', r], ['validation', a]]) {
       if (!Object.keys(patch).length) continue;
       await tx.query(`insert into scoring_config (key, value) values ($1, '{}') on conflict (key) do nothing`, [key]);
       await tx.query('update scoring_config set value = value || $2 where key = $1', [key, JSON.stringify(patch)]);
     }
     await tx.query(
       `insert into admin_actions (actor_id, action, target_type, target_id, details) values ($1, 'set_game_settings', 'settings', null, $2)`,
-      [actor, JSON.stringify({ ...(Object.keys(d).length ? { daily: d } : {}), ...(Object.keys(r).length ? { raid: r } : {}) })]);
+      [actor, JSON.stringify({ ...(Object.keys(d).length ? { daily: d } : {}), ...(Object.keys(r).length ? { raid: r } : {}), ...(Object.keys(a).length ? { answers: a } : {}) })]);
     return gameSettings(tx);
   });
 }

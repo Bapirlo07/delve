@@ -14,9 +14,11 @@ export { normalizeAnswer, displayName };
 const MIN_PLURAL_WORD = 4;
 
 // The singular of a typed plural ("beagles" -> "beagle"), for exact lookup only.
-// One direction only: a typed singular is never stretched into a stored plural, because that
-// would let typos through ("Venu" -> "Venus", "Wale" -> "Wales"). Where a plural is the usual
-// answer ("lungs"), store it as a form. Short words and Latin-looking endings are left alone.
+// One direction only: a typed singular is never stretched into a stored plural here, so this
+// step stays an exact lookup and says nothing about typos. A missing last letter is a spelling
+// slip, judged by closeSpelling() and its limits ("Uranu" counts as Uranus, "Wale" is too short
+// to be Wales). Where a plural is the usual answer ("lungs"), store it as a form. Short words
+// and Latin-looking endings are left alone.
 export function singularCandidates(norm) {
   const words = norm.split(' ');
   const last = words[words.length - 1];
@@ -109,9 +111,25 @@ export function editDistance(a, b, max = Infinity) {
 const lettersIn = s => s.length - (s.split(' ').length - 1);
 // Doubled letters written once: "mississippi" and "missisipi" both become "misisipi".
 const undoubled = s => s.replace(/(.)\1+/g, '$1');
-// The words of a name that are numbers: digits anywhere, Roman numerals after the first word.
-const numberWords = s => s.split(' ').filter((w, i) => /\d/.test(w) || (i > 0 && /^[ivx]+$/.test(w))).join(' ');
+const ROMAN = /^(?=.)m{0,3}(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})$/;
+const NUMBER_NAME = /^(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(thir|four|fif|six|seven|eigh|nine)teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)$/;
+// The words of a name that are numbers: digits anywhere, Roman numerals of any size after the
+// first word ("Super Bowl LII"; a first word like "Li" or "Xi" is a name).
+const numerals = s => s.split(' ').filter((w, i) => /\d/.test(w) || (i > 0 && ROMAN.test(w))).join(' ');
+// Numbers written out ("Apollo Eleven", "The Sixth Sense").
+const numberNames = s => s.split(' ').filter(w => NUMBER_NAME.test(w)).join(' ');
 const pluralOf = (a, b) => a === `${b}s` || a === `${b}es`;
+
+// Starts that sound alike or hide a silent letter, as [one way to write it, another]. Writing
+// one for the other is one slip, and the only way the first letter may differ: "Kolombia",
+// "Faraoh", "Zenon", "Shopin", "Jokovic" (Djokovic). C and G only where they sound that way.
+const SOUND_ALIKE = [
+  'f ph', 'k c(?![eiy])', 's c(?=[eiy])', 'k q', 'k qu', 'k ch', 'sh ch', 'j g(?=[eiy])', 'j y', 'z x',
+  'j dj', 'ch tch', 's ts', 's ps', 'n kn', 'n gn', 'n pn', 'r wr',
+].flatMap(pair => {
+  const [a, b] = pair.split(' ').map(start => new RegExp(`^${start}`));
+  return [[a, b], [b, a]];
+});
 
 // Slips a spelling may have: none under five letters, one up to eight, two from nine. The
 // shorter of the two texts decides, so "Australia" is never two slips from "Austria".
@@ -128,36 +146,68 @@ function slips(typed, form, max) {
   return Math.min(d, 1 + editDistance(undoubled(typed), undoubled(form), max - 1));
 }
 
+// Every stored form of one answer, normalised.
+export function formsOf(index, entry) {
+  const out = [];
+  for (const [form, e] of index.forms) if (e === entry) out.push(form);
+  return out;
+}
+
 // The one answer a typed text is a close spelling of: { entry, form, distance }, or null.
 // It counts as that answer, so the rules are the ones that keep a different real thing from
 // passing as a misspelling:
-//   - few slips for the length (slipsAllowed), and the first letter right: "Zambia" is not
-//     "Gambia", "Darth" is not "Earth"
-//   - numbers exactly as stored: "Henry VII" is not "Henry VIII", "Apollo 12" is not "Apollo 11"
+//   - few slips for the length (slipsAllowed)
+//   - the first letter right, or a start that sounds like it (SOUND_ALIKE), which is one slip:
+//     "Zambia" is not "Gambia", "Darth" is not "Earth", but "Kolombia" is "Colombia"
+//   - numbers exactly as stored: "Henry VII" is not "Henry VIII", "Apollo 12" is not "Apollo 11".
+//     A number typed as a word is that number ("Apollo Seven" is not "Apollo Eleven"); a
+//     misspelt one is a slip like any other ("Sevn Samurai")
 //   - closest to one answer only: "Nigera" is one slip from Niger and from Nigeria, so neither.
 //     An answer still waiting for review counts here, and is never the one chosen
-//   - known(norm) says the text is itself an answer somewhere else (another question): then it
-//     is what the player meant, not a misspelling
+//   - known(norm, names) says the text is itself an answer somewhere else (another question),
+//     and not as another name of this very answer, whose forms are `names`: then it is what
+//     the player meant, not a misspelling
 // Where the question has plurals switched off, a final "s" more or less is not a slip either.
-export function closeSpelling(index, norm, { known } = {}) {
+// anyStart drops the first-letter rule, for a caller with a second opinion of its own (the
+// question checker, which only acts when the AI names the same answer).
+export function closeSpelling(index, norm, { known, anyStart = false } = {}) {
   if (!norm || index.forms.has(norm) || lettersIn(norm) < 5) return null;
-  const numbers = numberWords(norm);
+  const numbers = numerals(norm);
+  const named = numberNames(norm);
+  // The sound-alike starts this text could stand for: [letters it spends on its own start, the other start].
+  const starts = SOUND_ALIKE.flatMap(([typed, stored]) => { const m = norm.match(typed); return m ? [[m[0].length, stored]] : []; });
   let best = null;
   const owners = new Set();
   for (const [form, entry] of index.forms) {
-    if (form[0] !== norm[0]) continue;
+    const sameStart = form[0] === norm[0];
+    if (!sameStart && !anyStart && !starts.length) continue;
     const allowed = slipsAllowed(norm, form);
-    if (!allowed || numberWords(form) !== numbers) continue;
+    if (!allowed || numerals(form) !== numbers || (named && numberNames(form) !== named)) continue;
     if (index.plurals === false && (pluralOf(norm, form) || pluralOf(form, norm))) continue;
-    const distance = slips(norm, form, allowed);
+    let distance = sameStart || anyStart ? slips(norm, form, allowed) : allowed + 1;
+    if (!sameStart) {
+      for (const [cut, stored] of starts) {
+        const m = form.match(stored);
+        if (m) distance = Math.min(distance, 1 + slips(norm.slice(cut), form.slice(m[0].length), allowed - 1));
+      }
+    }
     if (distance > allowed || (best && distance > best.distance)) continue;
     if (!best || distance < best.distance) { best = { entry, form, distance }; owners.clear(); }
     owners.add(entry);
   }
   if (!best || owners.size !== 1 || best.entry.active === false) return null;
-  if (known && known(norm)) return null;
+  if (known && known(norm, formsOf(index, best.entry))) return null;
   return best;
 }
+
+// A `known` for closeSpelling where the other questions are at hand as indexes (the game
+// without a server): whether a text is an answer to one of them. others() returns them. Not
+// when it is filed there under the very answer it is close to here ("Tchaikovski" stored for
+// Tchaikovsky in another question): that is the same thing, written another way.
+export const answersElsewhere = others => (norm, names) => others().some(other => {
+  const owner = other.forms.get(norm);
+  return !!owner && !names.some(name => other.forms.get(name) === owner);
+});
 
 // Stored forms close to what was typed, for an admin reviewing an answer: wider than
 // closeSpelling(), which decides what counts.

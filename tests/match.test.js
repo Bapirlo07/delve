@@ -1,6 +1,6 @@
 // The matcher shared by the server and the game.
 import { assertEquals } from '@std/assert';
-import { indexFromTiers, createIndex, lookup, nearMisses, singularCandidates, editDistance, closeSpelling } from '../engine/match.js';
+import { indexFromTiers, createIndex, lookup, nearMisses, singularCandidates, editDistance, closeSpelling, answersElsewhere } from '../engine/match.js';
 
 const PLANETS = indexFromTiers(['earth|terra,mars,jupiter,saturn', 'venus', 'mercury,uranus,neptune', '']);
 const COUNTRIES = indexFromTiers([
@@ -76,6 +76,35 @@ Deno.test('what is not a misspelling: short words, a wrong first letter, differe
   assertEquals(hit(index, 'Australa'), 'Australia');
 });
 
+Deno.test('a first letter may differ only where the start sounds alike, and that is the one slip', () => {
+  const index = indexFromTiers(['Colombia,Pharaoh,Xenon,Chopin,Djokovic,Tchaikovsky,Yugoslavia,Georgia,Qatar,Cyprus,Psychology,Wrestling,Gambia', '', '', '']);
+  for (const [typed, want] of [
+    ['Kolombia', 'Colombia'], ['Faraoh', 'Pharaoh'], ['Zenon', 'Xenon'], ['Shopin', 'Chopin'], ['Jokovic', 'Djokovic'], ['Chaikovsky', 'Tchaikovsky'],
+    ['Jugoslavia', 'Yugoslavia'], ['Jeorgia', 'Georgia'], ['Katar', 'Qatar'], ['Syprus', 'Cyprus'], ['Sychology', 'Psychology'], ['Restling', 'Wrestling'],
+  ]) assertEquals(hit(index, typed), want, typed);
+  assertEquals(hit(index, 'Kolumbia'), null, 'the start already is the one slip eight letters allow');
+  assertEquals(hit(index, 'Chaikovski'), 'Tchaikovsky', 'a long name allows one more');
+  assertEquals(hit(index, 'Solombia'), null, 'a hard C is not an S');
+  assertEquals(hit(index, 'Jambia'), null, 'a hard G is not a J');
+  assertEquals(hit(index, 'Zambia'), null, 'and any other first letter is another word');
+  // The question checker drops the first-letter rule: it never acts on the rule alone.
+  assertEquals(closeSpelling(index, 'holombia'), null);
+  assertEquals(closeSpelling(index, 'holombia', { anyStart: true }).entry.display, 'Colombia');
+  assertEquals(closeSpelling(index, 'jokovic', { anyStart: true }).entry.display, 'Djokovic');
+});
+
+Deno.test('numbers are exact: Roman numerals of any size, and numbers written as words', () => {
+  const index = indexFromTiers(['Super Bowl LI,Apollo Eleven,Seven Samurai,Richard III', '', '', '']);
+  assertEquals(hit(index, 'Super Bowl LII'), null, 'another Super Bowl');
+  assertEquals(hit(index, 'Super Bowl XLI'), null);
+  assertEquals(hit(index, 'Super Bol LI'), 'Super Bowl LI', 'a slip in the letters, the number as stored');
+  assertEquals(hit(index, 'Richard II'), null);
+  assertEquals(hit(index, 'Apollo Seven'), null, 'a number typed as a word is that number');
+  assertEquals(hit(index, 'Apolo Eleven'), 'Apollo Eleven');
+  assertEquals(hit(index, 'Apollo Elevn'), 'Apollo Eleven', 'a misspelt number word is a slip like any other');
+  assertEquals(hit(index, 'Sevn Samurai'), 'Seven Samurai');
+});
+
 Deno.test('a text equally close to two answers is neither', () => {
   assertEquals(hit(COUNTRIES, 'Nigera'), null, 'one slip from Niger and from Nigeria');
   assertEquals(hit(COUNTRIES, 'Nigerr'), 'Niger', 'a doubled letter: one slip from Niger, two from Nigeria');
@@ -94,6 +123,20 @@ Deno.test('a text that is an answer somewhere else is not a misspelling here', (
   assertEquals(lookup(index, 'Manet', { known }).entry, null);
   assertEquals(lookup(index, 'Icland', { known }).entry.display, 'Iceland');
   assertEquals(closeSpelling(index, 'ireland').entry.display, 'Iceland', 'without the other questions it is one slip away');
+});
+
+Deno.test('an answer to another question is refused, unless it is this answer by another name there', () => {
+  const here = indexFromTiers(['Tchaikovsky,Monet,Iceland', '', '', '']);
+  const others = [
+    indexFromTiers(['Pyotr Ilyich Tchaikovsky|Tchaikovsky|Tchaikovski,Manet', '', '', '']),
+    indexFromTiers(['Ireland,Norway', '', '', '']),
+  ];
+  // What the game without a server passes: the other built-in questions.
+  const known = answersElsewhere(() => others);
+  assertEquals(lookup(here, 'Manet', { known }).entry, null, 'a painter of his own');
+  assertEquals(lookup(here, 'Ireland', { known }).entry, null);
+  assertEquals(lookup(here, 'Tchaikovski', { known }).entry.display, 'Tchaikovsky', 'the same composer, as the other question writes him');
+  assertEquals(lookup(here, 'Icland', { known }).entry.display, 'Iceland');
 });
 
 Deno.test('spelling can be switched off for an index', () => {

@@ -64,6 +64,12 @@ Deno.test('a close spelling counts as its answer, with its points, and is saved 
   // In a daily it scores like the answer itself.
   const d = await daily(s, 'Jupitor');
   assertEquals([d.outcome, d.display, d.points], ['correct', 'Jupiter', 10]);
+  // Counted spellings are listed after the answers that scored nothing, however often typed.
+  await practice(s, 'Neptun');
+  await practice(s, 'Heptune');
+  const listed = await listReviewItems(s.db, { kind: 'unrecognised_answer' });
+  assertEquals(listed.map(i => [i.sample_text, i.occurrences, i.payload.reason]),
+    [['Heptune', 1, 'close_to_known_answer'], ['Neptun', 2, 'accepted_as_spelling'], ['Jupitor', 1, 'accepted_as_spelling']]);
 });
 
 Deno.test('an admin can stop a spelling from counting, or keep it as a spelling', async () => {
@@ -77,9 +83,32 @@ Deno.test('an admin can stop a spelling from counting, or keep it as a spelling'
   assertEquals(kept, { outcome: 'correct', points: 100 });
   // Kept as a spelling, it is an exact match from then on and no longer comes to review.
   const sat = await practice(s, 'Satrun');
-  await acceptAsAlias(s.db, sat.reviewId, sat.answerId);
+  const again = await acceptAsAlias(s.db, sat.reviewId, sat.answerId);
+  assertEquals(again.regraded, 0, 'it already counted for that answer');
   const exact = await practice(s, 'satrun');
   assertEquals([exact.outcome, exact.display, exact.matchedBy, exact.reviewId], ['correct', 'Saturn', 'exact', null]);
+});
+
+Deno.test('a counted spelling that turns out to be another answer takes its finds with it', async () => {
+  const db = await createTestDb();
+  const q = await createQuestion(db, { text: 'Name an Impressionist painter', category: 'entertainment', answers: [
+    { canonical: 'Monet', provisionalTier: 0 }, { canonical: 'Degas', provisionalTier: 1 }, { canonical: 'Renoir', provisionalTier: 0 }, { canonical: 'Pissarro', provisionalTier: 2 },
+    { canonical: 'Sisley', provisionalTier: 2 }, { canonical: 'Morisot', provisionalTier: 3 }, { canonical: 'Cassatt', provisionalTier: 3 }, { canonical: 'Caillebotte', provisionalTier: 3 },
+  ] });
+  await setStatus(db, q.id, 'reviewing');
+  await approveQuestion(db, q.id);
+  const go = raw => submitAnswer(db, { questionId: q.id, playerId: player(), context: 'practice', raw });
+  const [a, b] = [await go('Manet'), await go('manet')];
+  assertEquals([a.display, a.points, b.display], ['Monet', 10, 'Monet'], 'nothing says Manet is a painter of his own yet');
+  const monet = a.answerId;
+  const added = await acceptAsNewAnswer(db, a.reviewId, { tier: 1 });
+  assertEquals(added.regraded, 2);
+  const { rows } = await db.query('select answer_id, outcome, points from player_submissions where question_id = $1 order by id', [q.id]);
+  assertEquals(rows.map(r => [Number(r.answer_id), r.outcome, r.points]), [[added.answerId, 'correct', 10], [added.answerId, 'correct', 10]], 'Manet\'s finds now, with the points they scored');
+  const { rows: [left] } = await db.query(`select count(*)::int as n from player_submissions where answer_id = $1`, [monet]);
+  assertEquals(left.n, 0);
+  const later = await go('Manet');
+  assertEquals([later.display, later.matchedBy, later.points], ['Manet', 'exact', 30]);
 });
 
 Deno.test('a text close to two answers, or to none closely enough, is not counted', async () => {
@@ -119,6 +148,15 @@ Deno.test('an answer to another question is not a misspelling of this one', asyn
   await addAlias(db, sweden.id, { text: 'Sweeden', kind: 'spelling' });
   const sw = await go('Sweeden');
   assertEquals([sw.outcome, sw.display, sw.matchedBy], ['correct', 'Sweden', 'spelling']);
+  // Nor is another name the other question has for the very answer it is close to here.
+  const norway = (await getQuestion(db, north)).answers.find(a => a.canonical === 'Norway');
+  await addAlias(db, norway.id, { text: 'Norwey', kind: 'alias' });
+  const no = await go('Norwey');
+  assertEquals([no.outcome, no.display, no.matchedBy], ['correct', 'Norway', 'spelling']);
+  // But a name it has for a different answer is.
+  const estonia = (await getQuestion(db, north)).answers.find(a => a.canonical === 'Estonia');
+  await addAlias(db, estonia.id, { text: 'Finlandia', kind: 'alias' });
+  assertEquals((await go('Finlandia')).outcome, 'unrecognised');
 });
 
 Deno.test('counting close spellings can be switched off', async () => {

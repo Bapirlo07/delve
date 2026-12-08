@@ -321,3 +321,20 @@ Deno.test('game settings: editors look, admins change them within their ranges',
   }
   assertEquals((await s.ok(s.editor, 'gameSettings')).fixed, { questions: 7, reset_utc_hour: 0 });
 });
+
+Deno.test('game settings: counting close spellings is on until an admin switches it off', async () => {
+  const s = await setup();
+  assertEquals((await s.ok(s.editor, 'gameSettings')).answers, { accept_spellings: true });
+  assertEquals((await s.call(s.editor, 'setGameSettings', { answers: { accept_spellings: false } })).status, 403);
+  const bad = await s.call(s.admin, 'setGameSettings', { answers: { accept_spellings: 'no' } });
+  assertEquals(bad.status, 400);
+  assert(bad.body.error.message.includes('Count close spellings must be on or off'), bad.body.error.message);
+
+  const off = await s.ok(s.admin, 'setGameSettings', { answers: { accept_spellings: false } });
+  assertEquals(off.answers, { accept_spellings: false });
+  const { rows: [cfg] } = await s.db.query(`select value from scoring_config where key = 'validation'`);
+  assertEquals([cfg.value.accept_spellings, cfg.value.max_answer_length], [false, 80], 'the other answer settings stay');
+  const { rows: [log] } = await s.db.query(`select details from admin_actions where action = 'set_game_settings' order by id desc limit 1`);
+  assertEquals(log.details, { answers: { accept_spellings: false } });
+  assertEquals((await s.ok(s.admin, 'setGameSettings', { answers: { accept_spellings: true }, raid: { lives: 4 } })).answers, { accept_spellings: true });
+});

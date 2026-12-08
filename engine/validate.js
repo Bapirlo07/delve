@@ -7,7 +7,8 @@
 //   4. see whether it is a close spelling of exactly one answer (match.js, closeSpelling): then
 //      it counts as that answer, and is saved for admin review so a spelling that should not
 //      count can be stopped. Not if an admin rejected that text before, and not if the text is
-//      itself an answer to another question: then it is what the player meant
+//      itself an answer to another question (unless it is another name of this very answer
+//      there): then it is what the player meant
 //   5. otherwise it scores nothing. It is "unrecognised" (saved for admin review) when it is
 //      close to a known answer, matches an answer still waiting for review, or several
 //      different players have typed it; else it is plain "incorrect"
@@ -15,7 +16,7 @@
 // AI is never involved.
 
 import { normalizeAnswer } from './normalize.js';
-import { createIndex, nearMisses, closeSpelling, singularCandidates } from './match.js';
+import { createIndex, nearMisses, closeSpelling, formsOf, singularCandidates } from './match.js';
 import { PLAYABLE } from './question-bank.js';
 import { scoringFor, pointsTable } from './rarity.js';
 
@@ -74,10 +75,17 @@ async function loadIndex(q, question) {
 }
 
 // Whether a text is, as typed, an answer to some other question: a real thing of its own
-// ("Zambia"), so not a misspelling of an answer to this one ("Gambia"). A misspelling stored
-// for another question's answer is not a thing of its own.
-async function answersAnotherQuestion(q, questionId, norm) {
-  const { rows } = await q.query(`select 1 from answer_aliases where alias_norm = $2 and question_id <> $1 and kind <> 'spelling' limit 1`, [questionId, norm]);
+// ("Zambia"), so not a misspelling of an answer to this one ("Gambia"). Two things are not:
+// a misspelling stored for another question's answer, and another name of the very answer the
+// text is close to here. `names` are that answer's forms in this question; where the other
+// question files the text under an answer that goes by one of them, it is the same thing
+// ("Tchaikovski" stored there for Tchaikovsky).
+export async function answersAnotherQuestion(q, questionId, norm, names = []) {
+  const { rows } = await q.query(
+    `select 1 from answer_aliases al
+      where al.alias_norm = $2 and al.question_id <> $1 and al.kind <> 'spelling'
+        and not exists (select 1 from answer_aliases same where same.answer_id = al.answer_id and same.alias_norm = any($3::text[]))
+      limit 1`, [questionId, norm, pgArray(names)]);
   return rows.length > 0;
 }
 
@@ -237,7 +245,7 @@ export async function submitAnswerTx(tx, input, { scoring = null } = {}) {
         const closest = nearMisses(index, norm).map(m => ({ answerId: m.id, answer: m.display, form: m.form, distance: m.distance }));
         // Typed exactly as an answer that is waiting for review: that is what was meant.
         const spelt = found.pending || vcfg.accept_spellings === false ? null : closeSpelling(index, norm);
-        if (spelt && !(await answersAnotherQuestion(tx, questionId, norm))) {
+        if (spelt && !(await answersAnotherQuestion(tx, questionId, norm, formsOf(index, spelt.entry)))) {
           await credit(spelt.entry.row);
           matchedBy = 'spelling';
           const counted = { answerId: spelt.entry.id, answer: spelt.entry.display, form: spelt.form, distance: spelt.distance };

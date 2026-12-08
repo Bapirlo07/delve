@@ -7,6 +7,10 @@
 // Accepting re-labels past submissions of that text as correct for that answer, so rarity
 // statistics include them. Points already awarded are not changed; scoring stays as it was
 // when those players played.
+// An item can also be a spelling the game counted (payload.reason 'accepted_as_spelling'):
+// those players already have their points. Accepting it as a spelling of that answer keeps it;
+// accepting it as another answer, or a new one, moves their finds to that answer; rejecting
+// it stops it counting.
 
 import { addAnswersTx, QuestionBankError } from './question-bank.js';
 
@@ -35,7 +39,8 @@ export async function listReviewItems(db, { kind = null, status = 'open', questi
                               or (r.kind = 'generated_question' and b.target_type = 'question' and b.target_id = r.question_id::text)
                               or (r.kind = 'reported_question' and b.target_type = 'health' and b.target_id = r.question_id::text)
       ${where.length ? 'where ' + where.join(' and ') : ''}
-      order by r.occurrences desc, r.created_at, r.id limit ${add(lim)} offset ${add(off)}`, params);
+      order by coalesce(r.payload->>'reason', '') = 'accepted_as_spelling', r.occurrences desc, r.created_at, r.id
+      limit ${add(lim)} offset ${add(off)}`, params);
   return rows;
 }
 
@@ -51,18 +56,22 @@ async function close(tx, item, status, actor) {
   await tx.query(`update question_review_queue set status = $2, resolved_at = now(), resolved_by = $3 where id = $1`, [item.id, status, actor || null]);
 }
 
-// Re-labels earlier unmatched submissions of this text as correct for the answer. In a Raid a
-// player answers many times a round: if they also gave that answer in the same round, this one
-// becomes their repeat (a duplicate), so the find isn't counted twice.
+// Re-labels earlier submissions of this text as correct for the answer: the unmatched ones,
+// and ones the game counted as a close spelling of a different answer, which move to this one
+// with the points they scored. In a Raid a player answers many times a round: if they also gave
+// that answer in the same round, this one becomes their repeat (a duplicate), so the find isn't
+// counted twice. Returns how many now count for the answer that didn't before.
 async function regrade(tx, item, answerId) {
   const { rows } = await tx.query(
     `update player_submissions s set answer_id = $3,
             outcome = case when s.context = 'raid' and exists (
                         select 1 from player_submissions o
-                         where o.raid_round_id = s.raid_round_id and o.player_id = s.player_id
+                         where o.raid_round_id = s.raid_round_id and o.player_id = s.player_id and o.id <> s.id
                            and o.answer_id = $3 and o.outcome = 'correct')
                       then 'duplicate'::submission_outcome else 'correct'::submission_outcome end
-      where s.question_id = $1 and s.normalized = $2 and s.outcome in ('incorrect', 'unrecognised') returning s.id`,
+      where s.question_id = $1 and s.normalized = $2
+        and (s.outcome in ('incorrect', 'unrecognised') or (s.outcome = 'correct' and s.answer_id is distinct from $3))
+      returning s.id`,
     [item.question_id, item.normalized, answerId]);
   return rows.length;
 }
