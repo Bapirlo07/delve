@@ -39,10 +39,7 @@
   function mulberry32(a) {
     return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   }
-  function shuffle(arr, rnd = Math.random) {
-    for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; }
-    return arr;
-  }
+  const shuffle = Deal.shuffle;
 
   // ---------- answer matching ----------
   const SMALL = new Set(['and', 'of', 'the', 'in', 'on', 'a', 'an', 'to', 'for', 'with', 'du', 'de', 'la', 'af', 'van', 'von', 'der', 'di', 'del']);
@@ -129,18 +126,20 @@
     const rnd = mulberry32((dayNum() * 2654435761) >>> 0);
     return shuffle(PROMPTS.slice(), rnd).slice(0, ROUND);
   }
-  async function practicePrompts() {
-    let pool = PROMPTS.slice();
+  // An endless delve draws on the built-in bank and the prompts of past days (data/pool.json),
+  // each question once (Deal.distinct), in a random order (Deal.order): see js/deal.js. The
+  // list carries the pool, to deal from again when a long run has asked them all.
+  async function endlessPrompts() {
+    const all = PROMPTS.slice();
     try {
       const data = await fetchJSON('data/pool.json');
-      const extra = (data.prompts || []).filter(validPrompt);
-      const ids = new Set(pool.map(p => p.id));
-      extra.forEach(p => { if (!ids.has(p.id)) { ids.add(p.id); pool.push(p); } });
+      const ids = new Set(all.map(p => p.id));
+      (data.prompts || []).filter(validPrompt).forEach(p => { if (!ids.has(p.id)) { ids.add(p.id); all.push(p); } });
     } catch { /* bank only */ }
-    const seen = store.get('seen', {});
-    const unseen = shuffle(pool.filter(p => !seen[p.id]));
-    const old = pool.filter(p => seen[p.id]).sort((a, b) => seen[a.id] - seen[b.id]);
-    return unseen.concat(old).slice(0, ROUND);
+    const pool = Deal.distinct(all);
+    const list = Deal.order(pool, store.get('seen', {}));
+    list.pool = pool;
+    return list;
   }
   function markSeen(id) {
     const seen = store.get('seen', {});
@@ -151,24 +150,34 @@
   }
 
   // ---------- odometer ----------
+  // A counter of `digits` wheels. A number too long for them gets more (an endless delve goes
+  // past 999 steps), and they go again when it no longer needs them.
   function Odometer(el, digits) {
     el.innerHTML = '';
     const strips = [];
-    for (let i = 0; i < digits; i++) {
-      const d = document.createElement('span');
-      d.className = 'd';
-      const s = document.createElement('span');
-      s.className = 'strip';
-      for (let n = 0; n < 10; n++) { const c = document.createElement('span'); c.textContent = n; s.appendChild(c); }
-      d.appendChild(s); el.appendChild(d); strips.push({ d, s });
-    }
+    let least = digits;
+    const fit = n => {
+      while (strips.length < n) {
+        const d = document.createElement('span');
+        d.className = 'd';
+        const s = document.createElement('span');
+        s.className = 'strip';
+        for (let k = 0; k < 10; k++) { const c = document.createElement('span'); c.textContent = k; s.appendChild(c); }
+        d.appendChild(s); el.prepend(d); strips.unshift({ d, s });
+      }
+      while (strips.length > n) strips.shift().d.remove();
+    };
+    fit(digits);
     let current = -1;
     return {
+      // Makes room for a number up front, so the counter keeps its width while it runs up to it.
+      size(max) { least = Math.max(digits, String(Math.round(max)).length); current = -1; },
       set(v) {
         v = Math.max(0, Math.round(v));
         if (v === current) return;
         current = v;
-        const str = String(v).padStart(digits, '0');
+        fit(Math.max(least, String(v).length));
+        const str = String(v).padStart(strips.length, '0');
         const lead = str.length - String(v).length;
         strips.forEach((o, i) => {
           o.s.style.transform = `translateY(${-Number(str[i]) * 10}%)`;
@@ -213,9 +222,11 @@
 
   // Each layer of the dungeon has its own colour, which the panel's edge, the HUD and the pills pick up.
   const LAYER_COLOURS = ['#e8915a', '#9fb4ff', '#5fd39a', '#ff6a3d', '#b08cff'];
-  function setLayerHud(depth) {
+  // dungeon: how many dungeons lie above this one (an endless delve below the dragon).
+  function setLayerHud(depth, dungeon = 0) {
     const li = Scene.layerIndex(depth);
-    ui.hudLayer.textContent = li < 0 ? 'The Surface' : Scene.LAYERS[li].name;
+    const name = li < 0 ? 'The Surface' : Scene.LAYERS[li].name;
+    ui.hudLayer.textContent = dungeon ? `Dungeon ${dungeon + 1} · ${name}` : name;
     $('#app').style.setProperty('--layer', li < 0 ? 'var(--amber)' : LAYER_COLOURS[li] || 'var(--amber)');
   }
   function floatText(text, cls = '') {
@@ -228,11 +239,14 @@
     ui.floatLayer.appendChild(el);
     setTimeout(() => el.remove(), 1600);
   }
-  function flash() { retrigger(ui.flash, 'go'); }
+  function flash() { ui.flash.classList.remove('dark'); retrigger(ui.flash, 'go'); }
 
-  async function slab(layerIdx, brief = false) {
+  // The stone that drops in with the name of a layer. words: { small, name } to say something
+  // else on it (a new dungeon of an endless delve).
+  async function slab(layerIdx, brief = false, words = null) {
     const L = Scene.LAYERS[layerIdx];
-    ui.slabName.textContent = L.name;
+    $('#slabSmall').textContent = words ? words.small : 'You enter';
+    ui.slabName.textContent = words ? words.name : L.name;
     ui.slab.dataset.layer = layerIdx;
     if (settings.reducedMotion) {
       retrigger(ui.slab, 'show');
@@ -268,7 +282,8 @@
   $('#tierList').innerHTML = TIERS.map(t => `<li>${Pix.icon(t.id)}<b class="t-${t.id}">${t.name}</b><span>+${t.pts} steps</span></li>`).join('');
 
   // ---------- stats ----------
-  function stats() { return Object.assign({ best: 0, played: 0, streak: 0, lastDaily: null }, store.get('stats', {})); }
+  // best: the deepest delve of 7 prompts. endless: the deepest endless delve, which has no floor.
+  function stats() { return Object.assign({ best: 0, played: 0, streak: 0, lastDaily: null, endless: 0 }, store.get('stats', {})); }
   function refreshHome() {
     const s = stats();
     $('#statBest').textContent = s.best;
@@ -280,10 +295,33 @@
     $('#statPlayed').textContent = s.played;
     const rec = store.get('daily.' + today, null) || (s.lastDaily && s.lastDaily > today ? store.get('daily.' + s.lastDaily, null) : null);
     $('#dailySub').textContent = rec ? `Done · ${rec.depth} steps · See your result` : `7 prompts · ${SECONDS} seconds each`;
+    $('#endlessSub').textContent = s.endless ? `Your deepest · ${s.endless} steps` : 'Random prompts, no end';
   }
 
   // ---------- run ----------
+  // kind: 'daily' (7 prompts) or 'endless' (prompts until the player ends it).
   let run = null;
+
+  // An endless delve goes on below the dragon: every Scene.MAX steps is one dungeon, and the
+  // next lies under it. dungeon: how many lie above a depth. at: how deep into its own it is.
+  // (A daily delve ends at the dragon at the latest, Scene.MAX steps down.)
+  function place(kind, depth) {
+    const dungeon = kind === 'endless' ? Math.floor(depth / Scene.MAX) : 0;
+    return { dungeon, at: depth - dungeon * Scene.MAX };
+  }
+  // The finds of a run as marks on the stairs of the dungeon it ended in.
+  function marksOf(rec) {
+    const end = place(rec.kind, rec.depth);
+    const marks = [];
+    let d = 0;
+    rec.results.forEach((r, i) => {
+      d += r.pts;
+      const here = place(rec.kind, d);
+      if (r.pts && here.dungeon === end.dungeon) marks.push({ d: here.at, tier: r.tier, i });
+    });
+    return marks;
+  }
+  const promptLabel = (kind, i) => (kind === 'endless' ? `Prompt ${i + 1}` : `Prompt ${i + 1} of ${ROUND}`);
 
   async function startRun(kind) {
     Sfx.unlock();
@@ -293,9 +331,9 @@
       const rec = store.get('daily.' + dayKey(), null);
       if (rec) { showRecord(rec, 'daily'); return; }
     }
-    const btns = [$('#btnDaily'), $('#btnPractice')];
+    const btns = [$('#btnDaily'), $('#btnEndless')];
     btns.forEach(b => b.setAttribute('aria-busy', 'true'));
-    const promptsPromise = kind === 'daily' ? dailyPrompts() : practicePrompts();
+    const promptsPromise = kind === 'daily' ? dailyPrompts() : endlessPrompts();
     let cancelStart;
     const cancelled = new Promise(resolve => { cancelStart = () => resolve({ cancelled: true }); });
     run = { kind, prompts: [], i: 0, depth: 0, results: [], cancelled: false, timer: null, phase: 'intro', cancelStart };
@@ -311,7 +349,7 @@
     ui.input.value = '';
     ui.input.disabled = true;
     $('#btnDescend').disabled = true;
-    ui.promptNum.textContent = `Prompt 1 of ${ROUND}`;
+    ui.promptNum.textContent = promptLabel(kind, 0);
     setCandle(1);
 
     Sfx.gate();
@@ -326,6 +364,7 @@
       return;
     }
     me.prompts = result.prompts;
+    me.pool = result.prompts.pool;
     if (kind === 'daily') {
       // The day this run belongs to: the server's when online, the device's otherwise.
       const key = me.prompts.daily ? me.prompts.daily.day : dayKey();
@@ -374,7 +413,7 @@
     const p = run.prompts[run.i];
     run.phase = 'answer';
     ui.play.classList.remove('entering');
-    ui.promptNum.textContent = `Prompt ${run.i + 1} of ${ROUND}`;
+    ui.promptNum.textContent = promptLabel(run.kind, run.i);
     ui.promptText.textContent = p.q;
     ui.tablet.classList.remove('empty');
     retrigger(ui.tablet, 'in');
@@ -444,20 +483,14 @@
       floatText(`+${pts}`, 't-' + TIERS[tier].id);
       const from = run.depth;
       run.depth += pts;
-      let lastLayer = Scene.layerIndex(from);
-      await Scene.descend(from, run.depth, {
-        onStep: k => { if (k % 2 === 0) Sfx.step(); },
-        onProgress: d => {
-          hudOdo.set(d);
-          const li = Scene.layerIndex(d);
-          if (li !== lastLayer) { lastLayer = li; setLayerHud(d); }
-        },
-      });
+      await walkDown(me, from, run.depth);
       if (me.cancelled) return;
       hudOdo.set(run.depth);
-      Scene.addMarker(run.depth, tier);
-      const newLayer = Scene.layerIndex(run.depth);
-      if (newLayer > Scene.layerIndex(from)) await slab(newLayer);
+      const was = place(run.kind, from), now = place(run.kind, run.depth);
+      Scene.addMarker(now.at, tier);
+      const newLayer = Scene.layerIndex(now.at);
+      // A new dungeon has had its own stone already.
+      if (newLayer > (now.dungeon > was.dungeon ? 0 : Scene.layerIndex(was.at))) await slab(newLayer);
     } else {
       ui.input.classList.add('bad');
       retrigger(ui.input, 'shake');
@@ -466,18 +499,72 @@
       await wait(500);
     }
     if (me.cancelled) return;
-    const last = run.i === ROUND - 1;
+    const endless = run.kind === 'endless';
+    const last = !endless && run.i === ROUND - 1;
     const cont = document.createElement('button');
     cont.className = 'btn btn-main btn-continue';
     cont.innerHTML = `${last ? 'See how deep you went' : 'Next prompt'} <kbd>Enter</kbd>`;
     cont.addEventListener('click', () => {
+      if (run !== me || me.phase !== 'reveal') return; // a button left over from a run that is over
       Sfx.click();
-      if (last) finishRun();
-      else { run.i++; loadPrompt(); }
+      if (last) { finishRun(); return; }
+      run.i++;
+      // Every question asked: deal them all again, in a new order.
+      if (run.i >= run.prompts.length) run.prompts = run.prompts.concat(Deal.order(run.pool, store.get('seen', {})));
+      loadPrompt();
     });
     ui.reveal.appendChild(cont);
+    if (endless) {
+      // An endless delve stops when the player says so, and keeps what it found.
+      const end = document.createElement('button');
+      end.className = 'btn btn-quiet btn-continue';
+      end.textContent = 'End delve';
+      end.addEventListener('click', () => { if (run === me && me.phase === 'reveal') { Sfx.click(); finishRun(); } });
+      ui.reveal.appendChild(end);
+    }
     cont.focus({ preventScroll: true });
-    cont.scrollIntoView({ block: 'nearest', behavior: settings.reducedMotion ? 'auto' : 'smooth' });
+    (endless ? ui.reveal.lastChild : cont).scrollIntoView({ block: 'nearest', behavior: settings.reducedMotion ? 'auto' : 'smooth' });
+  }
+
+  // Walks the delver down from one depth to another, counting the steps. An endless delve can
+  // reach the floor on the way: the delver comes down to the dragon, and the stairs go on at the
+  // top of the dungeon below it.
+  async function walkDown(me, from, to) {
+    let { dungeon, at } = place(me.kind, from);
+    let layer = Scene.layerIndex(at);
+    const steps = {
+      onStep: k => { if (k % 2 === 0) Sfx.step(); },
+      onProgress: d => {
+        hudOdo.set(dungeon * Scene.MAX + d);
+        const li = Scene.layerIndex(d);
+        if (li !== layer) { layer = li; setLayerHud(d, dungeon); }
+      },
+    };
+    while (place(me.kind, to).dungeon > dungeon) {
+      await Scene.descend(at, Scene.MAX, steps);
+      if (me.cancelled) return;
+      await wait(settings.reducedMotion ? 300 : 900); // the dragon opens an eye
+      if (me.cancelled) return;
+      dungeon++; at = 0; layer = 0;
+      await nextDungeon(me, dungeon);
+      if (me.cancelled) return;
+    }
+    const end = to - dungeon * Scene.MAX;
+    if (end > at) await Scene.descend(at, end, steps);
+  }
+
+  // The change to the dungeon below: the view goes dark, and comes back at the top of its stairs.
+  async function nextDungeon(me, dungeon) {
+    if (!settings.reducedMotion) {
+      ui.flash.classList.remove('go');
+      retrigger(ui.flash, 'dark');
+      await wait(420);
+      if (me.cancelled) return;
+    }
+    Scene.showDepth(0, [], { below: true, snap: true });
+    hudOdo.set(dungeon * Scene.MAX);
+    setLayerHud(0, dungeon);
+    await slab(0, false, { small: 'Past the dragon', name: `Dungeon ${dungeon + 1}` });
   }
 
   async function serverJudge(p, raw) {
@@ -547,12 +634,18 @@
     ui.reveal.innerHTML = finds.length ? `${head}<p class="rare-h">Rarest finds</p><div class="cards">${cards}</div>` : head;
   }
 
-  function finishRun() {
+  // early: an endless delve ended from the Leave dialog, perhaps in the middle of a prompt or of
+  // the walk down. Whatever was still playing stops, and the dungeon is shown as the run left it.
+  function finishRun(early = false) {
+    clearInterval(run.timer);
+    if (early) run.cancelled = true;
     const key = run.day ? run.day.day : dayKey();
     const rec = { date: key, n: run.day ? run.day.n : dayNum() + 1, kind: run.kind, depth: run.depth, results: run.results, online: !!run.day };
     const s = stats();
     s.played += 1;
-    s.best = Math.max(s.best, run.depth);
+    // An endless delve has no floor, so it keeps a record of its own.
+    if (run.kind === 'endless') s.endless = Math.max(s.endless, run.depth);
+    else s.best = Math.max(s.best, run.depth);
     if (run.kind === 'daily') {
       // Only a day after the last one counted moves the streak. A day already counted, or an
       // earlier one (the server's day can trail the device's around midnight), leaves it alone.
@@ -565,37 +658,40 @@
     store.set('stats', s);
     Sfx.finish();
     run.phase = 'done';
-    showRecord(rec, run.kind, true);
+    showRecord(rec, run.kind, !early);
   }
 
   function showRecord(rec, kind, fresh = false) {
     run = run && run.phase === 'done' ? run : null;
+    // The dungeon the run ended in, and how deep into it. The map and the stairs show that one.
+    const { dungeon, at } = place(rec.kind, rec.depth);
+    const marks = marksOf(rec);
     if (!fresh) {
-      let d = 0;
-      const marks = [];
-      rec.results.forEach(r => { d += r.pts; if (r.pts) marks.push({ d, tier: r.tier }); });
-      Scene.showDepth(rec.depth, marks);
+      Scene.showDepth(at, marks, { below: dungeon > 0 });
       hudOdo.set(rec.depth);
     }
-    setLayerHud(rec.depth);
-    $('#resKind').textContent = kind === 'daily' ? `Today's delve · #${rec.n}` : 'Practice delve';
-    const li = Scene.layerIndex(rec.depth);
-    $('#resLayer').textContent = rec.depth >= Scene.MAX
+    setLayerHud(at, dungeon);
+    const asked = rec.results.length;
+    $('#resKind').textContent = kind === 'daily' ? `Today's delve · #${rec.n}` : `Endless delve · ${asked} ${asked === 1 ? 'prompt' : 'prompts'}`;
+    const layer = Scene.LAYERS[Scene.layerIndex(at)].name;
+    $('#resLayer').textContent = kind === 'daily' && rec.depth >= Scene.MAX
       ? 'You reached the deep vault floor. The dragon is awake.'
-      : rec.depth === 0 ? 'You never left the cellar stairs.' : `You reached ${Scene.LAYERS[li].name}.`;
+      : rec.depth === 0 ? 'You never left the cellar stairs.'
+      : dungeon ? `You passed ${dungeon === 1 ? 'the dragon' : `${dungeon} dragons`} and reached ${layer} of dungeon ${dungeon + 1}.`
+      : `You reached ${layer}.`;
 
     const map = $('#minimap');
     let html = '';
     Scene.LAYERS.forEach((L, i) => {
       html += `<div class="band b${i}" style="top:${(L.from / Scene.MAX) * 100}%;height:${((L.to - L.from) / Scene.MAX) * 100}%"></div>`;
     });
-    let acc = 0;
-    rec.results.forEach((r, i) => {
-      acc += r.pts;
-      if (r.pts) html += `<i class="mark t-${TIERS[r.tier].id}" style="top:${(acc / Scene.MAX) * 100}%;left:${i % 2 ? 62 : 22}%"></i>`;
+    marks.forEach(m => {
+      html += `<i class="mark t-${TIERS[m.tier].id}" style="top:${(m.d / Scene.MAX) * 100}%;left:${m.i % 2 ? 62 : 22}%"></i>`;
     });
-    html += `<i class="you-mark" style="top:${Math.min(100, (rec.depth / Scene.MAX) * 100)}%">${Pix.icon('torch')}</i>`;
+    html += `<i class="you-mark" style="top:${Math.min(100, (at / Scene.MAX) * 100)}%">${Pix.icon('torch')}</i>`;
     map.innerHTML = html;
+    // A long run: the map keeps its size beside the list instead of stretching with it.
+    $('#screenResults .res-body').classList.toggle('long', asked > ROUND);
 
     $('#resList').innerHTML = rec.results.map(r => {
       const id = r.tier >= 0 ? TIERS[r.tier].id : 'miss';
@@ -608,6 +704,7 @@
     }).join('');
 
     show('results');
+    resOdo.size(rec.depth);
     resOdo.set(0);
     if (settings.reducedMotion) resOdo.set(rec.depth);
     else {
@@ -625,17 +722,21 @@
   let lastRecord = null;
 
   function shareText(rec) {
-    const marks = rec.results.map(r => (r.tier < 0 ? '·' : 'CSGR'[r.tier])).join(' ');
-    const li = Scene.layerIndex(rec.depth);
-    const head = rec.kind === 'daily' ? `Delve #${rec.n}` : 'Delve (practice)';
-    return `${head}: ${rec.depth} steps, ${Scene.LAYERS[li].name}\n${marks}\n${location.origin}${location.pathname}`;
+    // One letter a prompt, ten to a line: an endless delve can be long.
+    const marks = rec.results.map(r => (r.tier < 0 ? '·' : 'CSGR'[r.tier]));
+    const rows = [];
+    for (let i = 0; i < marks.length; i += 10) rows.push(marks.slice(i, i + 10).join(' '));
+    const { dungeon, at } = place(rec.kind, rec.depth);
+    const where = `${dungeon ? `dungeon ${dungeon + 1}, ` : ''}${Scene.LAYERS[Scene.layerIndex(at)].name}`;
+    const head = rec.kind === 'daily' ? `Delve #${rec.n}` : 'Delve (endless)';
+    return `${head}: ${rec.depth} steps, ${where}\n${rows.join('\n')}\n${location.origin}${location.pathname}`;
   }
 
   function goHome() {
     if (window.DelveRaid) window.DelveRaid.close();
     if (run) { run.cancelled = true; run.cancelStart(); clearInterval(run.timer); }
     ui.play.classList.remove('entering', 'showing-reveal');
-    [$('#btnDaily'), $('#btnPractice')].forEach(b => b.removeAttribute('aria-busy'));
+    [$('#btnDaily'), $('#btnEndless')].forEach(b => b.removeAttribute('aria-busy'));
     run = null;
     Scene.home();
     hudOdo.set(0);
@@ -646,8 +747,8 @@
 
   // ---------- events ----------
   $('#btnDaily').addEventListener('click', () => { Sfx.click(); startRun('daily'); });
-  $('#btnPractice').addEventListener('click', () => { Sfx.click(); startRun('practice'); });
-  $('#btnAgain').addEventListener('click', () => { Sfx.click(); startRun('practice'); });
+  $('#btnEndless').addEventListener('click', () => { Sfx.click(); startRun('endless'); });
+  $('#btnAgain').addEventListener('click', () => { Sfx.click(); startRun('endless'); });
   $('#btnHome').addEventListener('click', () => { Sfx.click(); goHome(); });
   $('#btnRaid').addEventListener('click', () => { Sfx.click(); Sfx.unlock(); window.DelveRaid.open(); });
   $('#btnHow').addEventListener('click', () => $('#dlgHow').showModal());
@@ -670,7 +771,12 @@
   });
   $('#dlgForget').addEventListener('close', () => { if ($('#dlgForget').returnValue === 'delete') forgetMe(); });
   $('#btnLeave').addEventListener('click', () => leaveDialog('delve'));
-  $('#dlgLeave').addEventListener('close', () => { if ($('#dlgLeave').returnValue === 'leave') goHome(); });
+  $('#dlgLeave').addEventListener('close', () => {
+    if ($('#dlgLeave').returnValue !== 'leave') return;
+    // What the dialog offered: an answer that came in while it was open doesn't change that.
+    if (leaveEnds && endsWithResult()) finishRun(true);
+    else goHome();
+  });
   $('#btnShare').addEventListener('click', async () => {
     if (!lastRecord) return;
     const text = shareText(lastRecord);
@@ -702,12 +808,23 @@
     if (e.key === 'Escape' && run && !ui.play.hidden && !$('#dlgLeave').open) { e.preventDefault(); leaveDialog('delve'); }
   });
 
+  // Leaving an endless delve that has answered something ends it with its result. A daily delve
+  // that is left is lost, and so is an endless one before its first answer.
+  const endsWithResult = () => !!run && run.kind === 'endless' && run.phase !== 'done' && run.results.length > 0;
+  let leaveEnds = false;
+
   // The leave dialog, worded for a delve or a Raid.
   function leaveDialog(kind) {
     const raid = kind === 'raid';
-    $('#dlgLeaveTitle').textContent = raid ? 'Leave this Raid?' : 'Leave this delve?';
-    $('#dlgLeaveText').textContent = raid ? 'You can rejoin with the room code while the Raid lasts.' : 'Your progress on this run will be lost.';
+    const ends = leaveEnds = !raid && endsWithResult();
+    $('#dlgLeaveTitle').textContent = raid ? 'Leave this Raid?' : ends ? 'End this delve?' : 'Leave this delve?';
+    $('#dlgLeaveText').textContent = raid ? 'You can rejoin with the room code while the Raid lasts.'
+      : ends ? 'It stops here, and you see how deep you went.'
+      : run && run.kind === 'endless' ? 'You haven\'t answered a prompt yet.' : 'Your progress on this run will be lost.';
     $('#dlgLeaveStay').textContent = raid ? 'Keep raiding' : 'Keep delving';
+    $('#dlgLeaveGo').textContent = ends ? 'End delve' : 'Leave';
+    // Closing the dialog with Escape leaves the value of the last time it was answered.
+    $('#dlgLeave').returnValue = '';
     $('#dlgLeave').showModal();
   }
 
