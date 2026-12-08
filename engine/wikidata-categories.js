@@ -1,4 +1,6 @@
 // Wikidata lists used for questions. Shared by the daily generator and the database import.
+// The import takes every list; the daily generator, used when there is no database, only those
+// named in DIRECT_KEYS at the end of this file.
 //
 // Page views rank answers well only for long lists where knowledge really varies. Topics most
 // people know almost completely (countries, capitals, US states) live in the hand-ranked bank,
@@ -24,10 +26,11 @@
 //               pattern needs another look
 //   minAnswers  optional: fewer usable answers than this and the list is skipped (default 25)
 //   difficulty  optional: 1 easy (most people can name several), 2 medium (most can name one or
-//               two), 3 hard (many can name none). Used when the question is first created; an
-//               editor can change it afterwards. Without it, a list with many well-known answers
-//               counts as easy, which is every long list, so the daily's mix of easy, medium and
-//               hard questions needs lists that say when they are not.
+//               two), 3 hard (many can name none). Set when the question is created, and once
+//               more when the list is given a different difficulty; a change an editor makes in
+//               between, or made before lists stated one, stands. Without it, a list with many well-known answers counts as easy,
+//               which is every long list, so the daily's mix of easy, medium and hard questions
+//               needs lists that say when they are not.
 //
 // Wikidata ids used: P31 instance of, P279 subclass of, P39 position held, P166 award received,
 // P272 production company, P1086 atomic number, P106 occupation, P118 league, P175 performer,
@@ -54,6 +57,9 @@
 //   currencies, discontinued software.
 // - People with an occupation include anyone famous who also did it (Pelé is a composer). An
 //   identifier that only the real ones have (an ATP player ID, a national team) works better.
+// - The built-in bank (js/questions.js) may already ask it. Its questions are ranked by hand and
+//   stay; a list with the same question could not be approved next to it (Greek gods), or would
+//   put the question in the game twice (moons).
 //
 // How well known an item is: the number of Wikipedias and sister projects with a page on it.
 // Two ways to ask for "at least n", and which one a list uses matters:
@@ -172,7 +178,6 @@ export const CATEGORIES = [
   { key: 'astronauts', q: 'Name an astronaut', category: 'science', difficulty: 2, where: people('Q11631', 28), surnames: true, articleNames: true, known: ['Neil Armstrong', 'Buzz Aldrin', 'Yuri Gagarin', 'Valentina Tereshkova'] },
   { key: 'nobel-medicine', q: 'Name a winner of the Nobel Prize in Physiology or Medicine', category: 'science', difficulty: 3, where: '?item wdt:P166 wd:Q80061.', surnames: true, articleNames: true, known: ['Alexander Fleming', 'Ivan Pavlov', 'Robert Koch', 'James Watson'] },
   { key: 'fields-medal', q: 'Name a winner of the Fields Medal', category: 'science', difficulty: 3, where: '?item wdt:P166 wd:Q28835.', surnames: true, articleNames: true, known: ['Terence Tao', 'Grigori Perelman', 'Maryam Mirzakhani', 'Cédric Villani'] },
-  { key: 'moons', q: 'Name a moon in the Solar System', category: 'science', difficulty: 2, where: `?item wdt:P31/wdt:P279* wd:Q2537; ${sitelinks(35)}`, known: ['Moon', 'Europa', 'Titan', 'Ganymede'] },
 
   // Geography
   { key: 'us-national-parks', q: 'Name a national park in the United States', category: 'geography', difficulty: 2, where: '?item wdt:P31 wd:Q34918903.', trimPatterns: [/\s+National Park( and Preserve)?$/i], known: ['Yellowstone', 'Yosemite', 'Grand Canyon', 'Zion'] },
@@ -213,7 +218,6 @@ export const CATEGORIES = [
   // Filed as an Egyptian deity, or worshipped in the ancient Egyptian religion (Horus is a "war
   // deity"). Not people: Julius Caesar was worshipped there too.
   { key: 'egyptian-gods', q: 'Name an ancient Egyptian god or goddess', category: 'history', difficulty: 2, where: '{ ?item wdt:P31 wd:Q146083 } UNION { ?item wdt:P1049 wd:Q447131 } FILTER NOT EXISTS { ?item wdt:P31 wd:Q5 }', known: ['Ra', 'Anubis', 'Osiris', 'Isis'] },
-  { key: 'greek-gods', q: 'Name a Greek god or goddess', category: 'history', difficulty: 1, where: `?item wdt:P31/wdt:P279* wd:Q22989102; ${sitelinks(25)}`, known: ['Zeus', 'Poseidon', 'Hades', 'Athena'] },
   { key: 'pirates', q: 'Name a pirate', category: 'history', difficulty: 3, where: people('Q10729326', 20), articleNames: true, known: ['Blackbeard', 'William Kidd', 'Anne Bonny', 'Henry Morgan'] },
   { key: 'nobel-economics', q: 'Name a winner of the Nobel Prize in Economics', category: 'history', difficulty: 3, where: '?item wdt:P166 wd:Q47170.', surnames: true, articleNames: true, known: ['Milton Friedman', 'Paul Krugman', 'John Nash', 'Daniel Kahneman'] },
   { key: 'revolutions', q: 'Name a revolution', category: 'history', difficulty: 2, where: `?item wdt:P31 wd:Q10931; ${sitelinks(40)}`, former: true, known: ['French Revolution', 'Russian Revolution', 'American Revolution', 'Cuban Revolution'] },
@@ -284,3 +288,15 @@ export const CATEGORIES = [
 ];
 
 export const categoryByKey = key => CATEGORIES.find(c => c.key === key);
+
+// The lists the daily generator uses when there is no database (tools/generate-daily.mjs).
+// Nothing reviews a list on that path: what Wikidata returns goes to players as it is. So it
+// keeps to the lists that were played that way before there was a database. The others reach
+// players only through the import and an admin's approval, which is where an answer that does
+// not belong (a taco among the sandwiches) is switched off.
+export const DIRECT_KEYS = [
+  'elements', 'dog-breeds', 'cat-breeds', 'constellations', 'japan-prefectures', 'pixar-films', 'nobel-physics',
+  'us-presidents', 'uk-prime-ministers', 'roman-emperors', 'volcanoes', 'programming-languages', 'nobel-literature',
+  'nobel-peace', 'nobel-chemistry', 'best-picture', 'popes', 'ghibli-films', 'rivers', 'football-clubs', 'operating-systems',
+];
+export const DIRECT = CATEGORIES.filter(c => DIRECT_KEYS.includes(c.key));

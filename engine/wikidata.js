@@ -15,6 +15,10 @@ export const WIKIPEDIA_API = 'https://en.wikipedia.org/w/api.php';
 export const SOURCE_LICENSE = 'CC0 1.0 (Wikidata data and Wikimedia page view counts)';
 export const SOURCE_ATTRIBUTION = 'Wikidata contributors; page views from the Wikimedia Foundation';
 export const DEFAULT_MIN_ANSWERS = 25;
+// How long a cached response is used. Less than the week between scheduled imports: at a week,
+// a run could find last week's responses a few minutes short of expiring and import the same
+// answers again without asking Wikidata.
+export const CACHE_TTL_MS = 5 * 864e5;
 // Languages whose names count as English ones. "mul" is Wikidata's label for every language at
 // once: names that are written the same everywhere (film titles, people, brands) are moved there
 // and the English label is removed, so an item can have no English label and still have a name.
@@ -111,7 +115,7 @@ export function createClient({
   maxRetries = 5,
   timeoutMs = 60_000,
   cache = null,
-  cacheTtlMs = 7 * 864e5,
+  cacheTtlMs = CACHE_TTL_MS,
   sleep = ms => new Promise(r => setTimeout(r, ms)),
   now = () => Date.now(),
   log = () => {},
@@ -261,12 +265,15 @@ export const cleanName = s => String(s).replace(/\s*\([^)]*\)\s*/g, ' ').replace
 // Latin letters plus digits, punctuation, symbols ("C++", "Ke$ha") and combining marks.
 const LATIN = /^[\p{Script=Latin}\p{N}\p{P}\p{S}\p{Zs}\p{Mn}'’-]+$/u;
 const MAX_NAME = 40;
+// The answer box takes 48 characters (index.html, js/raid.js): a longer name cannot be typed.
+const MAX_TYPED = 48;
 
-// Why an entity's label is not usable as an answer, or null if it is.
-export function unsuitableReason(label) {
+// Why an entity's label is not usable as an answer, or null if it is. With anyLength, a name
+// is not refused for being long.
+export function unsuitableReason(label, { anyLength = false } = {}) {
   if (!label) return 'empty label';
   if (/^Q\d+$/.test(label)) return 'no English label';
-  if (label.length > MAX_NAME) return 'name too long';
+  if (!anyLength && label.length > MAX_NAME) return 'name too long';
   if (!/\p{L}/u.test(label)) return 'no letters';
   if (!LATIN.test(label)) return 'not in Latin script';
   if (/^(list of|category:|template:)/i.test(label)) return 'not an entity';
@@ -285,6 +292,24 @@ function usableAlias(alias, labelNorm) {
 // Wikipedia starts with a capital; without it, the name gets the casing other answers have.
 const sentenceStart = t => (/^\p{Lu}[^\p{Lu}]*$/u.test(t) ? t.charAt(0).toLowerCase() + t.slice(1) : t);
 
+// A name short enough to show for an item whose own name is too long. In order: the name with
+// the list's own ending removed ("... International Airport"); another of its names that is the
+// start of the full one, which is the name without its title or subtitle ("Robert Gascoyne-Cecil"
+// for the 3rd Marquess of Salisbury); the longest of its other names, which says most. Null if
+// none fits.
+function shorterName(full, alts, def) {
+  const fits = n => n.length >= 3 && !unsuitableReason(n) && !def.excludeLabel?.test(n);
+  const cut = [];
+  if (def.dropSuffix && full.endsWith(def.dropSuffix)) cut.push(full.slice(0, -def.dropSuffix.length).trim());
+  for (const pattern of def.trimPatterns || []) cut.push(full.replace(pattern, '').trim());
+  const trimmed = cut.find(n => n !== full && fits(n));
+  if (trimmed) return trimmed;
+  const longestFirst = (a, b) => b.length - a.length || a.localeCompare(b);
+  const others = alts.filter(a => fits(a) && usableAlias(a, '')).sort(longestFirst);
+  const typed = normalizeAnswer(full);
+  return others.find(a => typed.startsWith(`${normalizeAnswer(a)} `)) || others[0] || null;
+}
+
 // Turns raw query rows into candidate answers and a list of what was dropped and why.
 export function cleanRows(rows, def = {}) {
   const kept = new Map();
@@ -297,14 +322,25 @@ export function cleanRows(rows, def = {}) {
     // Lists with articleNames take the name from the English Wikipedia article and keep the
     // label as another name: Wikidata often labels a species with its scientific name
     // ("Carcharhinus leucas"), and the article has the one people know ("Bull shark").
-    const label = displayName(def.articleNames ? sentenceStart(cleanName(r.title)) : cleanName(r.label));
-    const why = unsuitableReason(label) || (def.excludeLabel?.test(label) ? 'excluded by category rule' : null);
+    const full = displayName(def.articleNames ? sentenceStart(cleanName(r.title)) : cleanName(r.label));
+    const alts = (def.articleNames ? [r.label, ...r.alts] : r.alts).map(a => displayName(cleanName(a)));
+    const excluded = name => (def.excludeLabel?.test(name) ? 'excluded by category rule' : null);
+    let label = full;
+    let why = unsuitableReason(full) || excluded(full);
+    // A name too long to show is replaced by a shorter one the item has. The item is left out
+    // only if it has none: an airport with a long official name is still an answer, and dropping
+    // it would refuse every name it has.
+    if (why === 'name too long' && !unsuitableReason(full, { anyLength: true }) && !excluded(full)) {
+      const short = shorterName(full, alts, def);
+      if (short) { label = short; why = null; }
+    }
     if (why) { dropped.push({ entityId: r.entityId, label: r.label, reason: why }); continue; }
     const norm = normalizeAnswer(label);
     if (kept.has(norm)) { dropped.push({ entityId: r.entityId, label, reason: `same name as ${kept.get(norm).entityId}` }); continue; }
     const aliases = [];
+    // The full name stays an accepted answer where the answer box has room to type it.
+    if (label !== full && full.length <= MAX_TYPED) aliases.push(full);
     if (def.dropSuffix && label.endsWith(def.dropSuffix)) aliases.push(label.slice(0, -def.dropSuffix.length));
-    const alts = (def.articleNames ? [r.label, ...r.alts] : r.alts).map(a => displayName(cleanName(a)));
     for (const pattern of def.trimPatterns || []) {
       for (const name of [label, ...alts]) {
         const short = name.replace(pattern, '').trim();

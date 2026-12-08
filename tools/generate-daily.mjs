@@ -14,7 +14,7 @@
 
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { CATEGORIES } from '../engine/wikidata-categories.js';
+import { DIRECT } from '../engine/wikidata-categories.js';
 import { createClient, buildCategory, toTierStrings } from '../engine/wikidata.js';
 import { createGemini, redact } from '../engine/gemini.js';
 
@@ -64,7 +64,8 @@ async function readJSON(url, fallback) {
 
 // ---------- Wikidata categories ----------
 // The category list and the Wikidata pipeline (queries, retries, cleaning, page-view ranking)
-// live in engine/ and are shared with the database import, tools/import-wikidata.mjs.
+// live in engine/ and are shared with the database import, tools/import-wikidata.mjs. Only the
+// lists marked for it (DIRECT) are used here: nothing reviews what this script publishes.
 const wikidata = createClient({ userAgent: UA, log: m => log(`  ${m}`) });
 
 async function buildWikidataPrompt(cat) {
@@ -202,7 +203,7 @@ async function buildDay(dateKey, history, bank) {
   const rnd = mulberry32(strHash('delve-' + dateKey));
   const fresh = c => !history.cats[c.key] || daysBetween(history.cats[c.key], dateKey) >= REPEAT_GAP_DAYS;
   const only = opt('--only', '');
-  const cats = only ? CATEGORIES.filter(c => only.split(',').includes(c.key)) : CATEGORIES;
+  const cats = only ? DIRECT.filter(c => only.split(',').includes(c.key)) : DIRECT;
   const candidates = shuffle(cats.filter(fresh), rnd).concat(shuffle(cats.filter(c => !fresh(c)), rnd));
 
   const prompts = [];
@@ -211,7 +212,7 @@ async function buildDay(dateKey, history, bank) {
     log('  AI step skipped: Gemini was unavailable earlier in this run');
   } else if (USE_AI) {
     try {
-      const avoid = [...CATEGORIES.map(c => c.q), ...bank.map(b => b.q), ...history.ai.slice(-120).map(a => a.q)];
+      const avoid = [...DIRECT.map(c => c.q), ...bank.map(b => b.q), ...history.ai.slice(-120).map(a => a.q)];
       ai = await withDeadline(geminiPrompts(AI_PER_DAY, avoid, dateKey), AI_DEADLINE_MS);
       log(`  AI prompts: ${ai.length}`);
     } catch (e) {

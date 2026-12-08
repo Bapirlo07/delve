@@ -1,7 +1,8 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { createTestDb } from './helpers/db.js';
-import { importCategory, importOrder } from '../engine/wikidata-import.js';
-import { getQuestion, setStatus, approveQuestion, QuestionBankError } from '../engine/question-bank.js';
+import { importCategory, importOrder, recordSkipped, deletedLists } from '../engine/wikidata-import.js';
+import { getQuestion, setStatus, approveQuestion, updateQuestion, deleteQuestion, QuestionBankError, SIMILARITY } from '../engine/question-bank.js';
+import { questionTokens, jaccard } from '../engine/normalize.js';
 
 const DEF = { key: 'planets', q: 'Name a planet in our solar system', category: 'science', where: '?item wdt:P31 wd:Q634.' };
 
@@ -176,6 +177,39 @@ Deno.test('lists never imported go first, then the one imported longest ago', as
   assertEquals(await importOrder(db, []), []);
 });
 
+Deno.test('a list a run had to skip waits its turn like one that was imported', async () => {
+  const db = await createTestDb();
+  const defs = ['iron', 'gold', 'lead'].map(m => (
+    { key: `ores-${m}`, q: `Name an ore of ${m}`, category: 'science', where: '?item wdt:P31 wd:Q102798.' }));
+  const [iron, gold, lead] = defs;
+  await recordSkipped(db, iron, 'incomplete', 'it would not accept Hematite');
+  // It has been tried, so it no longer goes before the lists nobody has tried.
+  assertEquals((await importOrder(db, defs)).map(d => d.key), [gold, lead, iron].map(d => d.key));
+  await db.query(`update admin_actions set created_at = now() - make_interval(days => 3) where action = 'wikidata_import_skipped'`);
+  await importCategory(db, gold, built(PLANETS.map(([name, id, tier]) => [`${name} ore`, id, tier])));
+  // Tried three days ago and skipped is before tried today and imported.
+  assertEquals((await importOrder(db, defs)).map(d => d.key), [lead, iron, gold].map(d => d.key));
+  // What was skipped and why is kept where the dashboard's activity log reads it.
+  const { rows: [note] } = await db.query(`select actor_id, target_type, target_id, details from admin_actions where action = 'wikidata_import_skipped'`);
+  assertEquals(note, { actor_id: null, target_type: 'list', target_id: 'wd-ores-iron', details: { code: 'incomplete', message: 'it would not accept Hematite' } });
+});
+
+Deno.test('a list whose question was deleted is left out until it is imported by name', async () => {
+  const db = await createTestDb();
+  const dwarfs = { ...DEF, key: 'dwarf-planets', q: 'Name a dwarf planet' };
+  const r = await importCategory(db, DEF, built(PLANETS));
+  await importCategory(db, dwarfs, built(PLANETS));
+  assertEquals([...await deletedLists(db, [DEF, dwarfs])], []);
+  await deleteQuestion(db, r.questionId);
+  assertEquals([...await deletedLists(db, [DEF, dwarfs])], ['planets']);
+  // Imported again, it is a list like any other; deleted again, it is left out again.
+  const again = await importCategory(db, DEF, built(PLANETS));
+  assertEquals([...await deletedLists(db, [DEF, dwarfs])], []);
+  await deleteQuestion(db, again.questionId);
+  assertEquals([...await deletedLists(db, [DEF, dwarfs])], ['planets']);
+  assertEquals([...await deletedLists(db, [])], []);
+});
+
 Deno.test('a definition without a database category is refused', async () => {
   const db = await createTestDb();
   await assertRejects(() => importCategory(db, { key: 'x', q: 'Name a thing please' }, built(PLANETS)), QuestionBankError, 'no database category');
@@ -194,11 +228,31 @@ Deno.test('every shared category definition is complete and uses a real category
     assert(c.q.length >= 8 && c.q.length <= 120, c.key);
     assert(/^Name\b/.test(c.q), c.key);
     assert(/\?item/.test(c.where), c.key);
+    // The query's next line follows the pattern directly, so the pattern has to end a statement.
+    assert(/[.)}]\s*$/.test(c.where), `${c.key}: the pattern has to end with a full stop, a bracket or a brace`);
     assert(c.difficulty === undefined || [1, 2, 3].includes(c.difficulty), c.key);
     assert(c.known === undefined || (Array.isArray(c.known) && c.known.length > 0 && c.known.every(n => typeof n === 'string' && n.trim())), c.key);
   }
   // No two lists ask the same thing.
   assertEquals(new Set(CATEGORIES.map(c => c.q.toLowerCase())).size, CATEGORIES.length);
+  // The lists the daily generator uses when there is no database are all still there.
+  const { DIRECT, DIRECT_KEYS } = await import('../engine/wikidata-categories.js');
+  assertEquals(DIRECT.map(c => c.key), DIRECT_KEYS);
+});
+
+Deno.test('no list asks what the built-in bank already asks', async () => {
+  const { CATEGORIES } = await import('../engine/wikidata-categories.js');
+  const bank = new Function(`${await Deno.readTextFile(new URL('../js/questions.js', import.meta.url))}; return PROMPTS;`)();
+  assert(bank.length > 20);
+  // Two lists older than this check: each is the same question as the bank's.
+  const before = new Set(['dog-breeds', 'constellations']);
+  for (const c of CATEGORIES.filter(c => !before.has(c.key))) {
+    for (const b of bank) {
+      // More alike than a variant of it ("Name a Roman god or goddess" next to the Greek one).
+      const alike = jaccard(questionTokens(c.q), questionTokens(b.q));
+      assert(alike <= SIMILARITY.variantText, `${c.key} asks what the bank's "${b.q}" asks`);
+    }
+  }
 });
 
 Deno.test('a list can say how hard it is; otherwise its well-known answers decide', async () => {
@@ -211,4 +265,39 @@ Deno.test('a list can say how hard it is; otherwise its well-known answers decid
   const many = Array.from({ length: 60 }, (_, i) => [`Moon ${i}`, `Q9${i}`, i < 20 ? 0 : 3]);
   const easy = await importCategory(db, { ...DEF, key: 'moons', q: 'Name a moon of a planet' }, built(many));
   assertEquals((await getQuestion(db, easy.questionId)).difficulty, 1);
+});
+
+Deno.test('a list\'s difficulty is given to its question once each time the list states a new one', async () => {
+  const db = await createTestDb();
+  const def = { ...DEF, key: 'ringed-planets', q: 'Name a planet with rings' };
+  const r = await importCategory(db, def, built(PLANETS)); // hard, by the count of well-known answers
+  const now = async () => (await getQuestion(db, r.questionId)).difficulty;
+  assertEquals([await now(), r.difficulty], [3, null]);
+  // The list says medium for the first time: set, and said in the result.
+  const first = await importCategory(db, { ...def, difficulty: 2 }, built(PLANETS));
+  assertEquals([await now(), first.difficulty], [2, { from: 3, to: 2 }]);
+  // An editor makes it easy. Later imports of the same list leave that alone.
+  await updateQuestion(db, r.questionId, { difficulty: 1 });
+  const second = await importCategory(db, { ...def, difficulty: 2 }, built(PLANETS));
+  assertEquals([await now(), second.difficulty], [1, null]);
+  // The list is changed to hard: set once more, on a live question too, and recorded.
+  await approved(db, r.questionId);
+  const third = await importCategory(db, { ...def, difficulty: 3 }, built(PLANETS));
+  assertEquals([await now(), third.difficulty], [3, { from: 1, to: 3 }]);
+  assertEquals((await getQuestion(db, r.questionId)).status, 'approved');
+  const { rows: [log] } = await db.query(`select details from admin_actions where action = 'wikidata_import' and target_id = $1 order by id desc limit 1`, [r.questionId]);
+  assertEquals(log.details.difficulty, { from: 1, to: 3 });
+  // A list that states what the question already has changes nothing.
+  const inner = { ...DEF, key: 'inner-planets', q: 'Name an inner planet' };
+  const other = await importCategory(db, inner, built(PLANETS));
+  assertEquals((await importCategory(db, { ...inner, difficulty: 3 }, built(PLANETS))).difficulty, null);
+  assertEquals((await getQuestion(db, other.questionId)).difficulty, 3);
+  // A question an editor set by hand before its list stated anything keeps that when the list
+  // first does, and takes the list's the next time the list is changed.
+  const outer = { ...DEF, key: 'outer-planets', q: 'Name an outer planet' };
+  const old = await importCategory(db, outer, built(PLANETS));
+  await updateQuestion(db, old.questionId, { difficulty: 1 });
+  assertEquals((await importCategory(db, { ...outer, difficulty: 2 }, built(PLANETS))).difficulty, null);
+  assertEquals((await getQuestion(db, old.questionId)).difficulty, 1);
+  assertEquals((await importCategory(db, { ...outer, difficulty: 3 }, built(PLANETS))).difficulty, { from: 1, to: 3 });
 });

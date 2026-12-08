@@ -4,7 +4,11 @@ name: Wikidata import
 # for approved questions wait for admin review; nothing is published automatically.
 # The import starts no new list after 90 minutes (or the minutes given when started by hand), so
 # the job ends on its own, inside its time limit, and keeps its cache. Lists it didn't reach go
-# first the next time. Reading every list takes about 40 minutes, more when the query service is busy.
+# first the next time. Reading every list takes about 45 minutes, more when the query service is busy.
+# The job's own limit leaves an hour after the longest run that can be asked for (180 minutes):
+# the list in hand is finished, and one list can take many minutes when the service keeps
+# asking the import to wait.
+# A list that is skipped shows as a warning on the run's page.
 on:
   schedule:
     - cron: '30 3 * * 1'
@@ -29,7 +33,7 @@ concurrency:
 jobs:
   import:
     runs-on: ubuntu-latest
-    timeout-minutes: 200
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
 
@@ -55,7 +59,7 @@ jobs:
             exit 0
           fi
           MINUTES="$(echo "${MINUTES:-90}" | xargs)"
-          if ! [[ "$MINUTES" =~ ^[0-9]+$ ]] || [ "$MINUTES" -lt 1 ] || [ "$MINUTES" -gt 180 ]; then
+          if ! [[ "$MINUTES" =~ ^[0-9]{1,3}$ ]] || [ "$MINUTES" -lt 1 ] || [ "$MINUTES" -gt 180 ]; then
             echo "Minutes must be a whole number from 1 to 180 (got \"$MINUTES\")."
             exit 1
           fi

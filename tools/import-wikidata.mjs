@@ -9,17 +9,19 @@
 //   deno task import-wikidata --minutes 45         start no new list after this long; the lists
 //                                                  not reached go first on the next run
 //
-// Lists are imported in order of need: those never imported first, then the one imported longest
-// ago.
+// Lists are imported in order of need: those never tried first, then the one tried longest ago
+// (imported, or skipped by a run). A list whose question an admin deleted is left out unless it
+// is named with --only.
 //
-// Wikidata and Wikipedia responses are cached in .cache/wikidata for 7 days, so re-runs are cheap
-// and polite. Imports never publish anything: new questions go to review, and new answers for
-// approved questions are switched off until an admin accepts them.
+// Wikidata and Wikipedia responses are cached in .cache/wikidata for 5 days, so re-runs are cheap
+// and polite, and a weekly run still asks afresh. Imports never publish anything: new questions
+// go to review, and new answers for approved questions are switched off until an admin accepts
+// them.
 
 import postgres from 'npm:postgres@4.2.0';
 import { CATEGORIES } from '../engine/wikidata-categories.js';
-import { createClient, buildCategory, WikidataError } from '../engine/wikidata.js';
-import { importCategory, importOrder } from '../engine/wikidata-import.js';
+import { createClient, buildCategory, WikidataError, CACHE_TTL_MS } from '../engine/wikidata.js';
+import { importCategory, importOrder, recordSkipped, deletedLists } from '../engine/wikidata-import.js';
 import { fromPostgresJs, postgresOptions } from '../engine/db.js';
 import { createLocalDb } from './local-db.js';
 import { fileCache } from './file-cache.js';
@@ -45,11 +47,19 @@ const started = Date.now();
 
 const repo = Deno.env.get('GITHUB_SERVER_URL') && Deno.env.get('GITHUB_REPOSITORY')
   ? `${Deno.env.get('GITHUB_SERVER_URL')}/${Deno.env.get('GITHUB_REPOSITORY')}` : 'local run';
+const cache = flag('--no-cache') ? null : fileCache('.cache/wikidata');
+// Expired responses are never read again; without this the folder, which the Action saves and
+// restores whole, would only grow.
+if (cache) await cache.prune(CACHE_TTL_MS);
 const client = createClient({
   userAgent: `DelveQuestionBot/1.0 (${repo})`,
-  cache: flag('--no-cache') ? null : fileCache('.cache/wikidata'),
+  cache,
   log: m => console.log(`    ${m}`),
 });
+// On GitHub, a line the run's summary page shows as a warning: a skipped list should not need
+// the log to be read to be noticed.
+const warn = text => { if (Deno.env.get('GITHUB_ACTIONS')) console.log(`::warning title=Wikidata import::${text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}`); };
+const HOW_HARD = { 1: 'easy', 2: 'medium', 3: 'hard' };
 
 let db;
 if (flag('--local')) {
@@ -65,7 +75,9 @@ if (flag('--local')) {
   db = fromPostgresJs(postgres(url, postgresOptions({ max: 1, prepare: false, onnotice: () => {} })));
 }
 
-const defs = await importOrder(db, chosen);
+// Asking for a list by name imports it even if its question was deleted.
+const deleted = wanted ? new Set() : await deletedLists(db, chosen);
+const defs = (await importOrder(db, chosen)).filter(d => !deleted.has(d.key));
 const results = [];
 const notReached = [];
 for (const def of defs) {
@@ -82,6 +94,7 @@ for (const def of defs) {
       r.proposedTiers ? `${r.proposedTiers} tier changes proposed for review` : '',
       r.missing.length ? `${r.missing.length} no longer returned by Wikidata` : '',
       r.conflicts.length ? `${r.conflicts.length} name conflicts skipped` : '',
+      r.difficulty ? `now ${HOW_HARD[r.difficulty.to]} (was ${HOW_HARD[r.difficulty.from]})` : '',
       built.stats.dropped.length ? `${built.stats.dropped.length} entities unsuitable` : '',
       r.related.length ? `related: ${r.related.map(x => `${x.kind} of "${x.text}"`).join('; ')}` : '',
     ].filter(Boolean);
@@ -90,13 +103,17 @@ for (const def of defs) {
     const why = e instanceof WikidataError ? `${e.code}: ${e.message}` : e.message;
     results.push({ key: def.key, ok: false, error: why });
     console.log(`  skipped (${why})`);
+    warn(`${def.key} was skipped (${why})`);
     if (!(e instanceof WikidataError) && !e.code) console.error(e);
+    // Best effort: if the database is what failed, there is nowhere to note it.
+    await recordSkipped(db, def, e.code, e.message).catch(() => {});
   }
 }
 
 const ok = results.filter(r => r.ok);
 console.log(`\nDone: ${ok.length} imported, ${results.length - ok.length} skipped.`);
 if (notReached.length) console.log(`Out of time after ${minutes} minutes; ${notReached.length} lists go first on the next run: ${notReached.join(', ')}.`);
+if (deleted.size) console.log(`Left out because their questions were deleted: ${[...deleted].join(', ')}. To import one again, name it with --only.`);
 console.log(`Requests: ${client.stats.requests}, retries: ${client.stats.retries}, cache hits: ${client.stats.cacheHits}.`);
 if (flag('--local')) {
   const { rows: [c] } = await db.query(`select (select count(*) from questions)::int as questions,

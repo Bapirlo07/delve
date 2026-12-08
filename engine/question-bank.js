@@ -380,7 +380,7 @@ export async function deleteQuestion(db, id, { actor } = {}) {
     if (cur.times_used > 0 || Number(used.played) > 0) throw new QuestionBankError('in_use', 'This question has been played. Archive it instead.');
     if (Number(used.scheduled) > 0) throw new QuestionBankError('in_use', 'This question is scheduled in a daily challenge or Raid. Archive it instead.');
     await tx.query('delete from questions where id = $1', [id]);
-    await logAction(tx, actor, 'delete_question', 'question', id, { text: cur.text });
+    await logAction(tx, actor, 'delete_question', 'question', id, { text: cur.text, slug: cur.slug });
     return { deleted: true };
   });
 }

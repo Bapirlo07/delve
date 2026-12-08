@@ -1,6 +1,6 @@
 // Wikidata pipeline tests. A fake fetch stands in for the network, so these run offline and can
 // simulate rate limits, outages and timeouts.
-import { assert, assertEquals, assertRejects, assertStringIncludes } from '@std/assert';
+import { assert, assertEquals, assertRejects, assertStringIncludes, assertThrows } from '@std/assert';
 import {
   buildSelection, buildNames, parseIds, parseBindings, createClient, cleanRows, rankAnswers, buildCategory, toTierStrings, tierCutoffs,
   WikidataError, SPARQL_ENDPOINT, WIKIPEDIA_API, QUERY_LIMIT,
@@ -66,7 +66,7 @@ Deno.test('a list keeps only current entities with an English article, and its n
 Deno.test('the list of items keeps each entity once and drops anything that is not an item', () => {
   const item = id => ({ item: { value: `http://www.wikidata.org/entity/${id}` } });
   assertEquals(parseIds(sparqlBody([item('Q5'), item('Q7'), item('Q5'), item('L9'), {}])), ['Q5', 'Q7']);
-  assertRejects(async () => parseIds({}), WikidataError);
+  assertThrows(() => parseIds({}), WikidataError);
 });
 
 Deno.test('response rows keep the entity id and drop incomplete rows', () => {
@@ -76,7 +76,7 @@ Deno.test('response rows keep the entity id and drop incomplete rows', () => {
     binding('L5', 'Not an item'),
   ]));
   assertEquals(rows, [{ entityId: 'Q1', label: 'Hydrogen', title: 'Hydrogen', alts: ['H2', 'Hydrogenium'], family: null }]);
-  assertRejects(async () => parseBindings({}), WikidataError);
+  assertThrows(() => parseBindings({}), WikidataError);
 });
 
 // ---------------------------------------------------------------- client behaviour
@@ -286,6 +286,31 @@ Deno.test('a list can name its answers by their Wikipedia article, keeping the l
   // The label is not repeated as another name when it types the same as the article.
   assertEquals(byArticle[1].aliases, ['White Pointer']);
   assertEquals(byArticle[2].aliases, ['Rhincodon typus']);
+});
+
+Deno.test('an item whose name is too long to show gets a shorter one, and is left out only if it has none', () => {
+  const row = (entityId, label, alts = []) => ({ entityId, label, title: label, alts, family: null });
+  const rows = [
+    row('Q1', 'Hartsfield–Jackson Atlanta International Airport', ['Atlanta Airport', 'ATL']),
+    row('Q2', 'Robert Gascoyne-Cecil, 3rd Marquess of Salisbury', ['Robert Arthur Talbot Gascoyne-Cecil', 'Robert Gascoyne-Cecil', 'Lord Salisbury']),
+    row('Q3', 'Treaty on the Non-Proliferation of Nuclear Weapons', ['NPT', 'Non-Proliferation Treaty', 'Nuclear Non-Proliferation Treaty']),
+    row('Q4', 'International Covenant on Economic, Social and Cultural Rights', ['ICESCR']),
+    row('Q5', 'Heathrow Airport'),
+  ];
+  const { items, dropped } = cleanRows(rows, { trimPatterns: [/\s+(International )?Airport$/i] });
+  // In order: the list's own ending removed; another name that is the start of the full one;
+  // the longest other name. A code ("NPT") is not a name.
+  assertEquals(items.map(i => i.label), ['Hartsfield–Jackson Atlanta', 'Robert Gascoyne-Cecil', 'Nuclear Non-Proliferation Treaty', 'Heathrow Airport']);
+  // The full name is still accepted where the answer box, 48 characters, has room for it.
+  assertEquals(items[0].aliases, ['Hartsfield–Jackson Atlanta International Airport', 'Atlanta', 'Atlanta Airport']);
+  assertEquals(items[1].aliases, ['Robert Gascoyne-Cecil 3rd Marquess of Salisbury', 'Robert Arthur Talbot Gascoyne-Cecil', 'Lord Salisbury']);
+  assertEquals(items[2].aliases, ['Non-Proliferation Treaty']);
+  assertEquals(items[3].aliases, ['Heathrow']);
+  assertEquals(dropped, [{ entityId: 'Q4', label: 'International Covenant on Economic, Social and Cultural Rights', reason: 'name too long' }]);
+  // A long name the list's own rule leaves out stays out, whatever shorter names it has.
+  const release = [row('Q6', 'Microsoft Windows 10 Anniversary Update for Workstations', ['Windows Redstone'])];
+  assertEquals(cleanRows(release, { excludeLabel: /\d/ }).items, []);
+  assertEquals(cleanRows(release, {}).items.map(i => i.label), ['Windows Redstone']);
 });
 
 Deno.test('people lists accept a family name only when exactly one person has it', () => {
