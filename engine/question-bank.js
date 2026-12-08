@@ -79,8 +79,24 @@ function toAliasInput(a) {
 // conflict and skipped, so one typed answer can never match two answers.
 // With activeNew = false, new answers are stored switched off until an admin reviews them.
 // Runs inside the caller's transaction (q).
+//
+// The work is done in a fixed number of queries however long the list is: what the question
+// already holds is read once, the answers are worked through in order in memory, and everything
+// new is written in one statement per table. A list of several hundred answers used to take
+// several thousand queries, each a round trip to the database.
 export async function addAnswersTx(q, questionId, answers, { sourceKind = 'manual', sourceId = null, activeNew = true } = {}) {
   const report = { added: 0, merged: 0, aliasesAdded: 0, conflicts: [], skipped: [], addedAnswers: [] };
+  const { rows: haveAnswers } = await q.query('select id, canonical_norm from accepted_answers where question_id = $1', [questionId]);
+  const { rows: haveForms } = await q.query('select answer_id, alias_norm from answer_aliases where question_id = $1', [questionId]);
+  // One object per answer, so "the same answer" is the same object whether it is stored or new.
+  const byId = new Map(haveAnswers.map(r => [Number(r.id), { id: Number(r.id) }]));
+  const answerOf = new Map(haveAnswers.map(r => [r.canonical_norm, byId.get(Number(r.id))]));
+  const ownerOf = new Map(haveForms.map(r => [r.alias_norm, byId.get(Number(r.answer_id)) || { id: Number(r.answer_id) }]));
+
+  const fresh = []; // answers to store, in the order given
+  const forms = []; // written forms to store: { owner, text, norm, kind, attempted }
+  const entities = new Map(); // stored answer id -> entity id to give it, if it has none
+  const conflicts = []; // { form, owner, attempted }; the owner's id is known once it is stored
   for (const raw of answers) {
     const a = toAnswerInput(raw);
     const canonical = a.canonical.trim().replace(/\s+/g, ' ');
@@ -90,32 +106,20 @@ export async function addAnswersTx(q, questionId, answers, { sourceKind = 'manua
       throw new QuestionBankError('invalid_answer', `Provisional tier must be 0 to 3 for "${canonical}"`);
     }
 
-    let answerId;
-    const existing = await one(q, 'select id from accepted_answers where question_id = $1 and canonical_norm = $2', [questionId, canonicalNorm]);
-    if (existing) {
-      answerId = existing.id;
+    let answer = answerOf.get(canonicalNorm);
+    if (answer) {
       report.merged++;
-      if (a.entityId) await q.query('update accepted_answers set entity_id = coalesce(entity_id, $2) where id = $1', [answerId, a.entityId]);
+      if (a.entityId && answer.id == null) answer.entityId = answer.entityId || a.entityId;
+      else if (a.entityId && !entities.has(answer.id)) entities.set(answer.id, a.entityId);
     } else {
       // A form owned by another answer blocks this canonical name entirely.
-      const owner = await formOwner(q, questionId, canonicalNorm);
-      if (owner) { report.conflicts.push({ form: canonical, ownedBy: owner, attempted: canonical }); continue; }
-      const row = await one(q,
-        `insert into accepted_answers (question_id, canonical, canonical_norm, entity_id, source_kind, source_id, provisional_tier, prior_score, active)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         on conflict (question_id, canonical_norm) do nothing returning id`,
-        [questionId, canonical, canonicalNorm, a.entityId || null, sourceKind, sourceId, a.provisionalTier ?? null, a.priorScore ?? null, activeNew]);
-      if (row) {
-        answerId = row.id;
-        report.added++;
-        report.addedAnswers.push({ id: Number(row.id), canonical });
-      } else {
-        // Another import added the same answer a moment ago: merge into it.
-        answerId = (await one(q, 'select id from accepted_answers where question_id = $1 and canonical_norm = $2', [questionId, canonicalNorm])).id;
-        report.merged++;
-      }
-      const claim = await claimForm(q, questionId, answerId, canonical, canonicalNorm, 'canonical');
-      if (claim.ownedBy) report.conflicts.push({ form: canonical, ownedBy: claim.ownedBy, attempted: canonical });
+      const owner = ownerOf.get(canonicalNorm);
+      if (owner) { conflicts.push({ form: canonical, owner, attempted: canonical }); continue; }
+      answer = { id: null, canonical, canonicalNorm, entityId: a.entityId || null, tier: a.provisionalTier ?? null, prior: a.priorScore ?? null };
+      fresh.push(answer);
+      answerOf.set(canonicalNorm, answer);
+      ownerOf.set(canonicalNorm, answer);
+      forms.push({ owner: answer, text: canonical, norm: canonicalNorm, kind: 'canonical', attempted: canonical });
     }
 
     for (const rawAlias of a.aliases || []) {
@@ -123,15 +127,70 @@ export async function addAnswersTx(q, questionId, answers, { sourceKind = 'manua
       const text = al.text.trim().replace(/\s+/g, ' ');
       const norm = normalizeAnswer(text);
       if (!norm || text.length > MAX_FORM_LENGTH) continue;
-      const claim = await claimForm(q, questionId, answerId, text, norm, al.kind);
-      if (claim.added) report.aliasesAdded++;
-      else if (claim.ownedBy) report.conflicts.push({ form: text, ownedBy: claim.ownedBy, attempted: canonical });
+      const owner = ownerOf.get(norm);
+      if (!owner) { ownerOf.set(norm, answer); forms.push({ owner: answer, text, norm, kind: al.kind, attempted: canonical }); }
+      else if (owner !== answer) conflicts.push({ form: text, owner, attempted: canonical });
     }
   }
+
+  if (fresh.length) {
+    const { rows } = await q.query(
+      `insert into accepted_answers (question_id, canonical, canonical_norm, entity_id, source_kind, source_id, provisional_tier, prior_score, active)
+       select $1::uuid, x.canonical, x.canonical_norm, x.entity_id, $2::text::content_source, $3::bigint, x.tier, x.prior, $4::boolean
+         from jsonb_to_recordset($5::jsonb) as x(ord int, canonical text, canonical_norm text, entity_id text, tier smallint, prior real)
+        order by x.ord
+       on conflict (question_id, canonical_norm) do nothing returning id, canonical_norm`,
+      [questionId, sourceKind, sourceId, activeNew, JSON.stringify(fresh.map((f, ord) => (
+        { ord, canonical: f.canonical, canonical_norm: f.canonicalNorm, entity_id: f.entityId, tier: f.tier, prior: f.prior })))]);
+    const stored = new Map(rows.map(r => [r.canonical_norm, Number(r.id)]));
+    // An answer that isn't among the stored rows was added by someone else a moment ago: merge into theirs.
+    const theirs = stored.size < fresh.length
+      ? await idsByNorm(q, 'accepted_answers', 'id', 'canonical_norm', questionId, fresh.filter(f => !stored.has(f.canonicalNorm)).map(f => f.canonicalNorm))
+      : new Map();
+    for (const f of fresh) {
+      f.id = stored.get(f.canonicalNorm) ?? theirs.get(f.canonicalNorm);
+      if (stored.has(f.canonicalNorm)) { report.added++; report.addedAnswers.push({ id: f.id, canonical: f.canonical }); } else report.merged++;
+    }
+  }
+
+  if (forms.length) {
+    // Safe when two imports run at once: the unique index decides, and the loser learns which
+    // answer owns the form instead of failing with a database error.
+    const { rows } = await q.query(
+      `insert into answer_aliases (answer_id, question_id, alias, alias_norm, kind)
+       select x.answer_id, $1::uuid, x.alias, x.alias_norm, x.kind::alias_kind
+         from jsonb_to_recordset($2::jsonb) as x(ord int, answer_id bigint, alias text, alias_norm text, kind text)
+        order by x.ord
+       on conflict (question_id, alias_norm) do nothing returning alias_norm`,
+      [questionId, JSON.stringify(forms.map((f, ord) => ({ ord, answer_id: f.owner.id, alias: f.text, alias_norm: f.norm, kind: f.kind })))]);
+    const claimed = new Set(rows.map(r => r.alias_norm));
+    report.aliasesAdded = forms.filter(f => f.kind !== 'canonical' && claimed.has(f.norm)).length;
+    const lost = forms.filter(f => !claimed.has(f.norm));
+    if (lost.length) {
+      const owners = await idsByNorm(q, 'answer_aliases', 'answer_id', 'alias_norm', questionId, lost.map(f => f.norm));
+      for (const f of lost) if (owners.get(f.norm) !== f.owner.id) conflicts.push({ form: f.text, owner: { id: owners.get(f.norm) ?? null }, attempted: f.attempted });
+    }
+  }
+
+  if (entities.size) {
+    await q.query(
+      `update accepted_answers a set entity_id = x.entity_id
+         from jsonb_to_recordset($1::jsonb) as x(id bigint, entity_id text)
+        where a.id = x.id and a.entity_id is null`,
+      [JSON.stringify([...entities].map(([id, entity_id]) => ({ id, entity_id })))]);
+  }
+
+  report.conflicts = conflicts.map(c => ({ form: c.form, ownedBy: c.owner.id, attempted: c.attempted }));
   return report;
 }
 
 const MAX_FORM_LENGTH = 80;
+
+// Map(normalised text -> id) for the given normalised texts of one question.
+async function idsByNorm(q, table, idCol, normCol, questionId, norms) {
+  const { rows } = await q.query(`select ${idCol} as id, ${normCol} as norm from ${table} where question_id = $1 and ${normCol} = any($2::text[])`, [questionId, pgArray(norms)]);
+  return new Map(rows.map(r => [r.norm, Number(r.id)]));
+}
 
 async function formOwner(q, questionId, norm) {
   const row = await one(q, 'select answer_id from answer_aliases where question_id = $1 and alias_norm = $2', [questionId, norm]);

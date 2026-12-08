@@ -2,7 +2,7 @@ import { assert, assertEquals, assertRejects, assertExists } from '@std/assert';
 import { createTestDb, asRole, makeUser } from './helpers/db.js';
 import {
   createQuestion, updateQuestion, setStatus, approveQuestion, rejectQuestion, archiveQuestion, deleteQuestion,
-  addAnswers, addAlias, setAnswerActive, getQuestion, listQuestions, exportQuestions, findRelated, QuestionBankError,
+  addAnswers, addAnswersTx, addAlias, setAnswerActive, getQuestion, listQuestions, exportQuestions, findRelated, QuestionBankError,
 } from '../engine/question-bank.js';
 
 const PLANETS = [
@@ -313,6 +313,94 @@ Deno.test('a form claimed by another answer in the meantime is reported, not thr
   await db.query(`insert into answer_aliases (answer_id, question_id, alias, alias_norm, kind) values ($1, $2, 'Morning Star', 'morning star', 'alias')`, [venus.id, r.id]);
   const rep = await addAnswers(db, r.id, [{ canonical: 'Mercury', aliases: ['Morning Star'] }]);
   assertEquals(rep.conflicts.map(c => c.form), ['Morning Star']);
+});
+
+// The same database, counting the queries sent to it, those inside transactions included.
+function counting(db) {
+  const seen = { n: 0 };
+  const wrap = q => ({ query: (...args) => { seen.n++; return q.query(...args); } });
+  return { ...wrap(db), transaction: fn => db.transaction(tx => fn(wrap(tx))), seen };
+}
+
+Deno.test('adding answers takes the same few queries however long the list is', async () => {
+  const db = await createTestDb();
+  const r = await planetQuestion(db);
+  const moons = n => Array.from({ length: n }, (_, i) => (
+    { canonical: `Moon ${n} ${i}`, aliases: [`Satellite ${n} ${i}`], entityId: `Q${n}-${i}`, provisionalTier: i % 4, priorScore: 5000 - i }));
+  const few = counting(db);
+  await addAnswers(few, r.id, moons(3));
+  const many = counting(db);
+  const rep = await addAnswers(many, r.id, moons(300));
+  assertEquals([rep.added, rep.merged, rep.aliasesAdded, rep.conflicts], [300, 0, 300, []]);
+  assertEquals(many.seen.n, few.seen.n);
+  // Stored in the order given, with what each was given.
+  assertEquals(rep.addedAnswers.map(a => a.canonical), moons(300).map(a => a.canonical));
+  assert(rep.addedAnswers.every((a, i, all) => i === 0 || a.id > all[i - 1].id));
+  const q = await getQuestion(db, r.id);
+  const last = q.answers.find(a => a.canonical === 'Moon 300 299');
+  assertEquals([last.entity_id, last.provisional_tier, last.prior_score, last.aliases], ['Q300-299', 3, 4701, [{ text: 'Satellite 300 299', kind: 'alias' }]]);
+  // Again: everything is already there, and nothing is written twice.
+  const again = await addAnswers(db, r.id, moons(300));
+  assertEquals([again.added, again.merged, again.aliasesAdded, again.conflicts], [0, 300, 0, []]);
+  assertEquals((await getQuestion(db, r.id)).answer_diversity, 8 + 3 + 300);
+});
+
+Deno.test('answers that meet within one list are settled in the order given', async () => {
+  const db = await createTestDb();
+  const r = await createQuestion(db, {
+    text: 'Name a big cat',
+    category: 'nature',
+    answers: [
+      { canonical: 'Cougar', aliases: ['Puma', 'Mountain lion'] },
+      { canonical: 'Puma' }, // already the cougar's name: left out whole
+      { canonical: 'Leopard', aliases: ['Panther'] },
+      { canonical: 'Jaguar', aliases: ['Panther', 'Onca'] }, // "Panther" stays with the leopard
+      { canonical: 'cougar', aliases: ['Catamount'], entityId: 'Q35255' }, // the cougar again: merged into it
+    ],
+  });
+  assertEquals([r.added, r.merged, r.aliasesAdded], [3, 1, 5]);
+  const q = await getQuestion(db, r.id);
+  const id = name => Number(q.answers.find(a => a.canonical === name).id);
+  // The answers that own the forms were new in this same list.
+  assertEquals(r.conflicts, [
+    { form: 'Puma', ownedBy: id('Cougar'), attempted: 'Puma' },
+    { form: 'Panther', ownedBy: id('Leopard'), attempted: 'Jaguar' },
+  ]);
+  assertEquals(q.answers.map(a => a.canonical), ['Cougar', 'Leopard', 'Jaguar']);
+  const cougar = q.answers.find(a => a.canonical === 'Cougar');
+  assertEquals([cougar.entity_id, cougar.aliases.map(a => a.text)], ['Q35255', ['Puma', 'Mountain lion', 'Catamount']]);
+});
+
+Deno.test('an answer someone else stores in the same moment is merged into theirs', async () => {
+  const db = await createTestDb();
+  const r = await planetQuestion(db);
+  const venus = Number((await getQuestion(db, r.id)).answers.find(a => a.canonical === 'Venus').id);
+  let pluto;
+  const rep = await db.transaction(tx => {
+    // Just before the new answers are written, another writer adds Pluto and two names.
+    const racing = {
+      query: async (sql, params) => {
+        if (pluto == null && /^\s*insert into accepted_answers/.test(sql)) {
+          pluto = Number((await tx.query(`insert into accepted_answers (question_id, canonical, canonical_norm) values ($1, 'Pluto', 'pluto') returning id`, [r.id])).rows[0].id);
+          await tx.query(
+            `insert into answer_aliases (answer_id, question_id, alias, alias_norm, kind)
+             values ($1, $3, 'Pluto', 'pluto', 'canonical'), ($1, $3, 'Ninth planet', 'ninth planet', 'alias'), ($2, $3, 'Evening Star', 'evening star', 'alias')`,
+            [pluto, venus, r.id]);
+        }
+        return tx.query(sql, params);
+      },
+    };
+    return addAnswersTx(racing, r.id, [
+      { canonical: 'Pluto', aliases: ['Ninth planet', 'Evening Star', 'Dwarf planet'] },
+      { canonical: 'Ceres' },
+    ]);
+  });
+  assertEquals([rep.added, rep.merged, rep.aliasesAdded], [1, 1, 1]);
+  assertEquals(rep.addedAnswers.map(a => a.canonical), ['Ceres']);
+  assertEquals(rep.conflicts, [{ form: 'Evening Star', ownedBy: venus, attempted: 'Pluto' }]);
+  const q = await getQuestion(db, r.id);
+  assertEquals(q.answers.filter(a => a.canonical === 'Pluto').length, 1);
+  assertEquals(q.answers.find(a => a.canonical === 'Pluto').aliases.map(a => a.text), ['Ninth planet', 'Dwarf planet']);
 });
 
 Deno.test('new accounts get a player profile and cannot promote themselves', async () => {

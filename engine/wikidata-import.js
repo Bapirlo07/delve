@@ -18,9 +18,22 @@ import { normalizeAnswer } from './normalize.js';
 import {
   createQuestion, setStatus, addAnswersTx, insertSource, detectRelated, PLAYABLE, QuestionBankError,
 } from './question-bank.js';
-import { buildQuery, difficultyOf, SPARQL_ENDPOINT, SOURCE_LICENSE, SOURCE_ATTRIBUTION } from './wikidata.js';
+import { buildSelection, difficultyOf, SPARQL_ENDPOINT, SOURCE_LICENSE, SOURCE_ATTRIBUTION } from './wikidata.js';
 
 export const slugFor = def => `wd-${def.key}`;
+
+// The order to import lists in: those never imported first (as listed), then the one imported
+// longest ago. A run that stops early, at its time limit or on a fault, has then done the lists
+// that needed it most, and the next run starts with the ones it didn't reach.
+export async function importOrder(db, defs) {
+  const { rows } = await db.query(
+    `select q.slug, max(s.fetched_at) as at from questions q
+       join question_sources s on s.question_id = q.id and s.kind = 'wikidata'
+      where q.slug = any($1::text[]) group by q.slug`, [`{${defs.map(d => `"${slugFor(d)}"`).join(',')}}`]);
+  const last = new Map(rows.map(r => [r.slug, new Date(r.at).getTime()]));
+  const at = d => last.get(slugFor(d)) ?? -Infinity;
+  return defs.map((d, i) => ({ d, i })).sort((a, b) => at(a.d) - at(b.d) || a.i - b.i).map(x => x.d);
+}
 
 function sourceFor(def, stats) {
   return {
@@ -29,7 +42,7 @@ function sourceFor(def, stats) {
     license: SOURCE_LICENSE,
     attribution: SOURCE_ATTRIBUTION,
     details: {
-      query: buildQuery(def),
+      query: buildSelection(def),
       rarity_prior: 'English Wikipedia page views over the last 60 days',
       fetched: stats?.fetched ?? null,
       kept: stats?.kept ?? null,
@@ -48,7 +61,7 @@ export async function importCategory(db, def, built, { actor = null } = {}) {
 
   if (!existing) {
     const r = await createQuestion(db, {
-      slug, text: def.q, category: def.category, difficulty: difficultyOf(answers), answers, source,
+      slug, text: def.q, category: def.category, difficulty: def.difficulty ?? difficultyOf(answers), answers, source,
       notes: 'Imported from Wikidata. Check the answers and tiers before approving.',
     }, { actor });
     await setStatus(db, r.id, 'reviewing', { actor, note: 'Wikidata import awaiting review' });
@@ -95,22 +108,22 @@ export async function importCategory(db, def, built, { actor = null } = {}) {
     const report = await addAnswersTx(tx, questionId, toWrite, { sourceKind: 'wikidata', sourceId, activeNew: !playable });
 
     // Page-view scores are data and always refresh. Tiers change scoring, so on a playable
-    // question they are only proposed.
+    // question they are only proposed. One statement for the whole list.
     const proposedTiers = [];
+    const scores = new Map(); // by typed form of the name, so an answer listed twice is written once
     for (const a of prepared) {
       const k = knownFor(a);
-      const norm = normalizeAnswer(a.canonical);
-      if (playable && k) {
-        if (k.provisional_tier !== a.provisionalTier) proposedTiers.push({ answer_id: Number(k.id), canonical: k.canonical, from: k.provisional_tier, to: a.provisionalTier });
-        await tx.query('update accepted_answers set prior_score = $3, entity_id = coalesce(entity_id, $4) where question_id = $1 and canonical_norm = $2',
-          [questionId, norm, a.priorScore ?? null, a.entityId || null]);
-      } else {
-        await tx.query(
-          `update accepted_answers set provisional_tier = $3, prior_score = $4, entity_id = coalesce(entity_id, $5)
-            where question_id = $1 and canonical_norm = $2`,
-          [questionId, norm, a.provisionalTier, a.priorScore ?? null, a.entityId || null]);
-      }
+      const keepTier = playable && !!k;
+      if (keepTier && k.provisional_tier !== a.provisionalTier) proposedTiers.push({ answer_id: Number(k.id), canonical: k.canonical, from: k.provisional_tier, to: a.provisionalTier });
+      scores.set(normalizeAnswer(a.canonical), { norm: normalizeAnswer(a.canonical), tier: keepTier ? null : a.provisionalTier, prior: a.priorScore ?? null, entity_id: a.entityId || null });
     }
+    await tx.query(
+      `update accepted_answers a
+          set provisional_tier = coalesce(x.tier, a.provisional_tier), prior_score = x.prior,
+              entity_id = coalesce(a.entity_id, x.entity_id)
+         from jsonb_to_recordset($2::jsonb) as x(norm text, tier smallint, prior real, entity_id text)
+        where a.question_id = $1 and a.canonical_norm = x.norm`,
+      [questionId, JSON.stringify([...scores.values()])]);
 
     const seen = new Set(prepared.map(a => a.entityId).filter(Boolean));
     const missing = known.filter(k => k.entity_id && k.active && !seen.has(k.entity_id)).map(k => ({ id: Number(k.id), canonical: k.canonical, entityId: k.entity_id }));

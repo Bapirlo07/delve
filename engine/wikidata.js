@@ -5,8 +5,8 @@
 //
 // - createClient(): polite HTTP client with spacing between requests, retries that honour
 //   Retry-After, timeouts and an optional cache
-// - buildCategory(): runs a category's query, cleans the results and ranks answers by
-//   English Wikipedia page views into provisional rarity tiers
+// - buildCategory(): reads a category's items and their names, cleans the results and ranks
+//   answers by English Wikipedia page views into provisional rarity tiers
 
 import { normalizeAnswer, displayName } from './normalize.js';
 
@@ -15,7 +15,10 @@ export const WIKIPEDIA_API = 'https://en.wikipedia.org/w/api.php';
 export const SOURCE_LICENSE = 'CC0 1.0 (Wikidata data and Wikimedia page view counts)';
 export const SOURCE_ATTRIBUTION = 'Wikidata contributors; page views from the Wikimedia Foundation';
 export const DEFAULT_MIN_ANSWERS = 25;
-const LABEL_LANGUAGES = ['en', 'en-gb', 'en-us', 'en-ca'];
+// Languages whose names count as English ones. "mul" is Wikidata's label for every language at
+// once: names that are written the same everywhere (film titles, people, brands) are moved there
+// and the English label is removed, so an item can have no English label and still have a name.
+const LABEL_LANGUAGES = ['en', 'en-gb', 'en-us', 'en-ca', 'mul'];
 
 export class WikidataError extends Error {
   constructor(code, message, details = {}) {
@@ -26,35 +29,66 @@ export class WikidataError extends Error {
   }
 }
 
-// ---------------------------------------------------------------- query
-// Every category query returns: the entity, its English label, its English Wikipedia article
-// (entities without one are too obscure for a quiz) and its other English names and spellings.
-// Entities with a dissolution date (former countries, abolished prefectures) are left out.
-// The most items one query returns. A result this long was cut off, so it says little about
+// ---------------------------------------------------------------- queries
+// A list is read in two steps: first which items it has, then their names, a hundred items at a
+// time. The first step is the heavy one and holds nothing but the list's own pattern; the second
+// is quick however large the class the items came from. Asked for both at once, lists drawn from
+// very large classes (430,000 rivers) often ran past the query service's 60-second limit.
+//
+// The most items one list returns. A result this long was cut off, so it says little about
 // what isn't in it.
 export const QUERY_LIMIT = 700;
-export function buildQuery(def, { limit = QUERY_LIMIT } = {}) {
+export const NAME_BATCH = 100;
+
+// Which items a list has. Entities with an end date (former countries, abolished prefectures)
+// are left out unless the list keeps them (`former`: a band that split up is still a band, the
+// Deutsche Mark is still a currency). Those without an English Wikipedia article are left out
+// too: they are too obscure for a quiz.
+export function buildSelection(def, { limit = QUERY_LIMIT } = {}) {
+  const current = def.former ? '' : '\n  FILTER NOT EXISTS { ?item wdt:P576 [] }';
+  return `SELECT DISTINCT ?item WHERE {
+  ${def.where}${current}
+  ?article schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>.
+} LIMIT ${limit}`;
+}
+
+// The given items' name, English Wikipedia article and other English names and spellings. The
+// name is the English label, or the label for all languages where there is no English one.
+export function buildNames(ids, def = {}) {
   const langs = LABEL_LANGUAGES.map(l => `"${l}"`).join(', ');
   // People lists also fetch the recorded family name (P734), so surnames are never guessed from
   // word order ("Tu Youyou" has the family name "Tu", not "Youyou").
   const family = def.surnames
-    ? `\n  OPTIONAL { ?item wdt:P734 ?fam. ?fam rdfs:label ?famLabel. FILTER(LANG(?famLabel) = "en") }`
+    ? `\n  OPTIONAL {
+    ?item wdt:P734 ?fam.
+    OPTIONAL { ?fam rdfs:label ?famEn. FILTER(LANG(?famEn) = "en") }
+    OPTIONAL { ?fam rdfs:label ?famMul. FILTER(LANG(?famMul) = "mul") }
+  }`
     : '';
-  const familyCol = def.surnames ? ' (SAMPLE(?famLabel) AS ?family)' : '';
-  return `SELECT ?item ?label ?title (GROUP_CONCAT(DISTINCT ?alt; separator="|") AS ?alts)${familyCol} WHERE {
-  ${def.where}
-  FILTER NOT EXISTS { ?item wdt:P576 [] }
-  ?item rdfs:label ?label. FILTER(LANG(?label) = "en")
+  const familyCol = def.surnames ? ' (COALESCE(SAMPLE(?famEn), SAMPLE(?famMul)) AS ?family)' : '';
+  return `SELECT ?item (COALESCE(SAMPLE(?en), SAMPLE(?mul)) AS ?label) ?title (GROUP_CONCAT(DISTINCT ?alt; separator="|") AS ?alts)${familyCol} WHERE {
+  VALUES ?item { ${ids.map(id => `wd:${id}`).join(' ')} }
   ?article schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>; schema:name ?title.
+  OPTIONAL { ?item rdfs:label ?en. FILTER(LANG(?en) = "en") }
+  OPTIONAL { ?item rdfs:label ?mul. FILTER(LANG(?mul) = "mul") }
   OPTIONAL { { ?item skos:altLabel ?alt } UNION { ?item rdfs:label ?alt } FILTER(LANG(?alt) IN (${langs})) }${family}
-} GROUP BY ?item ?label ?title LIMIT ${limit}`;
+} GROUP BY ?item ?title`;
+}
+
+const bindings = data => {
+  const rows = data?.results?.bindings;
+  if (!Array.isArray(rows)) throw new WikidataError('bad_response', 'SPARQL response has no results');
+  return rows;
+};
+const entityId = b => (b.item?.value || '').split('/').pop();
+
+export function parseIds(data) {
+  return [...new Set(bindings(data).map(entityId).filter(id => /^Q\d+$/.test(id)))];
 }
 
 export function parseBindings(data) {
-  const rows = data?.results?.bindings;
-  if (!Array.isArray(rows)) throw new WikidataError('bad_response', 'SPARQL response has no results');
-  return rows.map(b => ({
-    entityId: (b.item?.value || '').split('/').pop(),
+  return bindings(data).map(b => ({
+    entityId: entityId(b),
     label: b.label?.value || '',
     title: b.title?.value || '',
     alts: b.alts?.value ? b.alts.value.split('|') : [],
@@ -149,11 +183,28 @@ export function createClient({
     return value;
   }
 
-  async function sparql(query) {
+  // Runs a query and keeps what `parse` makes of the answer.
+  function run(query, parse) {
     return cached(cacheKey('sparql', query), async () => {
       const data = await request(`${SPARQL_ENDPOINT}?format=json&query=${encodeURIComponent(query)}`, { Accept: 'application/sparql-results+json' });
-      return parseBindings(data);
+      return parse(data);
     });
+  }
+  const sparql = query => run(query, parseBindings);
+
+  // A list's items with their names. `selected` is how many items the list's pattern gave and
+  // `truncated` whether that was as many as it may give; `rows` leaves out the few without an
+  // English label. With `whole`, a list that was cut off is refused before its names are asked
+  // for: the query service gives the items in no particular order, so a cut-off list is an
+  // arbitrary part of the full one, and a different part on the next run.
+  async function items(def, { limit = QUERY_LIMIT, whole = false } = {}) {
+    const ids = await run(buildSelection(def, { limit }), parseIds);
+    if (whole && ids.length >= limit) {
+      throw new WikidataError('too_many', `the list has ${limit} items or more, so only part of it would be used; raise its bar (sitelinks or popular) until it has fewer`);
+    }
+    const rows = [];
+    for (let i = 0; i < ids.length; i += NAME_BATCH) rows.push(...await run(buildNames(ids.slice(i, i + NAME_BATCH), def), parseBindings));
+    return { rows, selected: ids.length, truncated: ids.length >= limit };
   }
 
   // Page views over the last 60 days for English Wikipedia titles, 50 titles per request.
@@ -200,7 +251,7 @@ export function createClient({
     return { views, resolved: [...target], ambiguous: [...target].filter(([, page]) => unclear.has(page)).map(([t]) => t) };
   }
 
-  return { sparql, pageviews, stats };
+  return { sparql, items, pageviews, stats };
 }
 
 // ---------------------------------------------------------------- cleaning
@@ -230,6 +281,10 @@ function usableAlias(alias, labelNorm) {
   return !!n && n !== labelNorm;
 }
 
+// An article title whose only capital is its first letter ("Bull shark") is a common noun that
+// Wikipedia starts with a capital; without it, the name gets the casing other answers have.
+const sentenceStart = t => (/^\p{Lu}[^\p{Lu}]*$/u.test(t) ? t.charAt(0).toLowerCase() + t.slice(1) : t);
+
 // Turns raw query rows into candidate answers and a list of what was dropped and why.
 export function cleanRows(rows, def = {}) {
   const kept = new Map();
@@ -239,14 +294,17 @@ export function cleanRows(rows, def = {}) {
     if (seenEntities.has(r.entityId)) continue;
     seenEntities.add(r.entityId);
     // Wikidata writes common nouns in lowercase ("piano"); give them display casing.
-    const label = displayName(cleanName(r.label));
+    // Lists with articleNames take the name from the English Wikipedia article and keep the
+    // label as another name: Wikidata often labels a species with its scientific name
+    // ("Carcharhinus leucas"), and the article has the one people know ("Bull shark").
+    const label = displayName(def.articleNames ? sentenceStart(cleanName(r.title)) : cleanName(r.label));
     const why = unsuitableReason(label) || (def.excludeLabel?.test(label) ? 'excluded by category rule' : null);
     if (why) { dropped.push({ entityId: r.entityId, label: r.label, reason: why }); continue; }
     const norm = normalizeAnswer(label);
     if (kept.has(norm)) { dropped.push({ entityId: r.entityId, label, reason: `same name as ${kept.get(norm).entityId}` }); continue; }
     const aliases = [];
     if (def.dropSuffix && label.endsWith(def.dropSuffix)) aliases.push(label.slice(0, -def.dropSuffix.length));
-    const alts = r.alts.map(a => displayName(cleanName(a)));
+    const alts = (def.articleNames ? [r.label, ...r.alts] : r.alts).map(a => displayName(cleanName(a)));
     for (const pattern of def.trimPatterns || []) {
       for (const name of [label, ...alts]) {
         const short = name.replace(pattern, '').trim();
@@ -322,17 +380,34 @@ export function rankAnswers(items, { views, resolved }) {
   return { answers, folded };
 }
 
+// The answers a list says everyone knows (def.known) that it would not accept, by name or by
+// any other accepted name. Wikidata re-files things: a game series becomes a "video game
+// franchise", a footballer's current club is marked as the one to prefer and hides his national
+// team. A list that has lost Messi is worse than no list, and nothing else would notice.
+export function missingKnown(items, known = []) {
+  if (!known.length) return [];
+  const forms = new Set();
+  for (const i of items) {
+    forms.add(normalizeAnswer(i.label));
+    for (const a of i.aliases) forms.add(normalizeAnswer(a));
+  }
+  return known.filter(name => !forms.has(normalizeAnswer(name)));
+}
+
 // Full pipeline for one category. Throws WikidataError('too_few') when the list is too short
-// to rank fairly, so nothing half-built gets written anywhere.
+// to rank fairly, WikidataError('too_many') when it was cut off and WikidataError('incomplete')
+// when it has lost an answer everyone knows, so nothing half-built gets written anywhere.
 export async function buildCategory(client, def) {
-  const rows = await client.sparql(buildQuery(def));
+  const { rows, selected } = await client.items(def, { whole: true });
   const { items, dropped } = cleanRows(rows, def);
   const min = def.minAnswers ?? DEFAULT_MIN_ANSWERS;
   if (items.length < min) throw new WikidataError('too_few', `only ${items.length} usable answers (need ${min})`, { dropped });
+  const absent = missingKnown(items, def.known);
+  if (absent.length) throw new WikidataError('incomplete', `it would not accept ${absent.join(', ')}, which the list gives as answers everyone knows; Wikidata has probably filed them under something else, so the list's pattern needs another look`, { dropped });
   const pv = await client.pageviews(items.map(i => i.title));
   const { answers, folded } = rankAnswers(items, pv);
   if (answers.length < min) throw new WikidataError('too_few', `only ${answers.length} answers after merging redirects (need ${min})`, { dropped });
-  return { answers, stats: { fetched: rows.length, kept: answers.length, dropped, folded } };
+  return { answers, stats: { fetched: selected, kept: answers.length, dropped, folded } };
 }
 
 // The daily file format: four tier strings of "name|alias,name|alias".

@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { createTestDb } from './helpers/db.js';
-import { importCategory } from '../engine/wikidata-import.js';
+import { importCategory, importOrder } from '../engine/wikidata-import.js';
 import { getQuestion, setStatus, approveQuestion, QuestionBankError } from '../engine/question-bank.js';
 
 const DEF = { key: 'planets', q: 'Name a planet in our solar system', category: 'science', where: '?item wdt:P31 wd:Q634.' };
@@ -157,6 +157,25 @@ Deno.test('repeated imports keep one review item and never re-raise what an admi
   assertEquals(await count(), 1);
 });
 
+Deno.test('lists never imported go first, then the one imported longest ago', async () => {
+  const db = await createTestDb();
+  const defs = ['Mercury', 'Venus', 'Earth', 'Mars'].map(p => (
+    { key: `moons-${p.toLowerCase()}`, q: `Name a moon or ring of ${p}`, category: 'science', where: '?item wdt:P31 wd:Q2537.' }));
+  const [mercury, venus, earth, mars] = defs;
+  assertEquals((await importOrder(db, defs)).map(d => d.key), defs.map(d => d.key));
+  const imported = async (def, daysAgo) => {
+    const r = await importCategory(db, def, built(PLANETS.map(([name, id, tier]) => [`${name} of ${def.key}`, id, tier])));
+    await db.query(`update question_sources set fetched_at = now() - make_interval(days => $2) where question_id = $1`, [r.questionId, daysAgo]);
+  };
+  await imported(venus, 2);
+  await imported(mars, 9);
+  assertEquals((await importOrder(db, defs)).map(d => d.key), [mercury, earth, mars, venus].map(d => d.key));
+  // A list's latest import is the one that counts.
+  await importCategory(db, mars, built(PLANETS.map(([name, id, tier]) => [`${name} of ${mars.key}`, id, tier])));
+  assertEquals((await importOrder(db, defs)).map(d => d.key), [mercury, earth, venus, mars].map(d => d.key));
+  assertEquals(await importOrder(db, []), []);
+});
+
 Deno.test('a definition without a database category is refused', async () => {
   const db = await createTestDb();
   await assertRejects(() => importCategory(db, { key: 'x', q: 'Name a thing please' }, built(PLANETS)), QuestionBankError, 'no database category');
@@ -173,6 +192,23 @@ Deno.test('every shared category definition is complete and uses a real category
     keys.add(c.key);
     assert(slugs.has(c.category), `${c.key}: unknown category ${c.category}`);
     assert(c.q.length >= 8 && c.q.length <= 120, c.key);
+    assert(/^Name\b/.test(c.q), c.key);
     assert(/\?item/.test(c.where), c.key);
+    assert(c.difficulty === undefined || [1, 2, 3].includes(c.difficulty), c.key);
+    assert(c.known === undefined || (Array.isArray(c.known) && c.known.length > 0 && c.known.every(n => typeof n === 'string' && n.trim())), c.key);
   }
+  // No two lists ask the same thing.
+  assertEquals(new Set(CATEGORIES.map(c => c.q.toLowerCase())).size, CATEGORIES.length);
+});
+
+Deno.test('a list can say how hard it is; otherwise its well-known answers decide', async () => {
+  const db = await createTestDb();
+  const hard = await importCategory(db, { ...DEF, key: 'hard-planets', q: 'Name a planet with rings', difficulty: 3 }, built(PLANETS));
+  assertEquals((await getQuestion(db, hard.questionId)).difficulty, 3);
+  // Eight answers, five of them in the two best-known tiers: hard by the count alone.
+  const counted = await importCategory(db, DEF, built(PLANETS));
+  assertEquals((await getQuestion(db, counted.questionId)).difficulty, 3);
+  const many = Array.from({ length: 60 }, (_, i) => [`Moon ${i}`, `Q9${i}`, i < 20 ? 0 : 3]);
+  const easy = await importCategory(db, { ...DEF, key: 'moons', q: 'Name a moon of a planet' }, built(many));
+  assertEquals((await getQuestion(db, easy.questionId)).difficulty, 1);
 });

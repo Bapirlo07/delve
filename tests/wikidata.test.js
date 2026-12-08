@@ -2,8 +2,8 @@
 // simulate rate limits, outages and timeouts.
 import { assert, assertEquals, assertRejects, assertStringIncludes } from '@std/assert';
 import {
-  buildQuery, parseBindings, createClient, cleanRows, rankAnswers, buildCategory, toTierStrings, tierCutoffs,
-  WikidataError, SPARQL_ENDPOINT, WIKIPEDIA_API,
+  buildSelection, buildNames, parseIds, parseBindings, createClient, cleanRows, rankAnswers, buildCategory, toTierStrings, tierCutoffs,
+  WikidataError, SPARQL_ENDPOINT, WIKIPEDIA_API, QUERY_LIMIT,
 } from '../engine/wikidata.js';
 
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers });
@@ -38,13 +38,35 @@ function client(fetch, extra = {}) {
 }
 
 // ---------------------------------------------------------------- query building
-Deno.test('queries keep only current entities with an English article, and fetch spelling variants', () => {
-  const q = buildQuery({ where: '?item wdt:P31 wd:Q11344.' });
+Deno.test('a list keeps only current entities with an English article, and its names include spelling variants', () => {
+  const q = buildSelection({ where: '?item wdt:P31 wd:Q11344.' });
+  assertStringIncludes(q, 'SELECT DISTINCT ?item');
   assertStringIncludes(q, '?item wdt:P31 wd:Q11344.');
   assertStringIncludes(q, 'FILTER NOT EXISTS { ?item wdt:P576 [] }');
   assertStringIncludes(q, 'schema:isPartOf <https://en.wikipedia.org/>');
-  assertStringIncludes(q, '"en-gb"');
   assertStringIncludes(q, 'LIMIT 700');
+  // Choosing the items asks for no names: that is what made long lists time out.
+  assertEquals(/label|altLabel/.test(q), false);
+  // A list can keep what has ended: a band that split up is still an answer to "name a band".
+  const kept = buildSelection({ where: '?item wdt:P31 wd:Q215380.', former: true });
+  assertEquals(kept.includes('P576'), false);
+  assertStringIncludes(kept, 'schema:isPartOf <https://en.wikipedia.org/>');
+  const n = buildNames(['Q556', 'Q560']);
+  assertStringIncludes(n, 'VALUES ?item { wd:Q556 wd:Q560 }');
+  assertStringIncludes(n, 'schema:isPartOf <https://en.wikipedia.org/>; schema:name ?title');
+  assertStringIncludes(n, '"en-gb"');
+  assertEquals(n.includes('LIMIT'), false);
+  // Names written the same in every language ("Goldfinger") are kept under "mul" with no
+  // English label: such an item still has a name, and its "mul" names count as English ones.
+  assertStringIncludes(n, 'COALESCE(SAMPLE(?en), SAMPLE(?mul)) AS ?label');
+  assertStringIncludes(n, 'OPTIONAL { ?item rdfs:label ?mul. FILTER(LANG(?mul) = "mul") }');
+  assertStringIncludes(n, '"en-ca", "mul"');
+});
+
+Deno.test('the list of items keeps each entity once and drops anything that is not an item', () => {
+  const item = id => ({ item: { value: `http://www.wikidata.org/entity/${id}` } });
+  assertEquals(parseIds(sparqlBody([item('Q5'), item('Q7'), item('Q5'), item('L9'), {}])), ['Q5', 'Q7']);
+  assertRejects(async () => parseIds({}), WikidataError);
 });
 
 Deno.test('response rows keep the entity id and drop incomplete rows', () => {
@@ -248,6 +270,24 @@ Deno.test('a category can exclude names by pattern, and trimmed names still pass
   assertEquals(items[1].aliases, ['Arsenal']);
 });
 
+Deno.test('a list can name its answers by their Wikipedia article, keeping the label as another name', () => {
+  const rows = [
+    { entityId: 'Q1', label: 'Carcharhinus leucas', title: 'Bull shark', alts: ['Zambezi shark'], family: null },
+    { entityId: 'Q2', label: 'great white shark', title: 'Great white shark', alts: ['white pointer'], family: null },
+    { entityId: 'Q3', label: 'Rhincodon typus', title: 'Whale shark (fish)', alts: [], family: null },
+    { entityId: 'Q4', label: 'Panthera tigris altaica', title: 'Siberian Tiger', alts: [], family: null },
+  ];
+  const byLabel = cleanRows(rows, {}).items;
+  assertEquals(byLabel.map(i => i.label), ['Carcharhinus leucas', 'Great White Shark', 'Rhincodon typus', 'Panthera tigris altaica']);
+  const byArticle = cleanRows(rows, { articleNames: true }).items;
+  // Cased like the other answers; a title with its own capitals is left as it is.
+  assertEquals(byArticle.map(i => i.label), ['Bull Shark', 'Great White Shark', 'Whale Shark', 'Siberian Tiger']);
+  assertEquals(byArticle[0].aliases, ['Carcharhinus leucas', 'Zambezi shark']);
+  // The label is not repeated as another name when it types the same as the article.
+  assertEquals(byArticle[1].aliases, ['White Pointer']);
+  assertEquals(byArticle[2].aliases, ['Rhincodon typus']);
+});
+
 Deno.test('people lists accept a family name only when exactly one person has it', () => {
   const people = [
     ['Q91', 'Abraham Lincoln', 'Lincoln'], ['Q8007', 'Franklin Delano Roosevelt', 'Roosevelt'],
@@ -268,8 +308,11 @@ Deno.test('people lists accept a family name only when exactly one person has it
 });
 
 Deno.test('people queries ask for the family name; other queries do not', () => {
-  assertStringIncludes(buildQuery({ where: '?item wdt:P39 wd:Q11696.', surnames: true }), 'wdt:P734');
-  assertEquals(buildQuery({ where: '?item wdt:P31 wd:Q11344.' }).includes('P734'), false);
+  const people = buildNames(['Q91'], { where: '?item wdt:P39 wd:Q11696.', surnames: true });
+  assertStringIncludes(people, 'wdt:P734');
+  // Family names are mostly kept under "mul"; the English label wins where there are both.
+  assertStringIncludes(people, 'COALESCE(SAMPLE(?famEn), SAMPLE(?famMul)) AS ?family');
+  assertEquals(buildNames(['Q556'], { where: '?item wdt:P31 wd:Q11344.' }).includes('P734'), false);
   const rows = parseBindings(sparqlBody([{ ...binding('Q91', 'Abraham Lincoln'), family: { value: 'Lincoln' } }]));
   assertEquals(rows[0].family, 'Lincoln');
 });
@@ -294,19 +337,72 @@ Deno.test('answers are ranked into tiers by page views, redirects folded in', ()
   assertEquals(answers.filter(a => a.provisionalTier === 2).length, g - s);
 });
 
+// The query service's side of reading a list: its items for the first query, and for each
+// later one the names of the items that query lists.
+function listAnswer(rows, url) {
+  const q = new URL(url).searchParams.get('query');
+  if (!q.includes('VALUES ?item')) return json(sparqlBody(rows.map(r => ({ item: r.item }))));
+  const asked = new Set(q.match(/wd:Q\d+/g).map(x => x.slice(3)));
+  return json(sparqlBody(rows.filter(r => r.label && asked.has(r.item.value.split('/').pop()))));
+}
+
+Deno.test('a list is read in two steps: its items, then their names a hundred at a time', async () => {
+  const rows = Array.from({ length: 250 }, (_, i) => binding(`Q${i + 1}`, `Lake ${i + 1}`));
+  rows[7] = { item: rows[7].item }; // an item with no English label
+  const f = fakeFetch(url => listAnswer(rows, url));
+  const { c } = client(f);
+  const def = { where: '?item wdt:P31 wd:Q23397.' };
+  const got = await c.items(def);
+  assertEquals([got.selected, got.truncated, got.rows.length], [250, false, 249]);
+  assertEquals(got.rows[0], { entityId: 'Q1', label: 'Lake 1', title: 'Lake 1', alts: [], family: null });
+  const queries = f.calls.map(x => new URL(x.url).searchParams.get('query'));
+  assertEquals(queries.length, 4);
+  assertEquals(queries[0], buildSelection(def));
+  assertEquals(queries.slice(1).map(q => q.match(/wd:Q\d+/g).length), [100, 100, 50]);
+  // As many items as a list may give means it was cut off.
+  assertEquals((await c.items(def, { limit: 250 })).truncated, true);
+  // Nothing found asks for no names.
+  const none = fakeFetch(() => json(sparqlBody([])));
+  assertEquals(await client(none).c.items(def), { rows: [], selected: 0, truncated: false });
+  assertEquals(none.calls.length, 1);
+});
+
 Deno.test('a list that is too short is refused before anything is written', async () => {
-  const f = fakeFetch(url => (url.startsWith(SPARQL_ENDPOINT)
-    ? json(sparqlBody(Array.from({ length: 10 }, (_, i) => binding(`Q${i}`, `Thing ${i}`))))
-    : json({ query: { pages: [] } })));
+  const few = Array.from({ length: 10 }, (_, i) => binding(`Q${i}`, `Thing ${i}`));
+  const f = fakeFetch(url => (url.startsWith(SPARQL_ENDPOINT) ? listAnswer(few, url) : json({ query: { pages: [] } })));
   const { c } = client(f);
   const e = await assertRejects(() => buildCategory(c, { key: 't', where: '?item ?p ?o.' }), WikidataError, 'only 10 usable answers');
   assertEquals(e.code, 'too_few');
 });
 
+Deno.test('a list that was cut off is refused before its names are asked for', async () => {
+  const many = Array.from({ length: QUERY_LIMIT }, (_, i) => binding(`Q${i + 1}`, `Thing ${i + 1}`));
+  const f = fakeFetch(url => listAnswer(many, url));
+  const { c } = client(f);
+  const e = await assertRejects(() => buildCategory(c, { key: 't', where: '?item ?p ?o.' }), WikidataError, `${QUERY_LIMIT} items or more`);
+  assertEquals(e.code, 'too_many');
+  assertEquals(f.calls.length, 1);
+  // One fewer is a whole list.
+  const g = fakeFetch(url => (url.startsWith(SPARQL_ENDPOINT) ? listAnswer(many.slice(1), url) : json({ query: { pages: [] } })));
+  const { answers } = await buildCategory(client(g).c, { key: 't', where: '?item ?p ?o.' });
+  assertEquals(answers.length, QUERY_LIMIT - 1);
+});
+
+Deno.test('a list that has lost an answer everyone knows is refused', async () => {
+  const rows = Array.from({ length: 30 }, (_, i) => binding(`Q${i}`, `Volcano ${i}`, `Volcano ${i}`, i === 0 ? ['Mount Volcano Zero'] : []));
+  const f = fakeFetch(url => (url.startsWith(SPARQL_ENDPOINT) ? listAnswer(rows, url) : json({ query: { pages: [] } })));
+  const def = { key: 'v', where: '?item ?p ?o.', known: ['volcano 3', 'Mount Volcano Zero', 'Etna'] };
+  const e = await assertRejects(() => buildCategory(client(f).c, def), WikidataError, 'would not accept Etna,');
+  assertEquals(e.code, 'incomplete');
+  // Another spelling, or another accepted name, counts as there.
+  const { answers } = await buildCategory(client(f).c, { ...def, known: ['volcano 3', 'Mount Volcano Zero'] });
+  assertEquals(answers.length, 30);
+});
+
 Deno.test('a full category build produces ranked answers and daily-file strings', async () => {
   const rows = Array.from({ length: 30 }, (_, i) => binding(`Q${i}`, `Volcano ${i}`, `Volcano ${i}`, i === 0 ? ['Mount Volcano Zero'] : []));
   const f = fakeFetch(url => {
-    if (url.startsWith(SPARQL_ENDPOINT)) return json(sparqlBody(rows));
+    if (url.startsWith(SPARQL_ENDPOINT)) return listAnswer(rows, url);
     const batch = decodeURIComponent(url.match(/titles=([^&]*)/)[1]).split('|');
     return json({ query: { pages: batch.map(t => ({ title: t, pageviews: { a: 1000 - Number(t.split(' ')[1]) } })) } });
   });

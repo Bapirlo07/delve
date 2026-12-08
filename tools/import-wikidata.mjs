@@ -6,6 +6,11 @@
 //   deno task import-wikidata --local              dry run into an in-memory database seeded from
 //                                                  supabase/seed.sql; prints what would change
 //   deno task import-wikidata --no-cache           ignore cached Wikidata responses
+//   deno task import-wikidata --minutes 45         start no new list after this long; the lists
+//                                                  not reached go first on the next run
+//
+// Lists are imported in order of need: those never imported first, then the one imported longest
+// ago.
 //
 // Wikidata and Wikipedia responses are cached in .cache/wikidata for 7 days, so re-runs are cheap
 // and polite. Imports never publish anything: new questions go to review, and new answers for
@@ -14,7 +19,7 @@
 import postgres from 'npm:postgres@4.2.0';
 import { CATEGORIES } from '../engine/wikidata-categories.js';
 import { createClient, buildCategory, WikidataError } from '../engine/wikidata.js';
-import { importCategory } from '../engine/wikidata-import.js';
+import { importCategory, importOrder } from '../engine/wikidata-import.js';
 import { fromPostgresJs, postgresOptions } from '../engine/db.js';
 import { createLocalDb } from './local-db.js';
 import { fileCache } from './file-cache.js';
@@ -30,7 +35,13 @@ if (unknown.length) {
   console.error(`Unknown categories in --only: ${unknown.join(', ')}. Known: ${CATEGORIES.map(c => c.key).join(', ')}`);
   Deno.exit(2);
 }
-const defs = wanted ? CATEGORIES.filter(c => wanted.includes(c.key)) : CATEGORIES;
+const chosen = wanted ? CATEGORIES.filter(c => wanted.includes(c.key)) : CATEGORIES;
+const minutes = flag('--minutes') ? Number(opt('--minutes')) : null;
+if (minutes != null && !(minutes > 0)) {
+  console.error('--minutes needs a number above 0, for example --minutes 45.');
+  Deno.exit(2);
+}
+const started = Date.now();
 
 const repo = Deno.env.get('GITHUB_SERVER_URL') && Deno.env.get('GITHUB_REPOSITORY')
   ? `${Deno.env.get('GITHUB_SERVER_URL')}/${Deno.env.get('GITHUB_REPOSITORY')}` : 'local run';
@@ -54,8 +65,11 @@ if (flag('--local')) {
   db = fromPostgresJs(postgres(url, postgresOptions({ max: 1, prepare: false, onnotice: () => {} })));
 }
 
+const defs = await importOrder(db, chosen);
 const results = [];
+const notReached = [];
 for (const def of defs) {
+  if (minutes != null && Date.now() - started >= minutes * 60_000) { notReached.push(def.key); continue; }
   console.log(`${def.key}`);
   try {
     const built = await buildCategory(client, def);
@@ -82,6 +96,7 @@ for (const def of defs) {
 
 const ok = results.filter(r => r.ok);
 console.log(`\nDone: ${ok.length} imported, ${results.length - ok.length} skipped.`);
+if (notReached.length) console.log(`Out of time after ${minutes} minutes; ${notReached.length} lists go first on the next run: ${notReached.join(', ')}.`);
 console.log(`Requests: ${client.stats.requests}, retries: ${client.stats.retries}, cache hits: ${client.stats.cacheHits}.`);
 if (flag('--local')) {
   const { rows: [c] } = await db.query(`select (select count(*) from questions)::int as questions,
