@@ -9,8 +9,9 @@
 // (also --countdown=N). Each sets the same-named Raid setting for every new room.
 //
 // The endless delve asks from the server's bank only when it holds at least as many questions as
-// the game's own files, and the starting questions are fewer. To try it: deno task game-dev --bank=60
-// adds that many made-up questions ("Name a whole number from 300 to 399").
+// the game's own files, and the starting questions have never been played. To try it:
+// deno task game-dev --bank=60 adds that many made-up questions ("Name a whole number from 300 to
+// 399"), each as if a daily had asked it long ago.
 //
 // Each new browser gets its own anonymous player. To try a Raid with two players on one computer,
 // open http://127.0.0.1:8788/ and http://localhost:8788/: they are separate sites to the browser,
@@ -37,6 +38,8 @@ async function addBank(db, n) {
     const q = await createQuestion(db, { slug: `numbers-${i}`, text: `Name a whole number from ${i * 100} to ${i * 100 + 99}`, category: 'general-knowledge', difficulty: 1, answers });
     await setStatus(db, q.id, 'reviewing');
     await approveQuestion(db, q.id);
+    // As if a daily had asked it long ago: endless delves ask only questions already played.
+    await db.query(`insert into question_usage (question_id, used_on, context) values ($1, (now() at time zone 'utc')::date - 400, 'daily')`, [q.id]);
   }
 }
 

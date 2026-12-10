@@ -6,7 +6,7 @@ import { createQuestion, setStatus, approveQuestion } from '../engine/question-b
 import { scheduleDay, lockDue, currentDay, addDays } from '../engine/scheduler.js';
 import { createRoom, joinRoom, startRaid } from '../engine/raid.js';
 import { handleDaily } from '../engine/daily-api.js';
-import { endlessPicks, endlessAnswer, BATCH, MAX_BATCH } from '../engine/endless.js';
+import { endlessPicks, endlessAnswer, endlessFinds, BATCH, MAX_BATCH } from '../engine/endless.js';
 
 const CATS = ['geography', 'science', 'history', 'sport', 'entertainment', 'computing', 'nature', 'general-knowledge'];
 const WORDS = ['river', 'mountain', 'island', 'desert', 'planet', 'element', 'emperor', 'battle', 'stadium', 'trophy', 'film', 'album',
@@ -14,17 +14,23 @@ const WORDS = ['river', 'mountain', 'island', 'desert', 'planet', 'element', 'em
 
 // n approved questions with distinct wording and answers (so none are related), each with a
 // slug as the game's own questions have ("q-river"). Twelve answers each, three in every tier.
-async function bank(db, n, { approve = true, from = 0 } = {}) {
+// Each was the prompt of a daily long ago (played), unless played is false: an endless delve
+// asks only questions ranked play has already asked.
+async function bank(db, n, { approve = true, played = approve, from = 0 } = {}) {
   const ids = [];
   for (let i = from; i < from + n; i++) {
     const w = WORDS[i];
     const answers = Array.from({ length: 12 }, (_, k) => ({ canonical: `${w} ${k}`, provisionalTier: k % 4, aliases: [`alt ${w} ${k}`] }));
     const q = await createQuestion(db, { slug: `q-${w}`, text: `Name a famous ${w}`, category: CATS[i % CATS.length], difficulty: (i % 3) + 1, answers });
     if (approve) { await setStatus(db, q.id, 'reviewing'); await approveQuestion(db, q.id); }
+    if (played) await playedOn(db, q.id, -400);
     ids.push(q.id);
   }
   return ids;
 }
+// Records a question as played in a daily `days` from today (negative: in the past).
+const playedOn = (db, id, days, context = 'daily') => db.query(
+  `insert into question_usage (question_id, used_on, context) values ($1, (now() at time zone 'utc')::date + $2::int, $3)`, [id, days, context]);
 
 const call = (db, player, body) => handleDaily(db, player, body);
 const answersOf = async (db, questionId) =>
@@ -88,11 +94,34 @@ Deno.test('only live questions with answers are asked', async () => {
   // Nor can they be answered by naming them.
   for (const id of [waiting, archived]) {
     const r = await call(db, player, { action: 'endlessSubmit', questionId: id, answer: 'x' });
-    assertEquals([r.status, r.body.error.code], [409, 'not_playable']);
+    assertEquals([r.status, r.body.error.code], [409, 'not_in_play']);
   }
   const none = await call(db, player, { action: 'endlessSubmit', questionId: crypto.randomUUID(), answer: 'x' });
   assertEquals([none.status, none.body.error.code], [404, 'not_found']);
   assertEquals(await stored(db, player), []);
+});
+
+Deno.test('only questions a daily or a Raid has already asked are part of an endless delve', async () => {
+  const db = await createTestDb();
+  const played = await bank(db, 3);
+  const [fresh, ahead, inRaid, raidToday, yesterday] = await bank(db, 5, { played: false, from: 3 });
+  // Not played yet: an approved question no daily or Raid has asked, and one scheduled for a
+  // day to come. Played: one asked by a Raid that is over, and one asked by yesterday's daily.
+  await playedOn(db, ahead, 5);
+  await playedOn(db, raidToday, 0, 'raid');
+  await playedOn(db, yesterday, -1);
+  const player = crypto.randomUUID();
+  const r = await endlessPicks(db, { playerId: player, count: 20 });
+  assertEquals([r.bank, new Set(r.questions.map(q => q.questionId))], [5, new Set([...played, raidToday, yesterday])]);
+  // A question not played yet can't be answered by naming it, and nothing is stored.
+  for (const questionId of [fresh, ahead, inRaid]) {
+    const tried = await call(db, player, { action: 'endlessSubmit', questionId, answer: 'x' });
+    assertEquals([tried.status, tried.body.error.code], [409, 'not_in_play']);
+  }
+  assertEquals(await stored(db, player), []);
+  // Once a daily has asked it, it joins.
+  await playedOn(db, fresh, 0);
+  assertEquals((await endlessPicks(db, { playerId: player })).bank, 6);
 });
 
 // Plays a long run as the game does: a batch at a time, asking for the next one while it still
@@ -212,7 +241,7 @@ Deno.test('a prompt of today\'s daily delve, or of a day already scheduled, is n
   assertEquals((await endlessPicks(db, { playerId: player, count: 20 })).bank, 20);
 });
 
-Deno.test('the questions of a Raid in progress are held back from its players, and nobody else', async () => {
+Deno.test('the questions of a Raid in progress are held back from everyone', async () => {
   const db = await createTestDb();
   const ids = await bank(db, 10);
   const [ann, bob, cat] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
@@ -223,15 +252,17 @@ Deno.test('the questions of a Raid in progress are held back from its players, a
   await startRaid(db, { roomId: room.roomId, playerId: ann });
   const raid = (await db.query('select question_id from raid_room_questions where room_id = $1', [room.roomId])).rows.map(r => r.question_id);
   assert(raid.length > 0 && raid.length < 10);
-  for (const p of [ann, bob]) {
+  // Its players, and anyone they pass a round's question to (the Raid's state names it).
+  for (const p of [ann, bob, cat]) {
     const { questions, bank: size } = await endlessPicks(db, { playerId: p, count: 20 });
     assertEquals(size, 10 - raid.length);
     assertEquals(new Set(questions.map(q => q.questionId)), new Set(ids.filter(id => !raid.includes(id))));
-    const tried = await call(db, p, { action: 'endlessSubmit', questionId: raid[0], answer: 'x' });
-    assertEquals([tried.status, tried.body.error.code], [409, 'not_in_play']);
+    for (const questionId of raid) {
+      const tried = await call(db, p, { action: 'endlessSubmit', questionId, answer: 'x' });
+      assertEquals([tried.status, tried.body.error.code], [409, 'not_in_play']);
+    }
+    assertEquals(await stored(db, p), []);
   }
-  assertEquals((await endlessPicks(db, { playerId: cat })).bank, 10);
-  assertEquals((await call(db, cat, { action: 'endlessSubmit', questionId: raid[0], answer: 'x' })).status, 200);
   // Once the Raid is over they are free again.
   await db.query(`update raid_rooms set status = 'finished', finished_at = now() where id = $1`, [room.roomId]);
   assertEquals((await endlessPicks(db, { playerId: ann })).bank, 10);
@@ -263,6 +294,15 @@ Deno.test('of two live questions that ask the same thing, one is asked; a double
     const tried = await call(db, player, { action: 'endlessSubmit', questionId, answer: 'x' });
     assertEquals([tried.status, tried.body.error.code], [409, 'not_in_play']);
   }
+  // A double that may not be asked yet (never played) keeps nothing out: question 6 overlaps a
+  // newer one with more answers that no daily or Raid has asked, and is asked itself.
+  const [newer] = await bank(db, 1, { played: false, from: 9 });
+  await link(ids[6], newer, 'overlap');
+  assertEquals(await dealt(), [5, new Set(ids.slice(4))]);
+  await playedOn(db, newer, -1);
+  assert((await answersOf(db, newer)).length >= (await answersOf(db, ids[6])).length);
+  await db.query('update accepted_answers set active = false where id = (select max(id) from accepted_answers where question_id = $1)', [ids[6]]);
+  assertEquals(await dealt(), [5, new Set([ids[4], ids[5], newer, ids[7], ids[8]])]);
 });
 
 // ----- answers -----
@@ -276,11 +316,13 @@ Deno.test('an endless answer is checked and scored on the server, as practice', 
   const relic = a1.find(a => a.provisional_tier === 3);
   const r = await call(db, player, { action: 'endlessSubmit', questionId: q1.questionId, answer: relic.canonical.toUpperCase() });
   assertEquals(r.status, 200);
-  assertEquals(r.body.result, { outcome: 'correct', tier: 3, points: 100, display: relic.canonical });
-  // The reveal: up to three of the rarest answers, Relics first, never the player's own.
-  assertEquals(r.body.finds.length, 3);
-  assert(!r.body.finds.some(f => f.answer === relic.canonical), 'the player\'s own answer is shown as a rarest find');
-  assertEquals(r.body.finds.map(f => f.tier), [3, 3, 2]);
+  assertEquals(r.body.result, { outcome: 'correct', tier: 3, points: 100, display: relic.canonical, repeated: false });
+  // The reveal: the day's three rarest answers, Relics first, without the player's own. This
+  // question has three Relics, so they are the three, and the player found one of them.
+  const day = await endlessFinds(db, q1.questionId);
+  assertEquals(day.map(f => f.tier), [3, 3, 3]);
+  assert(day.some(f => f.answer === relic.canonical));
+  assertEquals(r.body.finds, day.filter(f => f.answer !== relic.canonical));
   assert(r.body.finds.every(f => a1.some(a => a.canonical === f.answer && a.provisional_tier === f.tier)));
   // Another way to write it, and a spelling slip, count as the answer.
   const a2 = await answersOf(db, q2.questionId);
@@ -313,9 +355,48 @@ Deno.test('the reveal shows the same finds all day, at the tiers the answers sco
   assertEquals(await finds(), [{ answer: star.canonical, tier: 3 }]);
   const own = await call(db, player, { action: 'endlessSubmit', questionId: id, answer: star.canonical });
   assertEquals([own.body.result.tier, own.body.result.points, own.body.finds], [3, 100, []]);
+  await db.query('delete from rarity_snapshots where question_id = $1', [id]);
+  // Typing one of the three shows the other two, never a fourth: answering again can't be used
+  // to see more of the question's rarest answers.
+  const three = await finds();
+  assertEquals(three.length, 3);
+  const mine = await call(db, crypto.randomUUID(), { action: 'endlessSubmit', questionId: id, answer: three[1].answer });
+  assertEquals([mine.body.result.outcome, mine.body.finds], ['correct', [three[0], three[2]]]);
   // An answer that has been switched off is never shown.
   await db.query('update accepted_answers set active = false where id = $1', [star.id]);
-  assertEquals(await finds(), []);
+  assertEquals((await finds()).some(f => f.answer === star.canonical), false);
+});
+
+Deno.test('an answer sent again after a lost reply is stored once', async () => {
+  const db = await createTestDb();
+  const [id] = await bank(db, 1);
+  const [right] = await answersOf(db, id);
+  const player = crypto.randomUUID();
+  const send = answer => call(db, player, { action: 'endlessSubmit', questionId: id, answer });
+  const first = await send(right.canonical);
+  assertEquals([first.status, first.body.result.repeated], [200, false]);
+  // The same text again, and with the spaces the answer check cleans away: the first result.
+  for (const again of [await send(right.canonical), await send(`  ${right.canonical} `)]) {
+    assertEquals(again.body.result, { ...first.body.result, repeated: true });
+    assertEquals(again.body.finds, first.body.finds);
+  }
+  assertEquals((await stored(db, player)).length, 1);
+  // A burnt-out candle sent twice is one too; a different answer is another answer.
+  await send(''); await send('');
+  await send('something else');
+  assertEquals((await stored(db, player)).map(r => r.outcome), ['correct', 'timeout', 'incorrect']);
+  // After answering another question, the same answer is a new one: the question has come
+  // round again. So is one sent more than ten minutes after the first.
+  await send(right.canonical);
+  assertEquals((await stored(db, player)).length, 4);
+  const [other] = await bank(db, 1, { from: 1 });
+  await call(db, player, { action: 'endlessSubmit', questionId: other, answer: 'x' });
+  assertEquals((await send(right.canonical)).body.result.repeated, false);
+  await db.query(`update player_submissions set submitted_at = submitted_at - interval '11 minutes' where player_id = $1`, [player]);
+  assertEquals((await send(right.canonical)).body.result.repeated, false);
+  assertEquals((await stored(db, player)).filter(r => r.question_id === id).length, 6);
+  // Another player's answer is their own.
+  assertEquals((await call(db, crypto.randomUUID(), { action: 'endlessSubmit', questionId: id, answer: right.canonical })).body.result.repeated, false);
 });
 
 Deno.test('bad requests and signed-out players are refused', async () => {

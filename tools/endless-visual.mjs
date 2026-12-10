@@ -43,8 +43,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const check = (ok, what) => { if (!ok) throw new Error(`Check failed: ${what}`); console.log(`  ok  ${what}`); };
 
 // Opens the game. Every request to the daily function is noted with its action and what came
-// back; `refuse` names actions the server refuses as one from before endless delves would.
-async function open(view, { server = game, refuse = [] } = {}) {
+// back; `refuse` names actions the server refuses as one from before endless delves would, and
+// `slow` holds back the first request of each action named, by that many milliseconds.
+async function open(view, { server = game, refuse = [], slow = {} } = {}) {
   const ctx = await browser.createBrowserContext();
   const page = await ctx.newPage();
   await page.setViewport(VIEWS[view]);
@@ -68,6 +69,11 @@ async function open(view, { server = game, refuse = [] } = {}) {
         status: 400, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' },
         body: JSON.stringify({ error: { code: 'unknown_action', message: 'Unknown action' } }),
       });
+    }
+    if (action && slow[action]) {
+      const ms = slow[action];
+      delete slow[action];
+      return void setTimeout(() => req.continue(), ms);
     }
     return req.continue();
   });
@@ -112,11 +118,14 @@ async function next(p) {
 const rightAnswer = async (p, text) => (await p.server.db.query(
   `select a.canonical, a.provisional_tier as tier from accepted_answers a join questions q on q.id = a.question_id
     where q.text = $1 and a.active order by a.provisional_tier desc, a.id limit 1`, [text])).rows[0];
-// The device's own questions and a right answer to each, from the page itself.
+// The device's own questions and a right answer to each, from the page itself. Where the
+// built-in bank and data/pool.json ask the same thing, the built-in question's answer: the game
+// accepts it either way (the question kept also takes the other's answers, js/deal.js), and with
+// no connection and no cached copy of data/pool.json the game has only the built-in bank.
 const ownAnswers = page => page.evaluate(async () => {
   const pool = await fetch('data/pool.json').then(r => r.json()).then(d => d.prompts).catch(() => []);
   // deno-lint-ignore no-undef
-  return Object.fromEntries([...PROMPTS, ...pool].map(q => [q.q, q.t.find(Boolean).split(',')[0].split('|')[0]]));
+  return Object.fromEntries([...pool, ...PROMPTS].map(q => [q.q, q.t.find(Boolean).split(',')[0].split('|')[0]]));
 });
 const idOf = page => page.evaluate(() => JSON.parse(localStorage.getItem('delve.session') || 'null')?.access_token ?? null);
 const storedFor = async (p, id) => (await p.server.db.query(
@@ -161,6 +170,10 @@ async function fromTheBank() {
   const stored = await storedFor(p, id);
   check(stored.length === asked.length && stored.every((s, i) => s.text === asked[i]), 'the server stored each answer, in order, as endless answers');
   check(stored[0].points === [10, 30, 60, 100][right.tier] && stored.at(-1).outcome === 'timeout', 'with the score of the first and the burnt-out candle of the last');
+  // The device remembers the bank's questions apart from its own, so they never push its own out.
+  const lists = await page.evaluate(() => [JSON.parse(localStorage.getItem('delve.seen') || '{}'), JSON.parse(localStorage.getItem('delve.seenBank') || '{}')]);
+  const slugs = (await game.db.query(`select slug from questions where text = any($1::text[])`, [`{${asked.map(t => `"${t}"`).join(',')}}`])).rows.map(r => r.slug);
+  check(slugs.length === asked.length && slugs.every(s => s in lists[1] && !(s in lists[0])), 'the bank\'s questions are remembered apart from the device\'s own');
 
   // End delve asks first, as Leave does.
   await press(p, 'End delve');
@@ -187,7 +200,8 @@ async function offlineFromTheStart() {
   await page.setOfflineMode(true);
   const text = await begin(p);
   check(text in own, `with no connection the run asks the device's own questions ("${text}")`);
-  check(TIER.includes(await answer(p, own[text])), 'and checks the answer in the browser');
+  const verdict = await answer(p, own[text]);
+  check(TIER.includes(verdict), `and checks the answer in the browser ("${own[text]}": ${verdict})`);
   await shot(p, 'offline', 'own-question');
   const second = await next(p);
   check(second in own && second !== text, 'and goes on with another');
@@ -229,6 +243,25 @@ async function connectionDrops() {
   await p.ctx.close();
 }
 
+// A first batch that is slow to come: the run doesn't wait for it, and it joins after the
+// question on screen.
+async function slowFirstBatch() {
+  const p = await open('phone', { slow: { endlessQuestions: 7000 } });
+  const own = await ownAnswers(p.page);
+  const bank = new Set((await game.db.query(`select text from questions where status = 'approved'`)).rows.map(r => r.text));
+  const started = Date.now();
+  const first = await begin(p);
+  const took = Date.now() - started;
+  check(first in own && count(p, 'endlessQuestions') === 0, `the run starts on the device's own questions before the batch comes ("${first}")`);
+  check(took < 6000, `without waiting for it (the first prompt was up in ${(took / 1000).toFixed(1)} s)`);
+  check(TIER.includes(await answer(p, own[first])), 'and checks that one in the browser');
+  while (count(p, 'endlessQuestions') === 0) await sleep(200);
+  const second = await next(p);
+  check(bank.has(second) && !(second in own), `once the batch is in, the next prompt is from the bank ("${second}")`);
+  await shot(p, 'slow-batch', 'from-the-bank');
+  await p.ctx.close();
+}
+
 // What a player sees when the server can't serve endless delves: the game as it was.
 async function ownQuestionsOnly(scenario, why, options) {
   const p = await open('phone', options);
@@ -251,6 +284,7 @@ try {
   await fromTheBank();
   await offlineFromTheStart();
   await connectionDrops();
+  await slowFirstBatch();
   await ownQuestionsOnly('old-server', 'a server without endless delves', { refuse: ['endlessQuestions', 'endlessSubmit'] });
   await ownQuestionsOnly('small-bank', 'a bank smaller than the game\'s own questions', { server: small });
 } catch (e) {

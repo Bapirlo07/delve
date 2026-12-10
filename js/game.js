@@ -150,13 +150,10 @@
   // the device's own questions instead (see ownPool).
   const BANK_BATCH = 12;    // questions asked for at a time
   const BANK_LOW = 3;       // more are asked for when fewer than this are waiting
-  const BANK_WAIT = 4000;   // how long a new run waits for its first batch, in ms
   const BANK_REST = 30000;  // after a request failed, how long until the next, in ms
   function openBank(poolReady) {
     const O = window.DelveOnline;
-    const bank = { ready: [], busy: false, off: !(O && O.endless && O.enabled), restUntil: 0, onBatch: null, pool: [] };
-    // The device's own questions, once loaded: the hints name each one under the ids it stands for.
-    poolReady.then(pool => { bank.pool = pool; });
+    const bank = { ready: [], busy: false, off: !(O && O.endless && O.enabled), restUntil: 0, onBatch: null };
     // holding: the server's questions the run has been handed and hasn't asked yet.
     bank.ask = holding => {
       if (bank.off || bank.busy || !O.available() || Date.now() < bank.restUntil) return null;
@@ -164,9 +161,12 @@
       const sent = Date.now();
       return (async () => {
         try {
-          const r = await O.endless.questions({ count: BANK_BATCH, holding, seen: Deal.hints(Deal.twins(seenMap(), bank.pool)) });
+          // What the device has shown from its own files, each question under every id it stands
+          // for (Deal.twins), so the server counts it as seen whichever id it knows it by.
+          const pool = await poolReady;
+          const r = await O.endless.questions({ count: BANK_BATCH, holding, seen: Deal.hints(Deal.twins(ownSeen(), pool)) });
           // A bank smaller than the game's own questions would make a run shorter, not longer.
-          if (!(r.bank >= (await poolReady).length)) { bank.off = true; return; }
+          if (!(r.bank >= pool.length)) { bank.off = true; return; }
           const list = (Array.isArray(r.questions) ? r.questions : [])
             .filter(q => q && typeof q.questionId === 'string' && typeof q.text === 'string' && q.text)
             // A question the game also has in its own files has the same id in both (its slug),
@@ -190,24 +190,27 @@
   // server, an expired sign-in. A plain refusal (the question is no longer in play) stays one.
   const mayMend = e => !e || e.code === 'network' || !(e.status >= 400 && e.status < 500) || e.status === 401 || e.status === 429;
 
-  // An endless delve's first questions: the bank's when it answers in time, the device's own in
-  // a random order otherwise (Deal.order). The list carries the pool and the bank for the run.
+  // An endless delve's first questions: the device's own in a random order (Deal.order), with the
+  // bank asked for its first batch at the same time. Nothing waits for it: a batch that comes
+  // during the entrance walk takes the places of these, and a later one comes in after the
+  // question on screen (bankBatch). The list carries the pool and the bank for the run.
   async function endlessPrompts() {
     const poolReady = ownPool();
     const bank = openBank(poolReady);
-    const first = bank.ask([]);
-    if (first) await Promise.race([first, wait(BANK_WAIT)]);
+    bank.ask([]);
     const pool = await poolReady;
-    const list = bank.ready.length ? Deal.take([], -1, bank.ready.shift().list) : Deal.order(pool, seenMap());
+    const list = Deal.order(pool, seenMap());
     list.pool = pool;
     list.bank = bank;
     return list;
   }
-  // Puts what the bank has sent into the run, after the question on screen.
+  // Puts what the bank has sent into the run: in place of the device's own questions while none
+  // has been shown yet (the entrance walk), otherwise after the question on screen.
   function bankBatch(me) {
     if (run !== me || me.phase === 'done') return;
+    const at = me.phase === 'intro' ? -1 : me.i;
     const seen = Deal.twins(seenMap(), me.pool);
-    for (const b of me.bank.ready.splice(0)) me.prompts = Deal.take(me.prompts, me.i, b.list, seen, b.sent);
+    for (const b of me.bank.ready.splice(0)) me.prompts = Deal.take(me.prompts, at, b.list, seen, b.sent);
   }
   // Asks the bank for more when the run is about to run out of its questions.
   function topUp(me) {
@@ -222,17 +225,26 @@
     me.prompts = me.prompts.slice(0, me.i + 1);
     me.bank.restUntil = Date.now() + BANK_REST;
   }
-  // Which questions this device has shown, and when: { [id]: time }. Kept in the browser's
-  // storage, and in memory for this visit, so the order still knows what a run has asked where
-  // the browser stores nothing.
-  const shownNow = {};
-  const seenMap = () => Object.assign({}, store.get('seen', {}), shownNow);
-  function markSeen(id) {
-    const seen = store.get('seen', {});
-    seen[id] = shownNow[id] = Date.now();
+  // Which questions this device has shown, and when: { [id]: time }. The device's own questions
+  // (and the daily's) are kept under 'seen'; questions only the server's bank has, under
+  // 'seenBank', with a limit of their own, so a long run from the bank never pushes out the times
+  // of the device's own. Both are kept in memory for this visit too, so the order still knows
+  // what a run has asked where the browser stores nothing.
+  const SEEN = { seen: 800, seenBank: 200 };
+  const shownNow = { seen: {}, seenBank: {} };
+  const ownSeen = () => Object.assign({}, store.get('seen', {}), shownNow.seen);
+  const seenMap = () => Object.assign({}, store.get('seenBank', {}), shownNow.seenBank, ownSeen());
+  // A question from the server's bank (not a daily prompt) that the device's own pool doesn't
+  // have under any id.
+  const bankOnly = (p, pool) => !!(p.server && p.server.challengeId == null)
+    && !(pool || []).some(o => o.id === p.id || (o.also || []).includes(p.id));
+  function markSeen(p, pool) {
+    const key = bankOnly(p, pool) ? 'seenBank' : 'seen';
+    const seen = store.get(key, {});
+    seen[p.id] = shownNow[key][p.id] = Date.now();
     const keys = Object.keys(seen);
-    if (keys.length > 800) keys.sort((a, b) => seen[a] - seen[b]).slice(0, keys.length - 800).forEach(k => delete seen[k]);
-    store.set('seen', seen);
+    if (keys.length > SEEN[key]) keys.sort((a, b) => seen[a] - seen[b]).slice(0, keys.length - SEEN[key]).forEach(k => delete seen[k]);
+    store.set(key, seen);
   }
 
   // ---------- odometer ----------
@@ -536,7 +548,7 @@
     run.phase = 'reveal';
     clearInterval(run.timer);
     const p = run.prompts[run.i];
-    markSeen(p.id);
+    markSeen(p, run.pool);
     ui.input.disabled = true;
     $('#btnDescend').disabled = true;
     ui.input.blur();

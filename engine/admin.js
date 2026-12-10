@@ -50,8 +50,8 @@ export async function overview(db) {
 }
 
 // ---------------------------------------------------------------- one question
-// Usage and how players answer: plays by context, outcomes of scored answers, each answer's
-// popularity (distinct players), and the commonest answers the bank didn't recognise.
+// Usage and how players answer: plays by context, outcomes of daily and Raid answers, each
+// answer's popularity (distinct players), and the commonest answers the bank didn't recognise.
 export async function questionStats(db, id, { days = 90 } = {}) {
   const window = int(days, 90, 1, 3650);
   const q = await one(db, 'select id, times_used, last_used_on, answer_diversity from questions where id = $1', [id]);
@@ -60,7 +60,7 @@ export async function questionStats(db, id, { days = 90 } = {}) {
     `select context::text, count(*)::int as n, to_char(max(used_on), 'YYYY-MM-DD') as last from question_usage where question_id = $1 group by context`, [id]);
   const { rows: outcomes } = await db.query(
     `select outcome::text, count(*)::int as n from player_submissions
-      where question_id = $1 and submitted_at > now() - make_interval(days => $2) group by outcome`, [id, window]);
+      where question_id = $1 and context in ('daily', 'raid') and submitted_at > now() - make_interval(days => $2) group by outcome`, [id, window]);
   const { rows: popularity } = await db.query(
     `select a.id, a.canonical, a.provisional_tier as tier, a.active, count(distinct s.player_id)::int as players
        from accepted_answers a
@@ -74,7 +74,8 @@ export async function questionStats(db, id, { days = 90 } = {}) {
   const n = k => outcomes.find(o => o.outcome === k)?.n || 0;
   const correct = n('correct');
   // Out of the answers actually typed and judged: timeouts don't count. (A second try at a
-  // daily or Raid prompt is never stored, so there are no duplicates to leave out.)
+  // daily or Raid prompt is never stored, so there are no duplicates to leave out. Endless
+  // answers are: a player meets the same question again on every pass through the bank.)
   const judged = correct + n('incorrect') + n('unrecognised');
   const answered = popularity.reduce((a, p) => a + p.players, 0);
   return {

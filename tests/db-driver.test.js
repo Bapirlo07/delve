@@ -119,7 +119,7 @@ Deno.test({
   fn: async () => {
     const { createTestDb } = await import('./helpers/db.js');
     const { createQuestion, setStatus, approveQuestion } = await import('../engine/question-bank.js');
-    const { endlessPicks, endlessFinds, heldBack } = await import('../engine/endless.js');
+    const { endlessPicks, endlessFinds, endlessEligible } = await import('../engine/endless.js');
     await withDriver(async (db, pg) => {
       // The bank is made on the in-memory database directly (see the note at the top).
       const ids = [];
@@ -128,6 +128,8 @@ Deno.test({
         const q = await createQuestion(pg, { slug: `q-${w}`, text: `Name a famous ${w}`, category: 'geography', answers });
         await setStatus(pg, q.id, 'reviewing');
         await approveQuestion(pg, q.id);
+        // An endless delve asks only questions a daily or a Raid has already asked.
+        await pg.query(`insert into question_usage (question_id, used_on, context) values ($1, (now() at time zone 'utc')::date - 30, 'daily')`, [q.id]);
         ids.push(q.id);
       }
       const player = crypto.randomUUID();
@@ -137,10 +139,10 @@ Deno.test({
       const some = await endlessPicks(db, { playerId: player, count: 20, holding: ids.slice(0, 2), seen: { 'q-planet': Date.now() - 1000 } });
       assertEquals(some.questions.map(q => [q.slug, q.seenBefore]).sort(), [['q-desert', false], ['q-island', false], ['q-planet', true]]);
       assertEquals(some.questions[2].slug, 'q-planet', 'a question the device has shown comes after those it has not');
-      assertEquals(await heldBack(db, { playerId: player, questionId: ids[0] }), false);
+      assertEquals(await endlessEligible(db, ids[0]), true);
       const { rows: [c] } = await pg.query(`insert into daily_challenges (day, status) values ((now() at time zone 'utc')::date, 'locked') returning id`);
       await pg.query(`insert into daily_challenge_questions (challenge_id, position, question_id, scoring) values ($1, 1, $2, '{}')`, [c.id, ids[0]]);
-      assertEquals(await heldBack(db, { playerId: player, questionId: ids[0] }), true);
+      assertEquals(await endlessEligible(db, ids[0]), false);
       assertEquals((await endlessPicks(db, { playerId: player, count: 20 })).bank, 4);
       // The finds read the latest snapshot's tiers as an object.
       const { rows: answers } = await pg.query('select id, canonical from accepted_answers where question_id = $1 order by id', [ids[1]]);

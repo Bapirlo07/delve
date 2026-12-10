@@ -63,8 +63,14 @@ Deno.test('delete my data: daily answers, account and counters go; past Raids ke
     await handleDaily(db, ann, { action: 'submit', challengeId: today.challengeId, questionId: p.questionId, answer });
   }
 
-  // And two questions of an endless delve.
+  // And two questions of an endless delve, which asks only questions a daily or a Raid has
+  // already asked: two that a daily asked a month ago.
+  await db.query(
+    `insert into question_usage (question_id, used_on, context)
+     select id, (now() at time zone 'utc')::date - 30, 'daily' from questions
+      where status = 'approved' and id not in (select question_id from daily_challenge_questions) order by id limit 2`);
   const { body: batch } = await handleDaily(db, ann, { action: 'endlessQuestions', count: 2 });
+  assertEquals(batch.questions.length, 2);
   for (const q of batch.questions) await handleDaily(db, ann, { action: 'endlessSubmit', questionId: q.questionId, answer: await firstAnswer(db, q.questionId) });
   assertEquals((await one(db, `select count(*)::int as n from player_submissions where context = 'practice' and player_id = $1`, [ann])).n, 2);
 
