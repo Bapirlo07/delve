@@ -4,7 +4,7 @@ import { assert, assertEquals, assertNotEquals } from '@std/assert';
 import { createTestDb } from './helpers/db.js';
 import { createQuestion, setStatus, approveQuestion } from '../engine/question-bank.js';
 import { scheduleDay, lockDue, currentDay, addDays } from '../engine/scheduler.js';
-import { createRoom, joinRoom, startRaid } from '../engine/raid.js';
+import { createRoom, joinRoom, startRaid, advance, leaveRoom } from '../engine/raid.js';
 import { handleDaily } from '../engine/daily-api.js';
 import { endlessPicks, endlessAnswer, endlessFinds, BATCH, MAX_BATCH } from '../engine/endless.js';
 
@@ -104,24 +104,25 @@ Deno.test('only live questions with answers are asked', async () => {
 Deno.test('only questions a daily or a Raid has already asked are part of an endless delve', async () => {
   const db = await createTestDb();
   const played = await bank(db, 3);
-  const [fresh, ahead, inRaid, raidToday, yesterday] = await bank(db, 5, { played: false, from: 3 });
-  // Not played yet: an approved question no daily or Raid has asked, and one scheduled for a
-  // day to come. Played: one asked by a Raid that is over, and one asked by yesterday's daily.
+  const [fresh, ahead, raidOnly, yesterday] = await bank(db, 4, { played: false, from: 3 });
+  // Not played yet: an approved question no daily or Raid has asked, one scheduled for a day to
+  // come, and one a Raid took without revealing a round of it (see the Raid tests below).
+  // Played: one asked by yesterday's daily.
   await playedOn(db, ahead, 5);
-  await playedOn(db, raidToday, 0, 'raid');
+  await playedOn(db, raidOnly, 0, 'raid');
   await playedOn(db, yesterday, -1);
   const player = crypto.randomUUID();
   const r = await endlessPicks(db, { playerId: player, count: 20 });
-  assertEquals([r.bank, new Set(r.questions.map(q => q.questionId))], [5, new Set([...played, raidToday, yesterday])]);
+  assertEquals([r.bank, new Set(r.questions.map(q => q.questionId))], [4, new Set([...played, yesterday])]);
   // A question not played yet can't be answered by naming it, and nothing is stored.
-  for (const questionId of [fresh, ahead, inRaid]) {
+  for (const questionId of [fresh, ahead, raidOnly]) {
     const tried = await call(db, player, { action: 'endlessSubmit', questionId, answer: 'x' });
     assertEquals([tried.status, tried.body.error.code], [409, 'not_in_play']);
   }
   assertEquals(await stored(db, player), []);
   // Once a daily has asked it, it joins.
   await playedOn(db, fresh, 0);
-  assertEquals((await endlessPicks(db, { playerId: player })).bank, 6);
+  assertEquals((await endlessPicks(db, { playerId: player })).bank, 5);
 });
 
 // Plays a long run as the game does: a batch at a time, asking for the next one while it still
@@ -263,9 +264,61 @@ Deno.test('the questions of a Raid in progress are held back from everyone', asy
     }
     assertEquals(await stored(db, p), []);
   }
-  // Once the Raid is over they are free again.
+  // Once the Raid is over they are free again (dailies asked them all long ago).
   await db.query(`update raid_rooms set status = 'finished', finished_at = now() where id = $1`, [room.roomId]);
   assertEquals((await endlessPicks(db, { playerId: ann })).bank, 10);
+});
+
+Deno.test('a Raid question is played once its round has been revealed; a Raid that ends early leaves the rest out', async () => {
+  const db = await createTestDb();
+  // No daily has asked any of these: only the Raid can make them played.
+  await bank(db, 10, { played: false });
+  const [ann, bob, cat] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const room = await createRoom(db, { hostId: ann, displayName: 'Ann' });
+  await joinRoom(db, { code: room.code, playerId: bob, displayName: 'Bob' });
+  await startRaid(db, { roomId: room.roomId, playerId: ann });
+  const raid = (await db.query('select question_id from raid_room_questions where room_id = $1 order by position', [room.roomId]))
+    .rows.map(r => r.question_id);
+  assert(raid.length >= 3, `a Raid of ${raid.length} questions`);
+  const [first, second, ...rest] = raid;
+  const tick = () => advance(db, { roomId: room.roomId, playerId: ann });
+  // Moves the Raid's clocks an hour on: the round in play runs out, or its results have been up long enough.
+  const later = () => db.query(
+    `update raid_rounds set started_at = started_at - interval '1 hour', ends_at = ends_at - interval '1 hour',
+            revealed_at = revealed_at - interval '1 hour', turn_started_at = turn_started_at - interval '1 hour' where room_id = $1`,
+    [room.roomId]);
+  const refused = async (p, questionId) => {
+    const tried = await call(db, p, { action: 'endlessSubmit', questionId, answer: 'x' });
+    assertEquals([tried.status, tried.body.error.code], [409, 'not_in_play']);
+  };
+
+  // The first round is played through to its reveal; while the Raid goes on it stays held back.
+  await later();
+  assertEquals((await tick()).round.phase, 'revealed');
+  assertEquals((await endlessPicks(db, { playerId: cat })).bank, 0);
+  await refused(cat, first);
+
+  // The second round opens, and then everyone leaves before it is revealed: the Raid ends early.
+  await later();
+  const st = await tick();
+  assertEquals([st.round.position, st.round.phase === 'revealed'], [2, false]);
+  await leaveRoom(db, { roomId: room.roomId, playerId: bob });
+  await leaveRoom(db, { roomId: room.roomId, playerId: ann });
+  assertEquals((await db.query('select status::text from raid_rooms where id = $1', [room.roomId])).rows[0].status, 'abandoned');
+  // The second round's question is still recorded as asked by the Raid (so the daily waits for
+  // it), but no reveal showed its answers; the rounds that never opened were given back.
+  const usage = async id => (await db.query(`select count(*)::int as n from question_usage where question_id = $1 and context = 'raid'`, [id])).rows[0].n;
+  assertEquals([await usage(first), await usage(second), ...await Promise.all(rest.map(usage))], [1, 1, ...rest.map(() => 0)]);
+
+  // Only the revealed round's question is part of an endless delve now, for its players and anyone else.
+  for (const p of [ann, cat]) {
+    const r = await endlessPicks(db, { playerId: p, count: 20 });
+    assertEquals([r.bank, r.questions.map(q => q.questionId)], [1, [first]]);
+    for (const questionId of [second, ...rest]) await refused(p, questionId);
+  }
+  assertEquals(await stored(db, cat), []);
+  const ok = await call(db, cat, { action: 'endlessSubmit', questionId: first, answer: 'x' });
+  assertEquals([ok.status, ok.body.result.outcome], [200, 'incorrect']);
 });
 
 Deno.test('of two live questions that ask the same thing, one is asked; a double of a ranked prompt is held back', async () => {

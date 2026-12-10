@@ -33,9 +33,12 @@ const LIVE = `q.status in (${PLAYABLE.map(s => `'${s}'`).join(', ')}) and q.answ
 // The questions an endless delve may ask, on challenge day `day` (an SQL parameter, such as
 // '$2'): the CTEs ranked, held_back and eligible.
 //
-//   - Only questions already played: a daily challenge or a Raid has asked each one on or before
-//     today, and shown its answers in its reveal. The bank's other approved questions are kept
-//     for the daily and Raids, whose reveal comes first.
+//   - Only questions already played, whose answers a reveal has shown: the prompt of a daily
+//     challenge on or before today, or of a Raid round played through to its reveal. A Raid
+//     takes its questions (and records them in question_usage) when it starts, but one that
+//     ends early, with every player gone or idle, never reveals the round in play and never
+//     opens the rest: only a revealed round counts. The bank's other approved questions are
+//     kept for the daily and Raids, whose reveal comes first.
 //   - None in ranked play now (held back): the prompts of today's daily challenge and of every
 //     day already scheduled after it, the questions of every Raid in progress (each round's
 //     question goes to its players, who could pass it on), and any question that is a duplicate
@@ -59,7 +62,8 @@ const ELIGIBLE = day => `
   eligible as (
     select q.id, q.answer_diversity, q.created_at from questions q
      where ${LIVE}
-       and exists (select 1 from question_usage u where u.question_id = q.id and u.used_on <= ${day}::date)
+       and (exists (select 1 from question_usage u where u.question_id = q.id and u.context = 'daily' and u.used_on <= ${day}::date)
+            or exists (select 1 from raid_rounds rr where rr.question_id = q.id and rr.revealed_at is not null))
        and q.id not in (select id from held_back))`;
 
 // What the game says it has shown from its own files, { [question slug]: when, in ms }: only
