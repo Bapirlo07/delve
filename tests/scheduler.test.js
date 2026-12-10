@@ -4,7 +4,7 @@ import { createQuestion, setStatus, approveQuestion } from '../engine/question-b
 import { submitAnswer } from '../engine/validate.js';
 import { indexFromTiers, lookup } from '../engine/match.js';
 import {
-  selectQuestions, scheduleDay, scheduleAhead, lockDue, getDailyChallenge, challengeToDailyFile, practicePicks,
+  selectQuestions, scheduleDay, scheduleAhead, lockDue, getDailyChallenge, challengeToDailyFile,
   currentDay, addDays, SchedulerError, syncDailyFiles,
 } from '../engine/scheduler.js';
 
@@ -162,18 +162,6 @@ Deno.test('scoring is locked through tomorrow, and the daily file matches the lo
   const hit = lookup(indexFromTiers(prompt.t), name).entry;
   const r = await submitAnswer(db, { questionId: first.questionId, playerId: crypto.randomUUID(), context: 'daily', challengeId: (await getDailyChallenge(db, today)).challengeId, raw: name });
   assertEquals([r.outcome, r.tier], ['correct', hit.tier]);
-});
-
-Deno.test('practice picks questions the player has not seen first', async () => {
-  const db = await createTestDb();
-  const ids = await bank(db, 10);
-  const player = crypto.randomUUID();
-  for (const id of ids.slice(0, 7)) {
-    await submitAnswer(db, { questionId: id, playerId: player, context: 'practice', raw: 'nothing' });
-  }
-  const picks = await practicePicks(db, { playerId: player, count: 3 });
-  assertEquals(picks.map(p => p.seenBefore), [false, false, false]);
-  assert(picks.every(p => ids.slice(7).includes(p.questionId)));
 });
 
 Deno.test('a day that cannot be filled is reported, and the other days still happen', async () => {

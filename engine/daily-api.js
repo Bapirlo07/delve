@@ -9,16 +9,24 @@
 //   deleteMyData { confirm: true }               -> deletes the player's data and their anonymous
 //                                                   account (engine/privacy.js): "Delete my data"
 //                                                   in the game's Settings
+//   endlessQuestions { count, holding, seen }    -> a batch of approved questions for an endless
+//                                                   delve, prompt text only (engine/endless.js)
+//   endlessSubmit { questionId, answer }         -> the outcome, tier and points as practice
+//                                                   scores them, and the question's rarest answers
 //
 // Answers never leave the server before the player has answered that prompt, and every answer
 // is checked and scored by engine/validate.js against the day's locked scoring, so nothing typed
 // in the browser can change a score. With no locked challenge for today, `today` says so and
 // the game plays its offline daily instead.
+//
+// The endless actions have a request limit of their own ('endless'), so a long endless delve
+// can't use up what the daily delve needs, and "Delete my data" always gets through.
 
 import { currentDay, getDailyChallenge } from './scheduler.js';
 import { submitAnswer, ValidationError } from './validate.js';
 import { checkRateLimit, RateLimitError } from './rate-limit.js';
 import { deletePlayerData } from './privacy.js';
+import { endlessPicks, endlessAnswer } from './endless.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FIRST_DAY = Date.UTC(2026, 0, 1);
@@ -31,7 +39,8 @@ export class DailyError extends Error {
   }
 }
 
-const STATUS = { signed_out: 401, not_found: 404, challenge_closed: 409, wrong_question: 409, unknown_challenge: 404 };
+const STATUS = { signed_out: 401, not_found: 404, challenge_closed: 409, wrong_question: 409, unknown_challenge: 404, not_in_play: 409, not_playable: 409 };
+const ENDLESS = new Set(['endlessQuestions', 'endlessSubmit']);
 
 // The day's number as the game shows it ("Delve #338"): days since 1 January 2026, counting from 1.
 export const dayNumber = day => Math.floor((Date.parse(`${day}T00:00:00Z`) - FIRST_DAY) / 864e5) + 1;
@@ -67,7 +76,7 @@ export async function handleDaily(db, playerId, body) {
     if (!UUID.test(String(playerId || ''))) throw new DailyError('signed_out', 'Sign in first');
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new DailyError('bad_request', 'Send a JSON object');
     const player = String(playerId).toLowerCase();
-    await checkRateLimit(db, 'daily', player);
+    await checkRateLimit(db, ENDLESS.has(body.action) ? 'endless' : 'daily', player);
 
     if (body.action === 'today') {
       const day = await currentDay(db);
@@ -111,6 +120,25 @@ export async function handleDaily(db, playerId, body) {
       if (body.confirm !== true) throw new DailyError('bad_request', 'Confirm the deletion first');
       const done = await deletePlayerData(db, player);
       return { status: 200, body: { deleted: true, account: done.account } };
+    }
+
+    if (body.action === 'endlessQuestions') {
+      for (const [field, ok] of [['holding', Array.isArray], ['seen', v => typeof v === 'object' && !Array.isArray(v)]]) {
+        if (body[field] != null && !ok(body[field])) throw new DailyError('bad_request', `"${field}" has the wrong shape`);
+      }
+      if (body.count != null && !Number.isInteger(body.count)) throw new DailyError('bad_request', 'The count must be a whole number');
+      const picks = await endlessPicks(db, { playerId: player, count: body.count ?? undefined, holding: body.holding ?? [], seen: body.seen ?? {} });
+      return {
+        status: 200,
+        body: { questions: picks.questions.map(q => ({ questionId: q.questionId, slug: q.slug, text: q.text })), bank: picks.bank },
+      };
+    }
+
+    if (body.action === 'endlessSubmit') {
+      if (!UUID.test(String(body.questionId || ''))) throw new DailyError('bad_request', 'A valid question id is required');
+      if (body.answer != null && typeof body.answer !== 'string') throw new DailyError('bad_request', 'The answer must be text');
+      const r = await endlessAnswer(db, { playerId: player, questionId: String(body.questionId).toLowerCase(), raw: body.answer ?? '' });
+      return { status: 200, body: r };
     }
 
     throw new DailyError('unknown_action', 'Unknown action');

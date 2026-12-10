@@ -169,7 +169,7 @@ async function checkPrompt(q, { questionId, playerId, context, challengeId, raid
 
 // The tier an answer scores at: the locked tier for this prompt if a valid one is given, else
 // the answer's provisional tier, else the configured default for answers without a tier.
-function tierFor(answer, scoring, tiersCfg) {
+export function tierFor(answer, scoring, tiersCfg) {
   const locked = scoring?.tiers?.[String(answer.id)];
   if (Number.isInteger(locked) && locked >= 0 && locked <= 3) return locked;
   if (Number.isInteger(answer.provisional_tier)) return answer.provisional_tier;

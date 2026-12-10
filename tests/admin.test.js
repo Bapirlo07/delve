@@ -120,7 +120,7 @@ Deno.test('answers and aliases: add, alias, switch off', async () => {
   assertEquals((await s.call(s.editor, 'addAlias', { answerId: 'x', text: 'y' })).status, 400);
 });
 
-Deno.test('question stats: plays, outcomes, answer popularity by distinct player, common misses', async () => {
+Deno.test('question stats: plays, outcomes of daily and Raid answers, answer popularity by distinct player, common misses', async () => {
   const s = await setup();
   const id = await live(s.db, 'Name a planet');
   const say = (raw, p = crypto.randomUUID()) => submitAnswer(s.db, { questionId: id, playerId: p, context: 'practice', raw });
@@ -128,11 +128,18 @@ Deno.test('question stats: plays, outcomes, answer popularity by distinct player
   await say('planet 0', p1); await say('planet 0', p1); // the same player twice counts once
   await say('planet 0'); await say('planet 1');
   await say('pluto'); await say('pluto'); await say('pluto');
+  // The outcomes count daily and Raid answers only: endless (practice) answers come again on
+  // every pass through the bank.
+  const { rows: [c] } = await s.db.query(`insert into daily_challenges (day) values ((now() at time zone 'utc')::date) returning id`);
+  await s.db.query(`insert into daily_challenge_questions (challenge_id, position, question_id, scoring) values ($1, 1, $2, '{}')`, [c.id, id]);
+  const { lockDailyScoring } = await import('../engine/rarity.js');
+  await lockDailyScoring(s.db, Number(c.id));
+  const daily = raw => submitAnswer(s.db, { questionId: id, playerId: crypto.randomUUID(), context: 'daily', challengeId: Number(c.id), raw });
+  await daily('planet 1'); await daily('');
   const st = await s.ok(s.editor, 'questionStats', { id });
-  assertEquals(st.submissions, 7);
-  assertEquals(st.outcomes.correct, 4);
+  assertEquals([st.submissions, st.outcomes], [2, { correct: 1, timeout: 1 }]);
   assertEquals(st.answers[0].canonical, 'planet 0');
-  assertEquals([st.answers[0].players, st.answers[1].players], [2, 1]);
+  assertEquals([st.answers[0].players, st.answers[1].players], [2, 2]);
   assertEquals(st.answersUsed, 2);
   assertEquals([st.unrecognised[0].normalized, st.unrecognised[0].players], ['pluto', 3]);
 });
@@ -289,6 +296,9 @@ Deno.test('the correct rate leaves out timeouts and repeat attempts; practice do
   const st = await s.ok(s.editor, 'questionStats', { id });
   assertEquals([st.correctRate, st.answered, st.submissions], [100, 2, 4]);
   for (let i = 0; i < 30; i++) await submitAnswer(s.db, { questionId: id, playerId: crypto.randomUUID(), context: 'practice', raw: 'planet 0' });
+  // Practice (endless) answers change none of it.
+  const again = await s.ok(s.editor, 'questionStats', { id });
+  assertEquals([again.correctRate, again.answered, again.submissions], [100, 2, 4]);
   const low = await s.ok(s.editor, 'lowQuality', { minSubmissions: 2 });
   assert(!(low.find(q => q.id === id)?.reasons || []).some(r => r.code === 'one_answer'));
 });

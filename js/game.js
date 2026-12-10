@@ -128,32 +128,123 @@
     const rnd = mulberry32((dayNum() * 2654435761) >>> 0);
     return shuffle(PROMPTS.slice(), rnd).slice(0, ROUND);
   }
-  // An endless delve draws on the built-in bank and the prompts of past days (data/pool.json),
-  // each question once (Deal.distinct), in a random order (Deal.order): see js/deal.js. The
-  // list carries the pool, to deal from again when a long run has asked them all.
-  async function endlessPrompts() {
+  // The device's own questions for an endless delve: the built-in bank and the prompts of past
+  // days (data/pool.json), each question once (Deal.distinct). They come with their answers, so
+  // they are checked here and need no connection.
+  async function ownPool() {
     const all = PROMPTS.slice();
     try {
       const data = await fetchJSON('data/pool.json');
       const ids = new Set(all.map(p => p.id));
       (data.prompts || []).filter(validPrompt).forEach(p => { if (!ids.has(p.id)) { ids.add(p.id); all.push(p); } });
     } catch { /* bank only */ }
-    const pool = Deal.distinct(all);
+    return Deal.distinct(all);
+  }
+
+  // The server's question bank, for one endless delve (js/online.js, engine/endless.js). It
+  // hands the run a batch of prompts at a time, text only, in the order to ask them: the server
+  // deals by the same rules as Deal.order, from everything this player has been asked. Each
+  // answer is checked there. ask() fetches the next batch unless one is on its way; what comes
+  // back waits in `ready` and `onBatch` is called. Nothing here ever stops a run: with no
+  // connection, a server that doesn't answer, or one that has no endless delves, the run asks
+  // the device's own questions instead (see ownPool).
+  const BANK_BATCH = 12;    // questions asked for at a time
+  const BANK_LOW = 3;       // more are asked for when fewer than this are waiting
+  const BANK_REST = 30000;  // after a request failed, how long until the next, in ms
+  function openBank(poolReady) {
+    const O = window.DelveOnline;
+    const bank = { ready: [], busy: false, off: !(O && O.endless && O.enabled), restUntil: 0, onBatch: null };
+    // holding: the server's questions the run has been handed and hasn't asked yet.
+    bank.ask = holding => {
+      if (bank.off || bank.busy || !O.available() || Date.now() < bank.restUntil) return null;
+      bank.busy = true;
+      const sent = Date.now();
+      return (async () => {
+        try {
+          // What the device has shown from its own files, each question under every id it stands
+          // for (Deal.twins), so the server counts it as seen whichever id it knows it by.
+          const pool = await poolReady;
+          const r = await O.endless.questions({ count: BANK_BATCH, holding, seen: Deal.hints(Deal.twins(ownSeen(), pool)) });
+          // A bank smaller than the game's own questions would make a run shorter, not longer.
+          if (!(r.bank >= pool.length)) { bank.off = true; return; }
+          const list = (Array.isArray(r.questions) ? r.questions : [])
+            .filter(q => q && typeof q.questionId === 'string' && typeof q.text === 'string' && q.text)
+            // A question the game also has in its own files has the same id in both (its slug),
+            // so the device remembers it as one question.
+            .map(q => ({ id: q.slug ? String(q.slug) : 'srv-' + q.questionId, q: q.text, server: { questionId: q.questionId } }));
+          if (list.length) bank.ready.push({ sent, list });
+        } catch (e) {
+          // No connection or a busy server: try again in a while. Anything else (a server that
+          // doesn't know endless delves, a sign-in it refuses) won't mend during this run.
+          if (mayMend(e)) bank.restUntil = Date.now() + BANK_REST;
+          else bank.off = true;
+        } finally {
+          bank.busy = false;
+          if (bank.onBatch) bank.onBatch();
+        }
+      })();
+    };
+    return bank;
+  }
+  // Whether trying a failed request again could help: a dropped connection, a busy or failing
+  // server, an expired sign-in. A plain refusal (the question is no longer in play) stays one.
+  const mayMend = e => !e || e.code === 'network' || !(e.status >= 400 && e.status < 500) || e.status === 401 || e.status === 429;
+
+  // An endless delve's first questions: the device's own in a random order (Deal.order), with the
+  // bank asked for its first batch at the same time. Nothing waits for it: a batch that comes
+  // during the entrance walk takes the places of these, and a later one comes in after the
+  // question on screen (bankBatch). The list carries the pool and the bank for the run.
+  async function endlessPrompts() {
+    const poolReady = ownPool();
+    const bank = openBank(poolReady);
+    bank.ask([]);
+    const pool = await poolReady;
     const list = Deal.order(pool, seenMap());
     list.pool = pool;
+    list.bank = bank;
     return list;
   }
-  // Which questions this device has shown, and when: { [id]: time }. Kept in the browser's
-  // storage, and in memory for this visit, so the order still knows what a run has asked where
-  // the browser stores nothing.
-  const shownNow = {};
-  const seenMap = () => Object.assign({}, store.get('seen', {}), shownNow);
-  function markSeen(id) {
-    const seen = store.get('seen', {});
-    seen[id] = shownNow[id] = Date.now();
+  // Puts what the bank has sent into the run: in place of the device's own questions while none
+  // has been shown yet (the entrance walk), otherwise after the question on screen.
+  function bankBatch(me) {
+    if (run !== me || me.phase === 'done') return;
+    const at = me.phase === 'intro' ? -1 : me.i;
+    const seen = Deal.twins(seenMap(), me.pool);
+    for (const b of me.bank.ready.splice(0)) me.prompts = Deal.take(me.prompts, at, b.list, seen, b.sent);
+  }
+  // Asks the bank for more when the run is about to run out of its questions.
+  function topUp(me) {
+    if (!me.bank) return;
+    const held = me.prompts.slice(me.i).filter(p => p.server);
+    if (held.length - (me.prompts[me.i].server ? 1 : 0) < BANK_LOW) me.bank.ask(held.slice(0, 20).map(p => p.server.questionId));
+  }
+  // The server couldn't be reached for an answer: its questions still waiting can't be checked
+  // either, so the run goes on with the device's own, and asks the bank again in a while.
+  function bankLost(me) {
+    if (!me.bank) return;
+    me.prompts = me.prompts.slice(0, me.i + 1);
+    me.bank.restUntil = Date.now() + BANK_REST;
+  }
+  // Which questions this device has shown, and when: { [id]: time }. The device's own questions
+  // (and the daily's) are kept under 'seen'; questions only the server's bank has, under
+  // 'seenBank', with a limit of their own, so a long run from the bank never pushes out the times
+  // of the device's own. Both are kept in memory for this visit too, so the order still knows
+  // what a run has asked where the browser stores nothing.
+  const SEEN = { seen: 800, seenBank: 200 };
+  const shownNow = { seen: {}, seenBank: {} };
+  const ownSeen = () => Object.assign({}, store.get('seen', {}), shownNow.seen);
+  const seenMap = () => Object.assign({}, store.get('seenBank', {}), shownNow.seenBank, ownSeen());
+  // A question from the server's bank (not a daily prompt) that the device's own pool doesn't
+  // have under any id.
+  const bankOnly = (p, pool) => !!(p.server && p.server.challengeId == null)
+    && !(pool || []).some(o => o.id === p.id || (o.also || []).includes(p.id));
+  function markSeen(p, pool) {
+    const key = bankOnly(p, pool) ? 'seenBank' : 'seen';
+    const seen = store.get(key, {});
+    seen[p.id] = shownNow[key][p.id] = Date.now();
     const keys = Object.keys(seen);
-    if (keys.length > 800) keys.sort((a, b) => seen[a] - seen[b]).slice(0, keys.length - 800).forEach(k => delete seen[k]);
-    store.set('seen', seen);
+    if (keys.length > SEEN[key]) keys.sort((a, b) => seen[a] - seen[b]).slice(0, keys.length - SEEN[key]).forEach(k => delete seen[k]);
+    store.set(key, seen);
   }
 
   // ---------- odometer ----------
@@ -367,6 +458,9 @@
     }
     me.prompts = result.prompts;
     me.pool = result.prompts.pool;
+    me.bank = result.prompts.bank;
+    // A batch that comes late (the first, or any later one) joins the run when it arrives.
+    if (me.bank) { me.bank.onBatch = () => bankBatch(me); bankBatch(me); }
     if (kind === 'daily') {
       // The day this run belongs to: the server's when online, the device's otherwise.
       const key = me.prompts.daily ? me.prompts.daily.day : dayKey();
@@ -414,6 +508,7 @@
   function loadPrompt() {
     const p = run.prompts[run.i];
     run.phase = 'answer';
+    topUp(run);
     ui.play.classList.remove('entering');
     ui.promptNum.textContent = promptLabel(run.kind, run.i);
     ui.promptText.textContent = p.q;
@@ -453,7 +548,7 @@
     run.phase = 'reveal';
     clearInterval(run.timer);
     const p = run.prompts[run.i];
-    markSeen(p.id);
+    markSeen(p, run.pool);
     ui.input.disabled = true;
     $('#btnDescend').disabled = true;
     ui.input.blur();
@@ -463,11 +558,18 @@
     if (p.server) {
       // The server checks and scores the answer; the game only shows what it says. If it can't
       // be reached, the player can try again: resending is safe, because the server keeps the
-      // first answer it received for a prompt and returns that.
+      // first answer it received for a daily prompt and returns that, and an endless answer
+      // counts for nothing but this run.
+      const endless = me.kind === 'endless';
       let r = await serverJudge(p, raw);
-      while (r.error && !me.cancelled && await askRetry(r.error)) r = await serverJudge(p, raw);
+      // An endless delve only asks about trying again when that could help and there is an
+      // answer to check: a candle that burned out scores nothing either way.
+      while (r.error && !me.cancelled && (!endless || (raw && mayMend(r.error))) && await askRetry(r.error)) r = await serverJudge(p, raw);
       if (me.cancelled) return;
-      if (r.error) lost = true; else ({ hit, finds } = r);
+      if (r.error) {
+        if (endless && mayMend(r.error)) bankLost(me);
+        if (raw || !endless) lost = true; else finds = [];
+      } else ({ hit, finds } = r);
     } else {
       hit = raw ? judge(p, raw) : null;
     }
@@ -512,7 +614,9 @@
       Sfx.click();
       if (last) { finishRun(); return; }
       run.i++;
-      // Every question asked: deal them all again, in a new order.
+      // Nothing left to ask: every one of the device's own questions, in a new order. (With
+      // the server's bank the run rarely gets here: more arrive before it runs out, and take
+      // the place of these when they do.)
       if (run.i >= run.prompts.length) run.prompts = run.prompts.concat(Deal.order(run.pool, seenMap()));
       loadPrompt();
     });
@@ -575,7 +679,11 @@
   async function serverJudge(p, raw) {
     ui.err.textContent = 'Checking…';
     try {
-      const r = await window.DelveOnline.submit({ challengeId: p.server.challengeId, questionId: p.server.questionId, answer: raw || '' });
+      const O = window.DelveOnline;
+      // A daily prompt belongs to its challenge; an endless one comes from the question bank.
+      const r = p.server.challengeId != null
+        ? await O.submit({ challengeId: p.server.challengeId, questionId: p.server.questionId, answer: raw || '' })
+        : await O.endless.submit({ questionId: p.server.questionId, answer: raw || '' });
       const ok = r.result.outcome === 'correct' && Number.isInteger(r.result.tier);
       return {
         hit: ok ? { display: r.result.display, tier: r.result.tier, pts: r.result.points } : null,

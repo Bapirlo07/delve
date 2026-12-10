@@ -11,7 +11,7 @@ export class RateLimitError extends Error {
   }
 }
 
-const DEFAULTS = { raid_per_window: 240, admin_per_window: 300, daily_per_window: 120, window_seconds: 60 };
+const DEFAULTS = { raid_per_window: 240, admin_per_window: 300, daily_per_window: 120, endless_per_window: 40, window_seconds: 60 };
 
 async function limits(db) {
   const { rows } = await db.query(`select value from scoring_config where key = 'limits'`);
@@ -26,7 +26,7 @@ export async function pruneRateLimits(db, { olderThanSeconds = 3600 } = {}) {
   return rows.length;
 }
 
-// scope: 'raid', 'admin' or 'daily'. Throws RateLimitError when the player is over the limit.
+// scope: 'raid', 'admin', 'daily' or 'endless'. Throws RateLimitError when the player is over the limit.
 export async function checkRateLimit(db, scope, playerId) {
   const cfg = await limits(db);
   const max = Math.max(1, Math.trunc(Number(cfg[`${scope}_per_window`])) || DEFAULTS[`${scope}_per_window`] || 100);

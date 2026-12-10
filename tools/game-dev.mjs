@@ -8,6 +8,11 @@
 // Shorter Raids for trying things out: deno task game-dev --seconds=20 --turn=8 --reveal=5 --rounds=3
 // (also --countdown=N). Each sets the same-named Raid setting for every new room.
 //
+// The endless delve asks from the server's bank only when it holds at least as many questions as
+// the game's own files, and the starting questions have never been played. To try it:
+// deno task game-dev --bank=60 adds that many made-up questions ("Name a whole number from 300 to
+// 399"), each as if a daily had asked it long ago.
+//
 // Each new browser gets its own anonymous player. To try a Raid with two players on one computer,
 // open http://127.0.0.1:8788/ and http://localhost:8788/: they are separate sites to the browser,
 // so each has its own player (a private window works too). Nothing is saved when it stops. Like
@@ -17,6 +22,7 @@ import { createLocalDb } from './local-db.js';
 import { scheduleDay, lockDue, currentDay } from '../engine/scheduler.js';
 import { handleDaily } from '../engine/daily-api.js';
 import { handleRaid } from '../engine/raid-api.js';
+import { createQuestion, setStatus, approveQuestion } from '../engine/question-bank.js';
 
 const ROOT = new URL('../', import.meta.url);
 const TYPES = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', webmanifest: 'application/manifest+json' };
@@ -25,12 +31,26 @@ const SERVED = /^\/(index\.html|privacy\.html|sw\.js|manifest\.webmanifest|(js|c
 // Command-line names for the Raid settings they change.
 export const RAID_FLAGS = { seconds: 'seconds', turn: 'turn_seconds', reveal: 'reveal_seconds', rounds: 'rounds', countdown: 'countdown_seconds' };
 
+// Made-up questions for the endless delve's bank: a hundred numbers each, a quarter in every tier.
+async function addBank(db, n) {
+  for (let i = 1; i <= n; i++) {
+    const answers = Array.from({ length: 100 }, (_, k) => ({ canonical: String(i * 100 + k), provisionalTier: k % 4 }));
+    const q = await createQuestion(db, { slug: `numbers-${i}`, text: `Name a whole number from ${i * 100} to ${i * 100 + 99}`, category: 'general-knowledge', difficulty: 1, answers });
+    await setStatus(db, q.id, 'reviewing');
+    await approveQuestion(db, q.id);
+    // As if a daily had asked it long ago: endless delves ask only questions already played.
+    await db.query(`insert into question_usage (question_id, used_on, context) values ($1, (now() at time zone 'utc')::date - 400, 'daily')`, [q.id]);
+  }
+}
+
 // Starts the game server; raid holds Raid settings to use instead of the defaults
-// (e.g. { seconds: 20 }). Returns the database, so tools can look things up, and a way to stop.
-export async function startGame({ port = 8788, raid = {}, quiet = false } = {}) {
+// (e.g. { seconds: 20 }), bank is how many made-up questions to add. Returns the database, so
+// tools can look things up, and a way to stop.
+export async function startGame({ port = 8788, raid = {}, bank = 0, quiet = false } = {}) {
   const HOSTS = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const db = await createLocalDb();
   await db.exec(await Deno.readTextFile(new URL('supabase/seed.sql', ROOT)));
+  if (bank) await addBank(db, bank);
   await db.query(`update scoring_config set value = value || '{"days_ahead": 0}' where key = 'daily'`);
   if (Object.keys(raid).length) await db.query(`update scoring_config set value = value || $1::jsonb where key = 'raid'`, [JSON.stringify(raid)]);
   const day = await currentDay(db);
@@ -90,13 +110,15 @@ export async function startGame({ port = 8788, raid = {}, quiet = false } = {}) 
 
 if (import.meta.main) {
   const raid = {};
+  let bank = 0;
   for (const arg of Deno.args) {
     const m = /^--(\w+)=(\d+)$/.exec(arg);
+    if (m && m[1] === 'bank') { bank = Math.min(200, Number(m[2])); continue; }
     if (!m || !RAID_FLAGS[m[1]]) {
-      console.error(`Unknown option ${arg}. Try --seconds=20 --turn=8 --reveal=5 --rounds=3 --countdown=3`);
+      console.error(`Unknown option ${arg}. Try --seconds=20 --turn=8 --reveal=5 --rounds=3 --countdown=3 --bank=60`);
       Deno.exit(1);
     }
     raid[RAID_FLAGS[m[1]]] = Number(m[2]);
   }
-  await startGame({ raid });
+  await startGame({ raid, bank });
 }

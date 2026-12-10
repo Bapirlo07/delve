@@ -207,3 +207,75 @@ Deno.test('the game\'s own pool asks no question twice', async () => {
     if (has(theirs)) assert(keptIds.includes(mine) && !keptIds.includes(theirs), theirs);
   }
 });
+
+// ----- questions from the server's bank -----
+
+Deno.test('the device tells the server what it showed lately, most recent first', () => {
+  const seen = { dogs: 500, 'wd-rivers': 900, 'srv-0b1e': 950, moons: 100, broken: 'x' };
+  assertEquals(Deal.hints(seen), { 'wd-rivers': 900, dogs: 500, moons: 100 });
+  assertEquals(Object.keys(Deal.hints(seen, 2)), ['wd-rivers', 'dogs']);
+  assertEquals(Deal.hints({}), {});
+  assertEquals(Deal.hints(), {});
+  // Never more than the server will read, however long the device's memory is.
+  const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`q${i}`, i + 1]));
+  const sent = Deal.hints(many);
+  assertEquals(Object.keys(sent).length, 60);
+  assertEquals(Math.min(...Object.values(sent)), 241);
+  // Nor longer: the server refuses a request over 4 KB, so very long ids mean fewer of them.
+  const long = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`${'x'.repeat(60)}${i}`, 1765000000000 + i]));
+  const fits = Deal.hints(long);
+  assert(Object.keys(fits).length >= 25 && Object.keys(fits).length < 60 && JSON.stringify(fits).length <= 2400);
+  assertEquals(Math.max(...Object.values(fits)), 1765000000059, 'the most recent are the ones kept');
+});
+
+const own = id => ({ id });
+const srv = id => ({ id, server: { questionId: id } });
+
+Deno.test('a question that stands for another is named to the server under both ids', () => {
+  const ten = Array.from({ length: 10 }, (_, i) => `name${i}`);
+  const [kept] = Deal.distinct([q('dogs', 'Name a dog breed', ten), q('wd-dogs', 'Name a dog breed', ten)]);
+  assertEquals([kept.id, kept.also], ['dogs', ['wd-dogs']]);
+  const pool = [kept, { id: 'cats' }];
+  // Shown under either id, both are named, at the later time; the other questions are as they were.
+  assertEquals(Deal.twins({ dogs: 300, cats: 100 }, pool), { dogs: 300, 'wd-dogs': 300, cats: 100 });
+  assertEquals(Deal.twins({ 'wd-dogs': 500, dogs: 200 }, pool), { dogs: 500, 'wd-dogs': 500 });
+  // Never shown: nothing is added. With no pool yet, seen is as it was.
+  assertEquals(Deal.twins({ cats: 100 }, pool), { cats: 100 });
+  assertEquals(Deal.twins({ dogs: 300 }), { dogs: 300 });
+  // A batch then leaves out the server's question under the other id, shown since it was asked for.
+  const seen = { dogs: 900 };
+  assertEquals(ids(Deal.take([], -1, [srv('wd-dogs'), srv('owls')], Deal.twins(seen, pool), 800)), ['owls']);
+});
+
+
+Deno.test('a batch from the server follows what the run has asked, in the server\'s order', () => {
+  // A new run: the batch is the run.
+  assertEquals(ids(Deal.take([], -1, [srv('a'), srv('b'), srv('c')])), ['a', 'b', 'c']);
+  // Mid-run, with two server questions still waiting: they keep their places and the batch follows.
+  const deck = [srv('a'), srv('b'), srv('c'), srv('d')];
+  assertEquals(ids(Deal.take(deck, 1, [srv('e'), srv('f')])), ['a', 'b', 'c', 'd', 'e', 'f']);
+  assertEquals(ids(deck), ['a', 'b', 'c', 'd'], 'the deck it was given is left alone');
+});
+
+Deno.test('the device\'s own questions give way when the server answers again', () => {
+  // The run fell back to its own questions (x on screen, y and z waiting), then a batch arrived.
+  const deck = [srv('a'), own('x'), own('y'), own('z')];
+  const next = Deal.take(deck, 1, [srv('b'), srv('c')]);
+  assertEquals(ids(next), ['a', 'x', 'b', 'c']);
+  // The one on screen stays whatever it is, and what was asked before it is never touched.
+  assertEquals(ids(Deal.take(deck, 3, [srv('b')])), ['a', 'x', 'y', 'z', 'b']);
+});
+
+Deno.test('a batch never brings a question the run holds, or one the device has just shown', () => {
+  // On screen, or waiting: not twice.
+  const deck = [srv('a'), srv('b'), srv('c')];
+  assertEquals(ids(Deal.take(deck, 1, [srv('b'), srv('c'), srv('d'), srv('d')])), ['a', 'b', 'c', 'd']);
+  // "dogs" was asked from the device's own files after the batch was asked for (at 1000): the
+  // server didn't know, so it is left out. "moons" was shown long before: the server knew when
+  // it dealt, and its order stands.
+  const seen = { dogs: 1500, moons: 200 };
+  assertEquals(ids(Deal.take([own('dogs')], 0, [srv('dogs'), srv('moons'), srv('e')], seen, 1000)), ['dogs', 'moons', 'e']);
+  // A question asked long ago in the same run may come back: the server deals every question
+  // again once all have been asked.
+  assertEquals(ids(Deal.take([srv('a'), srv('b'), srv('c')], 2, [srv('a')], { a: 10 }, 1000)), ['a', 'b', 'c', 'a']);
+});

@@ -42,7 +42,7 @@
   <div class="box">
     <ul>
       <li>Delve has no sign-up. There's no email, no password and no real name.</li>
-      <li>When you play the daily delve or a Raid, the game makes an anonymous account for this device: a random id, nothing more.</li>
+      <li>When you play with a connection (the daily delve, an endless delve or a Raid), the game makes an anonymous account for this device: a random id, nothing more.</li>
       <li>There are no ads, no analytics and no tracking cookies.</li>
       <li>You can delete your data at any time: <b>Settings → Delete my data</b>.</li>
     </ul>
@@ -59,15 +59,18 @@
     <li>the name and hero you last used in a Raid, to fill them in next time</li>
     <li>the sign-in for your anonymous account</li>
   </ul>
-  <p>The game also keeps a copy of its own files so it works offline. Endless delves stay on your device: nothing about them is sent anywhere.</p>
+  <p>The game also keeps a copy of its own files so it works offline. With no connection, an endless delve asks the questions that come with the game and checks your answers on your device: nothing about it is sent anywhere.</p>
 
   <h2>What's kept on the server</h2>
   <ul>
     <li><b>Your anonymous account:</b> its random id, when it was made and when it was last used. Like any sign-in, its sessions record the IP address and browser they came from, and Supabase's sign-in log records when it signed in and from which IP address.</li>
     <li><b>Your daily delve answers:</b> what you typed, when, and how it scored.</li>
+    <li><b>Your endless delve answers,</b> when you play with a connection: which question, what you typed, when, and how it scored. The questions then come from the server, which checks your answers and uses what it has asked you to ask you something else next time. Your depth and your record stay on your device.</li>
     <li><b>In a Raid:</b> the name and hero you picked for that Raid, the answers you gave and your score.</li>
     <li><b>Request counters:</b> how many requests your account made in the last minute, to stop abuse.</li>
   </ul>
+
+  <p>When an endless delve asks the server for questions, the game also says which of its own questions this device has shown lately, and when, so the server doesn't ask them again straight away. That list is used for the request and not kept.</p>
 
   <h2>What isn't collected</h2>
   <p>No email, real name, phone number, contacts, location, advertising id or analytics. Your answers, scores and Raids don't include your IP address; apart from your account's sign-in records above, it's seen only by the services the game runs on, as part of every web request (see below).</p>
@@ -84,10 +87,11 @@
   <h2>How long things are kept</h2>
   <table>
     <tr><th>What</th><th>How long</th></tr>
-    <tr><td>What you typed as an answer</td><td>About 90 days, then removed. How it scored stays.</td></tr>
+    <tr><td>What you typed as an answer in a daily delve or a Raid</td><td>About 90 days, then removed. How it scored stays.</td></tr>
+    <tr><td>Your endless delve answers</td><td>About 90 days, then deleted altogether: the question, what you typed and how it scored.</td></tr>
     <tr><td>A copy on the review list</td><td>Kept after it's checked, so the same answer isn't asked about again. Nothing links it to you, so <b>Delete my data</b> can't find it either.</td></tr>
     <tr><td>Your name in a Raid</td><td>A day or two after the Raid ends, then it becomes "Delver".</td></tr>
-    <tr><td>Your scores</td><td>Until you delete your data, so your streaks and history keep working.</td></tr>
+    <tr><td>Your daily delve and Raid scores</td><td>Until you delete your data, so your streaks and history keep working.</td></tr>
     <tr><td>Your anonymous account</td><td>Until you delete your data.</td></tr>
     <tr><td>Supabase's sign-in log</td><td>About 30 days.</td></tr>
     <tr><td>Request counters</td><td>Up to a day.</td></tr>
@@ -96,7 +100,7 @@
   <h2>Deleting your data</h2>
   <p>In the game, open <b>Settings</b> and choose <b>Delete my data</b>. This deletes:</p>
   <ul>
-    <li>from the server: your anonymous account with its sign-in sessions and sign-in log, your daily delve answers and your request counters</li>
+    <li>from the server: your anonymous account with its sign-in sessions and sign-in log, your daily delve answers, your endless delve answers and your request counters</li>
     <li>from this device: everything Delve keeps, apart from your sound and motion settings</li>
   </ul>
   <p>Raids you played stay in the other players' results, so their games still add up, but they no longer lead back to you: your place in each one gets a new random id and the name "Delver", and what you typed is removed.</p>

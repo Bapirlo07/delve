@@ -83,7 +83,7 @@ npx supabase@latest functions deploy raid --use-api --no-verify-jwt
 
 `--use-api` has Supabase bundle the function itself, which lets it include the shared code in `engine/` from outside `supabase/functions`. (Bundling with Docker, the older default, can't.) `--no-verify-jwt` turns off Supabase's own token check in front of the function: each function checks the player's sign-in itself, with Supabase Auth (`supabase/functions/_shared/serve.ts`), and refuses anyone not signed in. The raid, daily and admin functions are all deployed this way. Supabase gives the function its URL, keys and database connection itself. To accept requests only from the game, set `ALLOWED_ORIGINS` to its address (for example `https://<your-username>.github.io`). The game's Raid screens will call this function once they are connected to your project.
 
-## 5b. Play the daily through the server
+## 5b. Play the daily and endless delves through the server
 
 1. In **Authentication → Sign In / Providers**, turn on **Allow anonymous sign-ins** and save. (Raid mode needs this too.)
 2. Deploy the daily function:
@@ -92,7 +92,7 @@ npx supabase@latest functions deploy raid --use-api --no-verify-jwt
    npx supabase@latest functions deploy daily --use-api --no-verify-jwt
    ```
 
-The game signs each device in anonymously the first time it's needed; players never see a sign-in. It plays the daily through the server once the daily Action has scheduled and locked today's challenge, and falls back to the offline daily otherwise. `deno task game-dev` runs the game locally against the real daily and Raid code, with no Supabase project.
+The game signs each device in anonymously the first time it's needed; players never see a sign-in. It plays the daily through the server once the daily Action has scheduled and locked today's challenge, and falls back to the offline daily otherwise. An endless delve asks from the question bank through the same function, and only questions past daily challenges and revealed Raid rounds have asked. Until they have asked at least as many as the game's own files hold (51, not counting those held back for today's and scheduled dailies and Raids in progress), it asks from those files; nothing needs setting up for it. After an update that changes the function (`supabase/functions/daily` or `engine/`), apply any new migrations (step 2) and deploy it again; a game newer than the function keeps working, on its own questions. `deno task game-dev` runs the game locally against the real daily and Raid code, with no Supabase project; add `--bank=60` for a bank big enough for endless delves.
 
 ## 6. Make yourself an admin
 

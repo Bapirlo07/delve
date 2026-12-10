@@ -497,17 +497,6 @@ export async function challengeToDailyFile(db, day) {
   return { date: day, generated: new Date().toISOString(), prompts: out };
 }
 
-// Non-competitive practice: questions this player hasn't answered recently, unseen ones first.
-export async function practicePicks(db, { playerId, count = 7 }) {
-  const { rows } = await db.query(
-    `select q.id, q.text, max(s.submitted_at) as last_seen
-       from questions q left join player_submissions s on s.question_id = q.id and s.player_id = $1
-      where q.status = any($2::question_status[]) and q.answer_diversity > 0
-      group by q.id order by max(s.submitted_at) nulls first, random() limit $3`,
-    [playerId, `{${PLAYABLE.join(',')}}`, count]);
-  return rows.map(r => ({ questionId: r.id, text: r.text, seenBefore: r.last_seen !== null }));
-}
-
 // Writes the game's daily files for locked days so they always match the database's challenge.
 // A day's file is rewritten unless it already came from that same locked challenge; files left by
 // the old Wikidata generator are replaced. With force, every file is rewritten.
