@@ -371,13 +371,27 @@ async function viewOverview() {
   const q = o.questions;
   const playable = (q.approved || 0) + (q.published || 0);
   const reviewTotal = Object.values(o.review).reduce((a, b) => a + b, 0);
+  // When the daily would first have to ask a question again before its usual wait is over.
+  // (Missing from an admin function older than this page.)
+  const r = o.repeats;
+  const soon = r?.repeatsFrom && r.daysLeft < r.cooldownDays;
+  const repeats = r && [
+    `The daily asks ${r.perDay} questions a day and waits ${r.cooldownDays} days before asking one again, so ${r.needed} questions in play keep it from ever repeating sooner; there are ${r.playable}.`,
+    r.repeatsFrom ? ` With these, ${r.scheduled ? 'a day already scheduled repeats one' : 'it has to repeat one'} from ${dayName(r.repeatsFrom)}.` : ' With these, it never has to repeat one sooner.',
+    r.topUp
+      ? (r.short ? ` Gemini is asked for more every day until the questions in play and those waiting for approval reach ${r.target}; ${r.short} to go, and each waits for you to approve it.`
+        : ` Gemini is asked for more whenever the questions in play and those waiting for approval fall under ${r.target}.`)
+      : ' Asking Gemini for more by itself is turned off.',
+  ].join('');
   return [
     h('h1', {}, 'Overview'),
     h('div', { class: 'cards' },
       h('div', { class: 'card' }, h('b', {}, playable), h('span', {}, 'Playable questions')),
       h('div', { class: 'card' }, h('b', {}, (q.pending || 0) + (q.reviewing || 0)), h('span', {}, 'Waiting for approval')),
       h('div', { class: 'card' }, h('b', {}, reviewTotal), h('span', {}, 'Open review items')),
-      h('div', { class: 'card' }, h('b', {}, (q.rejected || 0) + (q.archived || 0)), h('span', {}, 'Rejected or archived'))),
+      h('div', { class: 'card' }, h('b', {}, (q.rejected || 0) + (q.archived || 0)), h('span', {}, 'Rejected or archived')),
+      r ? h('div', { class: 'card' }, h('b', { class: `small ${soon ? 'bad' : 'good'}` }, r.repeatsFrom ? dayName(r.repeatsFrom) : 'None ahead'), h('span', {}, 'Repeats start')) : null),
+    repeats ? h('p', { class: 'muted' }, repeats) : null,
     h('div', { class: 'grid2' },
       h('section', {},
         h('h2', {}, 'To review'),
@@ -549,7 +563,10 @@ async function viewQuestion(id) {
     edit,
     h('h2', {}, 'Sources'),
     table(['Kind', 'Where from', 'Licence', 'Fetched'], q.sources.map(s => h('tr', {}, h('td', {}, s.kind), h('td', {}, s.reference || '–', s.attribution ? h('div', { class: 'muted' }, s.attribution) : null), h('td', {}, s.license || '–'), h('td', {}, when(s.fetched_at)))), 'No source recorded.'),
-    q.related.length ? [h('h2', {}, 'Similar questions'), table(['Question', 'How'], q.related.map(r => h('tr', { class: 'clickable', onclick: () => { location.hash = `question/${r.id}`; } }, h('td', {}, h('button', { class: 'row-link', type: 'button' }, r.text)), h('td', {}, r.kind))))] : null,
+    q.related.length ? [h('h2', {}, 'Similar questions'),
+      h('p', { class: 'muted' }, 'The daily never asks two of these on one day, and keeps them apart for a while: the same question or the same answers for the full wait before a repeat, others for the shorter wait.'),
+      table(['Question', 'How'], q.related.map(r => h('tr', { class: 'clickable', onclick: () => { location.hash = `question/${r.id}`; } }, h('td', {}, h('button', { class: 'row-link', type: 'button' }, r.text)),
+        h('td', {}, relationLabel(r), r.note ? h('div', { class: 'muted' }, r.note) : null))))] : null,
     h('h2', {}, 'History'),
     actionsTable(history),
   ];
@@ -837,7 +854,7 @@ async function viewInsights() {
     table(['Question', 'Category', { label: 'Uses', num: true }, 'Last'], rep.mostUsed.map(q => h('tr', {}, h('td', {}, link(q.id, q.text)), h('td', {}, q.category), h('td', { class: 'num' }, q.uses), h('td', {}, q.last))), 'Nothing played yet.'),
     h('h2', {}, 'Live questions that repeat each other'),
     table(['Question', 'Question', 'How'], rep.relatedLive.map(r => h('tr', {}, h('td', {}, link(r.a_id, r.a_text)), h('td', {}, link(r.b_id, r.b_text)),
-      h('td', {}, { duplicate: 'Duplicate', overlap: 'Same answers', variant: 'Similar wording' }[r.kind] || r.kind))), 'No live pairs. Good.'),
+      h('td', {}, relationLabel(r), r.note ? h('div', { class: 'muted' }, r.note) : null))), 'No live pairs. Good.'),
   ];
 }
 
@@ -924,7 +941,7 @@ async function viewChecker() {
     e.preventDefault();
     const f = e.currentTarget;
     const config = { max_items: Number(f.max_items.value), missed_answer_players: Number(f.missed_answer_players.value) };
-    for (const k of ['enabled', 'auto_spelling', 'auto_nonsense', 'auto_duplicates', 'tier_checks']) config[k] = f[k].checked;
+    for (const k of ['enabled', 'auto_spelling', 'auto_nonsense', 'auto_duplicates', 'tier_checks', 'ai_similar']) config[k] = f[k].checked;
     act(e.submitter, () => api('setCheckerConfig', { config }), 'Settings saved').then(r => r && route());
   } },
     h('h2', {}, 'Settings'),
@@ -934,6 +951,7 @@ async function viewChecker() {
         ['auto_nonsense', 'Reject keyboard mashing by itself', 'Answers with no letters, one letter repeated, or a run of keys like “asdf”.'],
         ['auto_duplicates', 'Reject duplicate questions by itself', 'Only a waiting question that repeats a live one and adds no answers.'],
         ['tier_checks', 'Compare tiers with Wikipedia page views', 'Proposes tier changes on waiting questions for you to tick; it changes none by itself.'],
+        ['ai_similar', 'Ask the AI which questions repeat each other', 'Each new or changed question is compared with the whole bank. The daily keeps the pairs it finds apart; it never stops an approval.'],
       ].map(([k, label, help]) => h('label', {}, h('input', { type: 'checkbox', name: k, checked: !!c[k] }), h('span', {}, label, h('span', { class: 'muted' }, ` · ${help}`))))),
     h('div', { class: 'row' },
       h('div', { class: 'field' }, h('label', { for: 'ckMax' }, 'Items per run'), h('input', { id: 'ckMax', name: 'max_items', type: 'number', min: 1, max: 200, value: c.max_items, disabled: !isAdmin, style: 'width:110px' })),
@@ -1307,6 +1325,11 @@ function describe(a) {
   return '';
 }
 // One line for a question checker run's result.
+// How two related questions are alike, and who found it: the rules or the AI (engine/repeats.js).
+function relationLabel(r) {
+  if (r.source === 'ai') return r.kind === 'duplicate' ? 'Same question (AI)' : 'Close (AI)';
+  return { duplicate: 'Duplicate', overlap: 'Same answers', variant: 'Similar wording' }[r.kind] || r.kind;
+}
 function checkerSummary(d) {
   if (!d) return '';
   if (d.status === 'skipped') return 'Turned off; nothing checked';
@@ -1315,6 +1338,7 @@ function checkerSummary(d) {
   return `${n(d.answers?.checked, 'answer')} (${d.answers?.autoAccepted ?? 0} accepted, ${d.answers?.autoRejected ?? 0} rejected) · ` +
     `${n(d.questions?.checked, 'question')} (${d.questions?.autoRejected ?? 0} rejected) · ${d.health?.reported ?? 0} reported` +
     `${d.questions?.tierChanges ? ` · ${n(d.questions.tierChanges, 'tier change')} proposed` : ''}` +
+    `${d.similar?.compared ? ` · ${n(d.similar.compared, 'question')} compared for repeats, ${n(d.similar.pairs, 'pair')} found` : ''}` +
     `${waits ? ` · ${waits} waiting for the AI` : ''}${d.ai ? '' : ' · rules only'}` +
     `${(d.warnings || []).length ? ' · page views couldn\'t be read' : ''}` +
     `${(d.errors || []).length ? ` · ${d.errors.length} error(s)` : ''}`;

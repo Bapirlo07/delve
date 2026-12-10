@@ -1,10 +1,11 @@
 name: Question checker
 
 # Goes through what waits for review and leaves a verdict with reasons on each item: unrecognised
-# player answers, questions waiting for approval, and live questions players struggle with. It
-# acts by itself only in clear-cut cases (obvious spellings, keyboard mashing, duplicates of a
-# live question); it never approves a question. Runs every day after the AI batches and the
-# rarity refresh; can also be run by hand. Run now on the admin dashboard's Checker page starts it
+# player answers, questions waiting for approval, and live questions players struggle with. With an
+# AI key it also asks which questions players would take for repeats of each other, so the daily
+# keeps them apart. It acts by itself only in clear-cut cases (obvious spellings, keyboard
+# mashing, duplicates of a live question); it never approves a question. Runs every day after
+# the AI batches and the rarity refresh; can also be run by hand. Run now on the admin dashboard's Checker page starts it
 # too, when the admin function has a GitHub token for that (docs/setup.md, step 8): then it only
 # does the run asked for there (from_dashboard). Hourly it only looks for a run asked for from that
 # page and not yet started (no request, no work).
@@ -15,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: Check just one part (answers, questions or health); empty checks everything
+        description: Check just one part (answers, questions, health or similar); empty checks everything
         required: false
         default: ''
       dry_run:
@@ -59,8 +60,8 @@ jobs:
           FROM_DASHBOARD: ${{ inputs.from_dashboard }}
         run: |
           ONLY="$(echo "$ONLY" | xargs)"
-          if [ -n "$ONLY" ] && ! [[ "$ONLY" =~ ^(answers|questions|health)$ ]]; then
-            echo "Only must be answers, questions or health (got \"$ONLY\")."
+          if [ -n "$ONLY" ] && ! [[ "$ONLY" =~ ^(answers|questions|health|similar)$ ]]; then
+            echo "Only must be answers, questions, health or similar (got \"$ONLY\")."
             exit 1
           fi
           ARGS=()

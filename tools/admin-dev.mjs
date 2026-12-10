@@ -21,6 +21,7 @@ import { createLocalDb, makeUser } from './local-db.js';
 import { handleAdmin } from '../engine/admin-api.js';
 import { submitAnswer } from '../engine/validate.js';
 import { processCheckerRuns, runChecker } from '../engine/checker.js';
+import { SIMILAR_SCHEMA } from '../engine/repeats.js';
 import { createQuestion } from '../engine/question-bank.js';
 import { scheduleAhead, lockDue } from '../engine/scheduler.js';
 import { createRoom, joinRoom } from '../engine/raid.js';
@@ -57,15 +58,28 @@ export async function addGameActivity(db) {
 // without either. The AI calls one answer of the made-up question below wrong, doubts another and
 // names two missing ones; it disputes the last two answers of the presidents list (which came
 // from Wikidata, so the note says the two disagree); everything else it finds fine. Page views are
-// made up too, with Earth and Makemake filed in the wrong tiers.
+// made up too, with Earth and Makemake filed in the wrong tiers. Asked which questions repeat each
+// other, it names the pairs below.
 export const DEMO_QUESTION = 'Name a planet or dwarf planet of the Solar System';
 const DEMO_ANSWERS = [['Mars', 0], ['Jupiter', 0], ['Makemake', 0], ['Venus', 1], ['Saturn', 1], ['Mercury', 1], ['Uranus', 2], ['Neptune', 2], ['Pluto', 2],
   ['Earth', 3], ['Ceres', 3], ['Eris', 3], ['Vulcan', 3], ['Planet Nine', 3]];
 const DEMO_VIEWS = { Earth: 1_900_000, Mars: 1_200_000, Jupiter: 900_000, Venus: 700_000, Saturn: 650_000, Mercury: 600_000, Uranus: 480_000,
   Neptune: 450_000, Pluto: 420_000, Ceres: 150_000, 'Planet Nine': 90_000, Eris: 60_000, Makemake: 45_000, Haumea: 40_000, Vulcan: 300_000 };
+const DEMO_PAIRS = [
+  ['Name a chemical element', 'Name an element on the periodic table', 'same', 'Both ask for chemical elements.'],
+  ['Name a cat breed', 'Name a dog breed', 'close', 'Two kinds of pet breed.'],
+  ['Name a president of the United States', 'Name a prime minister of the United Kingdom', 'close', 'Two lists of national leaders.'],
+  ['Name a Pixar feature film', 'Name a Studio Ghibli film', 'close', 'Two animation studios\' films.'],
+];
+const demoPairs = prompt => {
+  const at = new Map([...prompt.matchAll(/^(\d+)\. (NEW )?(".*") \([a-z-]+\)$/gm)].map(([, n, isNew, text]) => [JSON.parse(text), { n: Number(n), isNew: !!isNew }]));
+  return DEMO_PAIRS.filter(([a, b]) => at.has(a) && at.has(b) && (at.get(a).isNew || at.get(b).isNew))
+    .map(([a, b, kind, reason]) => ({ a: at.get(a).n, b: at.get(b).n, kind, reason }));
+};
 export const demoCheckerDeps = () => ({
   gemini: {
-    generateJson: (prompt) => {
+    generateJson: (prompt, schema) => {
+      if (schema === SIMILAR_SCHEMA) return Promise.resolve({ model: 'stand-in AI', json: { pairs: demoPairs(prompt) } });
       const results = [...prompt.matchAll(/Key (q\d+): "(.*)" \(category: [^)]*\)\nAnswers: (.*)/g)].map(([, key, text, list]) => {
         const names = list.split('; ').map(a => a.replace(/ \[[^\]]*\]$/, ''));
         const base = { key, verdict: 'approve', confidence: 'medium', wrong_answers: [], doubtful_answers: [], missing_answers: [], tier_notes: '', wording_notes: '' };
@@ -105,8 +119,8 @@ export async function startAdmin({ port = 8787, editor = false, checker = false,
     await submitAnswer(db, { questionId: q.id, playerId: crypto.randomUUID(), context: 'practice', raw: 'asdfgh' });
   }
   // The question checker, so verdicts show up in Review: its rule checks on everything, then the
-  // stand-in AI and page views on the questions waiting for approval, one of them made up here
-  // the way an AI batch leaves a question.
+  // stand-in AI's repeat pairs, then the stand-in AI and page views on the questions waiting for
+  // approval, one of them made up here the way an AI batch leaves a question.
   const deps = {};
   if (checker) {
     const made = await createQuestion(db, {
@@ -116,6 +130,7 @@ export async function startAdmin({ port = 8787, editor = false, checker = false,
     await db.query(`insert into question_review_queue (kind, question_id, payload) values ('generated_question', $1, $2)`,
       [made.id, JSON.stringify({ model: 'stand-in AI', warnings: [], verification: null, related: [] })]);
     const r = await processCheckerRuns(db, {});
+    await runChecker(db, demoCheckerDeps(), { only: 'similar' });
     await runChecker(db, demoCheckerDeps(), { only: 'questions' });
     if (!quiet) console.log(`Question checker: ${r.answers?.checked ?? 0} answers and ${r.questions?.checked ?? 0} questions checked`);
     // Run now, as with a GitHub token live: the run starts by itself, here after three seconds.

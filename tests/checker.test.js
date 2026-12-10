@@ -8,6 +8,7 @@ import { handleAdmin } from '../engine/admin-api.js';
 import { createIndex } from '../engine/match.js';
 import { runChecker, looksLikeNonsense, spellingOf, processCheckerRuns, tierProposals, CHECK_VERSION } from '../engine/checker.js';
 import { QUERY_LIMIT } from '../engine/wikidata.js';
+import { SIMILAR_SCHEMA } from '../engine/repeats.js';
 
 const tiered = (names) => names.map((canonical, k) => ({ canonical, provisionalTier: k % 4 }));
 const COUNTRIES = ['Australia', 'Austria', 'Brazil', 'Canada', 'Denmark', 'Egypt', 'France', 'Germany', 'Hungary', 'Iceland', 'Japan', 'Kenya'];
@@ -42,9 +43,18 @@ async function check(db, type, id) {
   return r;
 }
 // A fake AI: answers each call with reply(prompt), and records the calls.
+// The comparison of the bank for repeats (engine/repeats.js, tested in tests/repeats.test.js)
+// finds nothing here and isn't recorded, so calls are the checker's own.
 function fakeAi(reply) {
   const calls = [];
-  return { calls, generateJson: async (prompt, schema) => { calls.push({ prompt, schema }); return { model: 'gemini-test', json: reply(prompt, calls.length) }; } };
+  return {
+    calls,
+    generateJson: async (prompt, schema) => {
+      if (schema === SIMILAR_SCHEMA) return { model: 'gemini-test', json: { pairs: [] } };
+      calls.push({ prompt, schema });
+      return { model: 'gemini-test', json: reply(prompt, calls.length) };
+    },
+  };
 }
 
 // ---------------------------------------------------------------- rules

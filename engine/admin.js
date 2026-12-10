@@ -1,7 +1,8 @@
 // Admin dashboard: what the question bank's editors see and do, beyond the question-bank
 // basics (create, edit, status, answers) that engine/question-bank.js already provides.
 //
-//   overview         counts by status, open review items, recent AI jobs, upcoming days
+//   overview         counts by status, open review items, recent AI jobs, upcoming days, and when
+//                    the daily would run out of questions it hasn't asked lately
 //   questionStats    how often a question is played, how players answer it, its answers'
 //                    popularity and the most common unrecognised answers
 //   repetitive       questions played most often lately, and related pairs that are both live
@@ -16,6 +17,8 @@
 
 import { PLAYABLE, QuestionBankError, createQuestion, setStatus, addAnswersTx } from './question-bank.js';
 import { raidConfig } from './raid.js';
+import { repeatForecast } from './scheduler.js';
+import { bankShortfall } from './ai-generation.js';
 
 const one = async (q, sql, params) => (await q.query(sql, params)).rows[0];
 const int = (v, d, lo, hi) => Math.min(hi, Math.max(lo, Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : d));
@@ -40,7 +43,9 @@ export async function overview(db) {
   const { rows: cats } = await db.query(
     `select c.slug, c.name, count(q.id) filter (where q.status = any($1::question_status[]))::int as playable, count(q.id)::int as total
        from categories c left join questions q on q.category_id = c.id group by c.id order by c.slug`, [`{${PLAYABLE.join(',')}}`]);
+  const { rows: [ai] } = await db.query(`select value from scoring_config where key = 'ai'`);
   return {
+    repeats: { ...await repeatForecast(db), ...await bankShortfall(db), topUp: ai?.value?.enabled !== false && ai?.value?.top_up !== false },
     questions: Object.fromEntries(statuses.map(r => [r.status, r.n])),
     review: Object.fromEntries(review.map(r => [r.kind, r.n])),
     jobs: jobs.map(j => ({ ...j, id: Number(j.id), created: Number(j.created) })),
@@ -103,12 +108,19 @@ export async function repetitive(db, { days = 60, limit = 20 } = {}) {
        from question_usage u join questions q on q.id = u.question_id join categories c on c.id = q.category_id
       where u.used_on > (now() at time zone 'utc')::date - $1::int
       group by q.id, c.slug order by uses desc, last desc limit $2`, [window, int(limit, 20, 1, 100)]);
+  // Each pair once, as closely as it is related: the rules and the AI can both relate one.
   const { rows: pairs } = await db.query(
-    `select r.kind, r.similarity, a.id as a_id, a.text as a_text, b.id as b_id, b.text as b_text
-       from question_relations r join questions a on a.id = r.question_id join questions b on b.id = r.related_id
-      where a.status = any($1::question_status[]) and b.status = any($1::question_status[])
-      order by case r.kind when 'duplicate' then 0 when 'overlap' then 1 else 2 end, r.similarity desc nulls last limit 50`,
+    `select * from (
+       select distinct on (least(r.question_id, r.related_id), greatest(r.question_id, r.related_id))
+              r.kind, r.similarity, r.source, r.note, a.id as a_id, a.text as a_text, b.id as b_id, b.text as b_text,
+              case r.kind when 'duplicate' then 0 when 'overlap' then 1 else 2 end as rank
+         from question_relations r join questions a on a.id = r.question_id join questions b on b.id = r.related_id
+        where a.status = any($1::question_status[]) and b.status = any($1::question_status[])
+        order by least(r.question_id, r.related_id), greatest(r.question_id, r.related_id),
+                 case r.kind when 'duplicate' then 0 when 'overlap' then 1 else 2 end, r.source desc
+     ) p order by rank, similarity desc nulls last limit 50`,
     [`{${PLAYABLE.join(',')}}`]);
+  for (const p of pairs) delete p.rank;
   return { windowDays: window, mostUsed, relatedLive: pairs };
 }
 

@@ -334,11 +334,13 @@ export async function setStatus(db, id, status, { actor, note, force = false, fr
       if (cur.answer_diversity < min) {
         throw new QuestionBankError('too_few_answers', `Needs at least ${min} accepted answers to be approved (has ${cur.answer_diversity})`);
       }
+      // Only the rules' duplicates stop an approval. A pair the AI found only keeps the two
+      // apart in the daily: the AI can be wrong, and an editor has read both.
       if (!force) {
         const dup = await one(tx,
           `select q.id, q.text from question_relations r
              join questions q on q.id = case when r.question_id = $1 then r.related_id else r.question_id end
-            where (r.question_id = $1 or r.related_id = $1) and r.kind in ('duplicate', 'overlap')
+            where (r.question_id = $1 or r.related_id = $1) and r.kind in ('duplicate', 'overlap') and r.source = 'rules'
               and q.status in ('approved', 'published') limit 1`, [id]);
         if (dup) throw new QuestionBankError('duplicate', `Too similar to an approved question: "${dup.text}"`, { questionId: dup.id });
       }
@@ -426,13 +428,15 @@ export async function findRelated(q, id) {
   return out.sort((a, b) => score(b) - score(a));
 }
 
+// Only the pairs the rules find are worked out again: what the AI found (source 'ai',
+// engine/repeats.js) stays until the AI compares the question again.
 export async function detectRelated(q, id) {
   const related = await findRelated(q, id);
-  await q.query('delete from question_relations where question_id = $1 or related_id = $1', [id]);
+  await q.query(`delete from question_relations where (question_id = $1 or related_id = $1) and source = 'rules'`, [id]);
   for (const r of related) {
     await q.query(
       `insert into question_relations (question_id, related_id, kind, similarity) values ($1, $2, $3, $4)
-       on conflict (question_id, related_id) do update set kind = excluded.kind, similarity = excluded.similarity`,
+       on conflict (question_id, related_id, source) do update set kind = excluded.kind, similarity = excluded.similarity`,
       [id, r.id, r.kind, Math.max(r.textSimilarity, r.answerOverlap, r.subsetOverlap)]);
   }
   return related;
@@ -456,9 +460,10 @@ export async function getQuestion(db, id) {
       where a.question_id = $1 group by a.id order by a.provisional_tier nulls last, a.id`, [id]);
   const { rows: sources } = await db.query('select kind, reference, license, attribution, details, fetched_at from question_sources where question_id = $1 order by id', [id]);
   const { rows: related } = await db.query(
-    `select case when r.question_id = $1 then r.related_id else r.question_id end as id, r.kind, r.similarity, q2.text
+    `select case when r.question_id = $1 then r.related_id else r.question_id end as id, r.kind, r.similarity, r.source, r.note, q2.text
        from question_relations r join questions q2 on q2.id = case when r.question_id = $1 then r.related_id else r.question_id end
-      where r.question_id = $1 or r.related_id = $1`, [id]);
+      where r.question_id = $1 or r.related_id = $1
+      order by r.source desc, case r.kind when 'duplicate' then 0 when 'overlap' then 1 else 2 end, r.similarity desc nulls last`, [id]);
   return { ...q, answers, sources, related };
 }
 

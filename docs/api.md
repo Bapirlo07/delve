@@ -86,7 +86,7 @@ Code: `supabase/functions/admin` → `engine/admin-api.js` → `engine/admin.js`
 | Action | Role | Fields | Returns |
 |---|---|---|---|
 | `me` | editor | – | `id`, `role`, `name` |
-| `overview` | editor | – | counts by status and category, open review items, upcoming days, recent AI jobs |
+| `overview` | editor | – | counts by status and category, open review items, upcoming days, recent AI jobs, and `repeats`: when the daily would first have to repeat a question (`repeatsFrom`, null if not within a year) and how far short the bank is (`short`) |
 | `categories` | editor | – | `[{ slug, name }]` |
 | `listQuestions` | editor | `search`, `category`, `difficulty` (1–3), `status`, `limit` (≤200), `offset` | `{ total, questions }` |
 | `getQuestion` | editor | `id` | the question with `answers` (tiers, spellings, active), `sources`, `related` |
