@@ -1,6 +1,7 @@
 // Backups of the question bank: everything needed to rebuild it, and nothing about players.
 //
-// Included: categories, questions, related-question links, sources, answers, spellings,
+// Included: categories, questions, related-question links (and which questions the AI has
+// compared, so a restore doesn't ask it about the whole bank again), sources, answers, spellings,
 // settings, and daily challenges up to today with their questions and usage history (so the
 // cooldowns survive a restore). Future challenges are left out: the backup may be stored where
 // others can read it, and those would show upcoming prompts and answers. The scheduler makes
@@ -21,7 +22,8 @@ const TABLES = [
   ['categories', 'select * from categories order by id'],
   ['scoring_config', 'select * from scoring_config order by key'],
   ['questions', 'select * from questions order by created_at, id'],
-  ['question_relations', 'select * from question_relations order by question_id, related_id'],
+  ['question_relations', 'select * from question_relations order by question_id, related_id, source'],
+  ['question_similarity_checks', 'select * from question_similarity_checks order by question_id'],
   ['question_sources', 'select * from question_sources order by id'],
   ['accepted_answers', 'select * from accepted_answers order by id'],
   ['answer_aliases', 'select * from answer_aliases order by id'],
@@ -65,7 +67,9 @@ export async function restoreBackup(db, backup) {
     }
     const restored = {};
     for (const [name] of TABLES) {
-      const rows = backup.tables[name] || [];
+      let rows = backup.tables[name] || [];
+      // Links in a backup from before the AI found any were all the rules'.
+      if (name === 'question_relations') rows = rows.map(r => ({ ...r, source: r.source ?? 'rules' }));
       if (!rows.length) { restored[name] = 0; continue; }
       // The rows go in exactly as backed up, column by column, through the table's own row type.
       const { rows: [r] } = await tx.query(

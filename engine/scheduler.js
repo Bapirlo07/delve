@@ -407,6 +407,46 @@ export async function scheduleAhead(db, { from = null } = {}) {
   return out;
 }
 
+// ---------------------------------------------------------------- the bank against the daily
+// When the daily would first have to ask a question again within 'daily'.cooldown_days, with the
+// questions in play now. A day already made that bent the cooldown is that day. After the last
+// day made, each day takes the questions that have gone longest without a daily (never-used
+// first), as the scheduler does, and a question is free again cooldown_days after its last day.
+// The other rules (categories, the difficulty mix, related questions, Raids) are left out, so
+// the real first repeat can come a little sooner, never later.
+// With n questions in play the daily goes round them every n / questions days, so it never has
+// to repeat one sooner once there are questions * cooldown_days of them (`needed`).
+// Returns { today, perDay, cooldownDays, playable, needed, repeatsFrom, daysLeft, scheduled }:
+// repeatsFrom is null when no repeat comes within `horizon` days; scheduled says it's a day
+// already made.
+export async function repeatForecast(db, { today: asOf = null, horizon = 365 } = {}) {
+  const cfg = await dailyConfig(db);
+  const today = asOf || await currentDay(db);
+  const { rows: qs } = await db.query(
+    `select q.id, to_char(max(u.used_on), 'YYYY-MM-DD') as last
+       from questions q left join question_usage u on u.question_id = q.id and u.context = 'daily'
+      where q.status = any($1::question_status[]) and q.answer_diversity > 0 group by q.id`, [`{${PLAYABLE.join(',')}}`]);
+  const { rows: made } = await db.query(
+    `select to_char(day, 'YYYY-MM-DD') as day, selection->'relaxed' as relaxed from daily_challenges where day >= $1 order by day`, [today]);
+  const base = { today, perDay: cfg.questions, cooldownDays: cfg.cooldown_days, playable: qs.length, needed: cfg.questions * cfg.cooldown_days };
+  const bent = made.find(d => Array.isArray(d.relaxed) && d.relaxed.includes('cooldown'));
+  if (bent) return { ...base, repeatsFrom: bent.day, daysLeft: daysBetween(today, bent.day), scheduled: true };
+  // Each question's last daily, longest ago first and never-used before all: the daily takes from
+  // the front and puts what it took at the back.
+  const queue = qs.map(q => q.last).sort((a, b) => (a === b ? 0 : a === null ? -1 : b === null ? 1 : a < b ? -1 : 1));
+  const k = cfg.questions;
+  let day = made.length ? addDays(made.at(-1).day, 1) : today;
+  for (let i = 0; i < horizon; i++, day = addDays(day, 1)) {
+    const nth = queue[k - 1];
+    if (queue.length < k || (nth !== null && daysBetween(nth, day) < cfg.cooldown_days)) {
+      return { ...base, repeatsFrom: day, daysLeft: daysBetween(today, day), scheduled: false };
+    }
+    queue.splice(0, k);
+    for (let j = 0; j < k; j++) queue.push(day);
+  }
+  return { ...base, repeatsFrom: null, daysLeft: null, scheduled: false };
+}
+
 // Locks the scoring of every scheduled challenge up to and including tomorrow.
 export async function lockDue(db, { through = null } = {}) {
   const until = through || addDays(await currentDay(db), 1);

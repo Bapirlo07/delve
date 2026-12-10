@@ -2,11 +2,14 @@ name: AI question batches
 
 # Asks Gemini for new questions and saves them as pending, for an admin to review. Nothing
 # generated is published automatically. Weekly: runs any batches queued from the admin dashboard,
-# then one new batch for the category with the fewest playable questions. Hourly: only the
-# queued batches, so a batch queued from the dashboard runs within the hour (no queue, no calls).
+# then one new batch for the category with the fewest playable questions. Daily: the queued
+# batches, then more batches only if the bank is falling behind the daily (topUpBank in
+# engine/ai-generation.js), before the question checker looks at them. Hourly: only the queued
+# batches, so a batch queued from the dashboard runs within the hour (no queue, no calls).
 on:
   schedule:
     - cron: '0 4 * * 3'
+    - cron: '30 4 * * *'
     - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
@@ -22,12 +25,18 @@ on:
         description: Dry run (generate into a throwaway copy and print the results; works without a database)
         type: boolean
         default: false
+      top_up:
+        description: Top up instead (ask for as many batches as the bank is short, up to the daily limit; ignores category and count)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# The hourly look has its own group: GitHub keeps one waiting run per group, so sharing one would
+# let it cancel a waiting weekly or daily run. Two runners never take the same queued batch.
 concurrency:
-  group: ai-questions
+  group: ${{ github.event.schedule == '17 * * * *' && 'ai-questions-queue' || 'ai-questions' }}
   cancel-in-progress: false
 
 jobs:
@@ -50,6 +59,7 @@ jobs:
           COUNT: ${{ inputs.count }}
           DRY_RUN: ${{ inputs.dry_run }}
           QUEUED_ONLY: ${{ github.event.schedule == '17 * * * *' }}
+          TOP_UP: ${{ github.event.schedule == '30 4 * * *' || inputs.top_up == true }}
         run: |
           CATEGORY="$(echo "$CATEGORY" | xargs)"
           COUNT="$(echo "$COUNT" | xargs)"
@@ -64,6 +74,7 @@ jobs:
           ARGS=()
           if [ "$DRY_RUN" = "true" ]; then ARGS+=(--local); fi
           if [ "$QUEUED_ONLY" = "true" ]; then ARGS+=(--queued-only); fi
+          if [ "$TOP_UP" = "true" ]; then ARGS+=(--top-up); fi
           if [ -n "$CATEGORY" ]; then ARGS+=(--category "$CATEGORY"); fi
           if [ -n "$COUNT" ]; then ARGS+=(--count "$COUNT"); fi
           deno task generate-questions "${ARGS[@]}"

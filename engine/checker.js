@@ -8,6 +8,8 @@
 //   health     live questions players struggle with: few correct answers, many unmatched
 //              answers, everyone giving the same answer, or an answer several different players
 //              typed that the bank doesn't accept
+//   similar    (first, with an AI key and ai_similar) questions players would take for a repeat of
+//              another, which the daily then keeps apart (engine/repeats.js)
 //
 // It only acts by itself in clear-cut cases, each switchable in scoring_config 'checker':
 //   auto_spelling    accept a typed answer as a spelling of a known answer, when the spelling is
@@ -34,9 +36,10 @@ import { acceptAsAlias, rejectItem } from './review.js';
 import { setStatus, addAnswersTx, detectRelated, PLAYABLE } from './question-bank.js';
 import { lowQuality } from './admin.js';
 import { tierCutoffs, QUERY_LIMIT } from './wikidata.js';
+import { compareSimilar } from './repeats.js';
 
 export const CHECKER_DEFAULTS = {
-  enabled: true, auto_spelling: true, auto_nonsense: true, auto_duplicates: true, tier_checks: true, max_items: 40, missed_answer_players: 5,
+  enabled: true, auto_spelling: true, auto_nonsense: true, auto_duplicates: true, tier_checks: true, ai_similar: true, max_items: 40, missed_answer_players: 5,
 };
 const TIER_NAMES = ['Copper', 'Silver', 'Gold', 'Relic'];
 const CONFIDENCE = ['high', 'medium', 'low'];
@@ -468,7 +471,7 @@ async function loadWaiting(db) {
       where question_id = any($1::uuid[]) and kind = 'ai' and jsonb_typeof(details->'verification') = 'object'
       order by question_id, id desc`, [ids]);
   const { rows: related } = await db.query(
-    `select r.kind, qa.id as a_id, qa.text as a_text, qa.status::text as a_status, qa.answer_diversity as a_div,
+    `select r.kind, r.source, r.note, qa.id as a_id, qa.text as a_text, qa.status::text as a_status, qa.answer_diversity as a_div,
             qb.id as b_id, qb.text as b_text, qb.status::text as b_status, qb.answer_diversity as b_div
        from question_relations r join questions qa on qa.id = r.question_id join questions qb on qb.id = r.related_id
       where r.question_id = any($1::uuid[]) or r.related_id = any($1::uuid[])
@@ -498,8 +501,9 @@ async function loadWaiting(db) {
   }
   for (const r of related) {
     // Each side of a relation lists the other.
-    byId.get(r.a_id)?.related.push({ id: r.b_id, text: r.b_text, status: r.b_status, answer_diversity: r.b_div, kind: r.kind });
-    byId.get(r.b_id)?.related.push({ id: r.a_id, text: r.a_text, status: r.a_status, answer_diversity: r.a_div, kind: r.kind });
+    const how = { kind: r.kind, source: r.source, note: r.note };
+    byId.get(r.a_id)?.related.push({ id: r.b_id, text: r.b_text, status: r.b_status, answer_diversity: r.b_div, ...how });
+    byId.get(r.b_id)?.related.push({ id: r.a_id, text: r.a_text, status: r.a_status, answer_diversity: r.a_div, ...how });
   }
   return [...byId.values()];
 }
@@ -507,7 +511,14 @@ async function loadWaiting(db) {
 function questionRules(q, minAnswers) {
   const live = q.answers.filter(a => a.active);
   const reasons = [];
-  const dup = q.related.find(r => r.kind === 'duplicate' && PLAYABLE.includes(r.status));
+  // Only the rules' duplicates are clear-cut. One the AI found is for an editor to judge: it goes
+  // in `notes`, which aren't problems to fix, and makes a verdict of "ready" "not sure" instead.
+  const dup = q.related.find(r => r.kind === 'duplicate' && r.source !== 'ai' && PLAYABLE.includes(r.status));
+  const twin = q.related.find(r => r.kind === 'duplicate' && r.source === 'ai' && PLAYABLE.includes(r.status));
+  const notes = twin
+    ? [`The AI thinks it asks the same as the live question “${twin.text}”${twin.note ? ` (${twin.note})` : ''}. ` +
+      'It can still be approved, and the daily keeps the two well apart, but check it isn\'t a repeat.']
+    : [];
   if (live.length < minAnswers) reasons.push(`Only ${live.length} answers; approval needs ${minAnswers}`);
   const tiers = new Set(live.map(a => a.provisional_tier).filter(t => t != null));
   if (live.length && tiers.size <= 2) reasons.push(`Answers use only ${tiers.size} of the 4 tiers`);
@@ -519,9 +530,9 @@ function questionRules(q, minAnswers) {
   if (dup && live.length > Number(dup.answer_diversity)) {
     reasons.push(`Same prompt as the live question “${dup.text}”, which has ${dup.answer_diversity} answers; this one has ${live.length}. ` +
       'To use this one instead, archive the live one first, or copy the extra answers across and reject this one.');
-    return { reasons, duplicate: null };
+    return { reasons, notes, duplicate: null };
   }
-  return { reasons, duplicate: dup || null };
+  return { reasons, notes, duplicate: dup || null };
 }
 
 async function checkQuestions(db, cfg, deps, out) {
@@ -532,7 +543,7 @@ async function checkQuestions(db, cfg, deps, out) {
 
   const fresh = [], retry = [];
   for (const q of waiting) {
-    const base = hash(JSON.stringify([q.text, q.category, q.answers.map(a => [a.canonical, a.provisional_tier, a.active]), q.related.map(x => [x.id, x.status, x.kind])]));
+    const base = hash(JSON.stringify([q.text, q.category, q.answers.map(a => [a.canonical, a.provisional_tier, a.active]), q.related.map(x => (x.source === 'ai' ? [x.id, x.status, x.kind, 'ai'] : [x.id, x.status, x.kind]))]));
     const st = stateOf(prev.get(q.id), base, { ai: !!deps.gemini, views: !!deps.wikipedia && cfg.tier_checks });
     if (!st) continue;
     (st.state === 'fresh' ? fresh : retry).push({ q, base, tries: st.tries, viewTries: st.viewTries, viewsOnly: !!st.viewsOnly, kept: prev.get(q.id) });
@@ -668,6 +679,7 @@ async function checkQuestions(db, cfg, deps, out) {
         // Problems the rules found mean it can't be approved as it is, whatever the AI says.
         if (verdict === 'approve' && b.rules.reasons.length) verdict = 'fix';
         if (verdict === 'approve' && (fromAi.wrong.length || fromAi.wording)) verdict = 'fix';
+        if (verdict === 'approve' && b.rules.notes.length) verdict = 'unsure';
         summary = fromAi.reason;
         if (fromAi.disputed.length) {
           const n = fromAi.disputed.length;
@@ -693,7 +705,7 @@ async function checkQuestions(db, cfg, deps, out) {
       const state = !final ? 'rules' : t.waiting ? 'views' : 'final';
       await saveCheck(db, {
         type: 'question', id: b.q.id, fingerprint: `${b.base}|${state}`, verdict, confidence, summary,
-        details: { rules: b.rules.reasons, ai: fromAi || null, tiers: t.tiers, ...(missed ? { tries: miss.tries, aiError } : b.tries && !fromAi ? { tries: b.tries } : {}), ...viewNotes(t) }, model,
+        details: { rules: b.rules.reasons, ...(b.rules.notes.length ? { notes: b.rules.notes } : {}), ai: fromAi || null, tiers: t.tiers, ...(missed ? { tries: miss.tries, aiError } : b.tries && !fromAi ? { tries: b.tries } : {}), ...viewNotes(t) }, model,
       });
       if (missed && !final) out.questions.retried++;
       else out.questions.checked++;
@@ -780,6 +792,18 @@ async function checkHealth(db, cfg, out) {
   }
 }
 
+// ---------------------------------------------------------------- repeats
+// Asks the AI which questions players would take for a repeat of another (engine/repeats.js).
+// Needs an AI key: the rules' own comparison runs whenever a question changes.
+// Without a key it only counts the questions waiting to be compared.
+async function checkSimilar(db, cfg, deps, out) {
+  if (!cfg.ai_similar) return;
+  const r = await compareSimilar(db, deps);
+  const { model: _model, error, ...counts } = r;
+  Object.assign(out.similar, counts);
+  if (error) out.errors.push(`similar: ${error}`);
+}
+
 // ---------------------------------------------------------------- the run
 // deps.gemini (optional): { generateJson(prompt, schema, opts) -> { model, json } }
 export async function runChecker(db, deps = {}, { only = null } = {}) {
@@ -790,12 +814,15 @@ export async function runChecker(db, deps = {}, { only = null } = {}) {
     answers: { checked: 0, autoAccepted: 0, autoRejected: 0, retried: 0 },
     questions: { checked: 0, autoRejected: 0, retried: 0, tierChanges: 0 },
     health: { flagged: 0, reported: 0, cleared: 0 },
+    similar: { compared: 0, pairs: 0, same: 0, close: 0, waiting: 0 },
     errors: [], warnings: [],
   };
   if (!cfg.enabled) return { ...out, status: 'skipped', reason: 'The question checker is turned off (scoring_config checker.enabled)' };
-  const parts = only ? [only] : ['answers', 'questions', 'health'];
+  // Repeats first, so a new question's verdict already knows what it repeats.
+  const parts = only ? [only] : ['similar', 'answers', 'questions', 'health'];
   for (const part of parts) {
     try {
+      if (part === 'similar') await checkSimilar(db, cfg, deps, out);
       if (part === 'answers') await checkAnswers(db, cfg, deps, out);
       if (part === 'questions') await checkQuestions(db, cfg, deps, out);
       if (part === 'health') await checkHealth(db, cfg, out);
@@ -806,7 +833,7 @@ export async function runChecker(db, deps = {}, { only = null } = {}) {
   if (out.errors.length) out.status = 'partial';
   await db.query(
     `insert into admin_actions (actor_id, action, target_type, target_id, details) values (null, 'checker_run', 'checker', null, $1)`,
-    [JSON.stringify({ ai: out.ai, pageViews: out.pageViews, answers: out.answers, questions: out.questions, health: out.health, errors: out.errors.slice(0, 20), warnings: out.warnings.slice(0, 5) })]);
+    [JSON.stringify({ ai: out.ai, pageViews: out.pageViews, answers: out.answers, questions: out.questions, health: out.health, similar: out.similar, errors: out.errors.slice(0, 20), warnings: out.warnings.slice(0, 5) })]);
   return out;
 }
 
@@ -922,7 +949,7 @@ export class CheckerError extends Error {
   }
 }
 
-const SWITCHES = ['enabled', 'auto_spelling', 'auto_nonsense', 'auto_duplicates', 'tier_checks'];
+const SWITCHES = ['enabled', 'auto_spelling', 'auto_nonsense', 'auto_duplicates', 'tier_checks', 'ai_similar'];
 const NUMBERS = { max_items: [1, 200], missed_answer_players: [2, 100] };
 
 // Changes the checker's settings. Only the known switches and numbers, within their limits.
