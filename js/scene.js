@@ -107,6 +107,9 @@ const Scene = (() => {
   let anim = null, intro = null, smokeT = 0, dragonAwake = 0;
   let parts = [], coins = [], markers = [];
   let rm = false;
+  // An endless delve goes on under the dragon. In a dungeon below the first, rock lies over the
+  // stairs where the surface and its gate would be.
+  let below = false;
 
   const floorY = () => (MAX + 1) * PX + 2;
   function layerAtY(y) {
@@ -160,6 +163,12 @@ const Scene = (() => {
       return { x: homeX() + (xl + TW / 2 - homeX()) * k, y: 0, dir: homeDir() };
     }
     return posAt(pd);
+  }
+  // Where the camera rests for a delver at p: the surface on the home page, else just above the
+  // middle of the view, and never past the floor.
+  function camTarget(p) {
+    const target = mode === 'home' ? -homeGround() : Math.round(p.y - H * 0.46);
+    return Math.min(target, floorY() + 30 - H);
   }
   // The middle of the torch's flame, in world pixels.
   function flamePos(p) {
@@ -288,9 +297,7 @@ const Scene = (() => {
     const p = playerPos();
     facing = p.dir;
 
-    let target = mode === 'home' ? -homeGround() : Math.round(p.y - H * 0.46);
-    const maxCam = floorY() + 30 - H;
-    if (target > maxCam) target = maxCam;
+    const target = camTarget(p);
     camY += (target - camY) * (1 - Math.exp(-dt * (rm ? 8 : 5)));
     if (anim && anim.settling && Math.abs(target - camY) < 0.5) {
       camY = target;
@@ -383,6 +390,23 @@ const Scene = (() => {
       const h2 = Math.round(8 + 3 * Math.sin(nearX * 0.09 + 4) + 2 * Math.sin(nearX * 0.23));
       rect(x, -h2 - cY, 1, h2, '#191427');
     }
+  }
+
+  // Over the stairs of a dungeon below the first: the rock under the vault above, with the
+  // shaft the delver came down.
+  function drawCeiling(cY, cX) {
+    const yEnd = Math.min(H, -cY);
+    const o0 = xl - 2, o1 = xl + TW * 3 + 2;
+    for (let y = -4; y - cY > -4; y -= 4) {
+      for (let x = -((cX % 8) + 8); x < W; x += 8) {
+        const v = hash(x - cX, y);
+        rect(x + ((y >> 2) & 1) * 4, y - cY, 7, 3, v > 0.7 ? '#30284e' : v > 0.3 ? '#262044' : '#1e1936');
+      }
+    }
+    rect(0, -cY - 2, W, 2, '#3a3060');
+    rect(o0 + cX, 0, o1 - o0, yEnd, '#07050a');
+    rect(o0 - 1 + cX, 0, 1, yEnd, '#14101f');
+    rect(o1 + cX, 0, 1, yEnd, '#14101f');
   }
 
   function drawWalls(cY, cX) {
@@ -769,7 +793,7 @@ const Scene = (() => {
   }
 
   function drawEmissive(cY, cX, ghosts, em) {
-    if (cY < 0) {
+    if (cY < 0 && !below) {
       for (let i = 0; i < 46; i++) {
         const x = (hash(i, 1) * W) | 0, sy = -34 - ((hash(i, 2) * 220) | 0) - cY;
         if (sy < 0 || sy >= H) continue;
@@ -861,8 +885,8 @@ const Scene = (() => {
     for (let y = 0; y < H; y++) {
       const wy = y + cY;
       let amb, tint;
-      if (wy < 0) { amb = SURFACE.amb; tint = SURFACE.tint; }
-      else { const L = LAYERS[layerAtY(wy)]; amb = L.amb; tint = L.tint; }
+      if (wy < 0 && !below) { amb = SURFACE.amb; tint = SURFACE.tint; }
+      else { const L = LAYERS[layerAtY(Math.max(0, wy))]; amb = L.amb; tint = L.tint; }
       const by = (y & 3) * 4;
       let j = y * W, i = j * 4;
       for (let x = 0; x < W; x++, j++, i += 4) {
@@ -885,12 +909,12 @@ const Scene = (() => {
     const cY = Math.round(camY) + shakeY, cX = shakeX;
     const lights = [], em = [];
     rect(0, 0, W, H, '#07050a');
-    if (cY < 0) drawSky(cY, cX);
+    if (cY < 0) (below ? drawCeiling : drawSky)(cY, cX);
     drawWalls(cY, cX);
     drawLedges(cY, cX);
     drawDecor(cY, cX, lights, em);
     drawSconces(cY, cX, lights, em);
-    if (cY < 14) drawSurface(cY, cX, lights, em);
+    if (cY < 14 && !below) drawSurface(cY, cX, lights, em);
     drawStairs(cY, cX);
     drawBottom(cY, cX, lights);
     drawMarkers(cY, cX);
@@ -954,13 +978,13 @@ const Scene = (() => {
 
   function home() {
     clearMotion();
-    mode = 'home'; pd = 0; facing = 1; gateTarget = 0;
+    mode = 'home'; pd = 0; facing = 1; gateTarget = 0; below = false;
   }
 
   function enter(onStep) {
     return new Promise(resolve => {
       clearMotion();
-      mode = 'play'; pd = 0; facing = 1;
+      mode = 'play'; pd = 0; facing = 1; below = false;
       if (rm) { gateOpen = 0; resolve(); return; }
       intro = { phase: 0, t: 0, walk: 0.72, step: -1, onStep, resolve };
     });
@@ -975,10 +999,15 @@ const Scene = (() => {
     });
   }
 
-  function showDepth(d, list) {
+  // Puts the delver at a depth, with the finds marked on the stairs. opts.below: this is a
+  // dungeon under the first one (an endless delve). opts.snap: the view jumps there instead of
+  // gliding, for a change of dungeon.
+  function showDepth(d, list, opts = {}) {
     clearMotion();
     mode = 'play'; pd = d;
     markers = (list || []).slice();
+    below = !!opts.below;
+    if (opts.snap) camY = camTarget(playerPos());
   }
 
   function wrong() {

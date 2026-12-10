@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;700&family=Silkscreen&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=24">
+  <link rel="stylesheet" href="css/style.css?v=25">
 </head>
 <body>
   <div class="app home" id="app">
@@ -42,9 +42,9 @@
             <span class="btn-label">Today's delve</span>
             <small id="dailySub">7 prompts · 25 seconds each</small>
           </button>
-          <button class="btn btn-teal" id="btnPractice">
-            <span class="btn-label">Practice delve</span>
-            <small>Fresh prompts, any time</small>
+          <button class="btn btn-teal" id="btnEndless">
+            <span class="btn-label">Endless delve</span>
+            <small id="endlessSub">Random prompts, no end</small>
           </button>
           <button class="btn btn-raid" id="btnRaid">
             <span class="btn-label">Raid mode</span>
@@ -98,7 +98,7 @@
         <div class="tally" id="resTally"></div>
         <div class="menu menu-row">
           <button class="btn btn-main" id="btnShare">Share result</button>
-          <button class="btn" id="btnAgain">Practice delve</button>
+          <button class="btn" id="btnAgain">Endless delve</button>
           <button class="btn btn-quiet" id="btnHome">Back to the entrance</button>
         </div>
       </div>
@@ -113,7 +113,7 @@
   </div>
 
   <div class="slab-wrap" id="slab" aria-live="polite">
-    <div class="slab"><small>You enter</small><h2 id="slabName"></h2></div>
+    <div class="slab"><small id="slabSmall">You enter</small><h2 id="slabName"></h2></div>
   </div>
   <div class="toast" id="toast" role="status"></div>
   <div class="sr-only" id="raidAnnounce" aria-live="assertive"></div>
@@ -121,12 +121,12 @@
   <dialog id="dlgHow">
     <h2>How to play</h2>
     <ol class="how">
-      <li>Each delve has 7 prompts, like "Name a dog breed". Type any answer that fits.</li>
+      <li>Today's delve has 7 prompts, like "Name a dog breed". Type any answer that fits.</li>
       <li>You have until the candle burns out: 25 seconds.</li>
       <li>Rarer answers take you deeper:</li>
     </ol>
     <ul class="tier-list" id="tierList"></ul>
-    <p class="muted">Spelling slips are forgiven. There's a new daily delve at midnight, and a dragon sleeps at the bottom.</p>
+    <p class="muted">Spelling slips are forgiven. There's a new daily delve at midnight, and a dragon sleeps at the bottom. An endless delve keeps asking, in a random order, until you end it.</p>
     <form method="dialog"><button class="btn btn-main">Got it</button></form>
   </dialog>
 
@@ -157,7 +157,7 @@
     <p class="muted" id="dlgLeaveText">Your progress on this run will be lost.</p>
     <form method="dialog" class="menu menu-row">
       <button class="btn" value="stay" id="dlgLeaveStay">Keep delving</button>
-      <button class="btn btn-danger" value="leave">Leave</button>
+      <button class="btn btn-danger" value="leave" id="dlgLeaveGo">Leave</button>
     </form>
   </dialog>
 
@@ -169,12 +169,13 @@
   <script src="js/pixel.js"></script>
   <script src="js/audio.js"></script>
   <script src="js/heroes.js"></script>
-  <script src="js/scene.js?v=7"></script>
+  <script src="js/deal.js?v=1"></script>
+  <script src="js/scene.js?v=8"></script>
   <script src="js/viewport.js"></script>
   <script src="js/config.js"></script>
   <script src="js/online.js?v=5"></script>
   <script src="js/campfire.js?v=2"></script>
-  <script src="js/game.js?v=13"></script>
+  <script src="js/game.js?v=14"></script>
   <script src="js/raid.js?v=5"></script>
 </body>
 </html>

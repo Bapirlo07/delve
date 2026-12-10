@@ -4,18 +4,26 @@
 
 | Part | Where | Notes |
 |---|---|---|
-| Game client | `index.html`, `js/`, `css/` | Static site on GitHub Pages. The daily delve is played through the `daily` server function (anonymous sign-in in `js/online.js`) when today's challenge is locked, and in the browser otherwise; practice always runs in the browser. |
+| Game client | `index.html`, `js/`, `css/` | Static site on GitHub Pages. The daily delve is played through the `daily` server function (anonymous sign-in in `js/online.js`) when today's challenge is locked, and in the browser otherwise; the endless delve always runs in the browser. |
 | Question bank | `js/questions.js` | 28 hand-ranked prompts. Used offline and as fallback. |
 | Daily files | `data/daily/*.json`, `data/pool.json` | Built once a day by `.github/workflows/daily-questions.yml` from Wikidata (rarity from Wikipedia page views) and optionally Gemini. |
 | Backend | `supabase/`, `engine/` | Supabase Postgres (migrations), Edge Functions for Raid and the admin dashboard, shared engine modules. See below. |
 
 Kept as they are: the dungeon renderer, game flow, offline play, the built-in bank and the daily Action. The engine adds a backend; the game keeps working without it.
 
+**The endless delve** (`js/game.js`, `js/deal.js`) asks prompts until the player ends it, from the built-in bank and `data/pool.json`, and is checked in the browser.
+
+- **Each question once:** the bank and `data/pool.json` ask some things twice ("Name a dog breed" in both, "Name a chemical element" and "Name an element on the periodic table"). `Deal.distinct` keeps one of two questions that read the same or accept nearly the same answers: the built-in one, unless the other accepts clearly more answers. The one kept then also accepts the answers only the other had, each in its tier (the long list of dog breeds has no "Pomeranian"; the built-in one does), and stands for both ids, so having been shown either counts.
+- **Order:** `Deal.order` deals every question once in a random order: those the device has never shown first, then the half shown longest ago, then the half shown most recently, each shuffled. When a run has asked them all they are dealt again, so a question returns only after about half of the others. What was shown is kept in the browser's storage, and in memory for the visit, so a run does not repeat itself where the browser stores nothing.
+- **Ending:** the player ends it, with **End delve** after an answer or with **Leave**, and sees the result. Both ask first. Before the first answer, leaving just goes back.
+- **Depth:** it has no floor. Every 700 steps is one dungeon; at the dragon the view changes to the top of the dungeon below (`Scene.showDepth` with `below`), and the step count carries on. The result shows the dungeon the run ended in.
+- **Record:** its deepest run is kept apart from "Best depth", which stays the best delve of 7 prompts. It is saved after every answer, and the run is counted in "Delves" at its first answer, because many endless delves end with the app being closed.
+
 ## Target design
 
 ```
                  GitHub Pages (static game)
-                 ├─ offline / practice: built-in bank + data/*.json   (unchanged)
+                 ├─ offline / endless delve: built-in bank + data/*.json   (unchanged)
                  └─ online: calls Supabase
                                    │
  Supabase ─────────────────────────┼──────────────────────────────────────────────
@@ -227,7 +235,7 @@ Everything the page shows is built from text nodes, never HTML strings, since an
 
 `privacy.html` tells players, in plain words, what Delve keeps, who sees it, for how long and how to delete it; the game's Settings link to it. The page loads nothing from other sites.
 
-- **No sign-up.** A device gets an anonymous Supabase account the first time it plays online: a random id with no email or name. Practice never leaves the device.
+- **No sign-up.** A device gets an anonymous Supabase account the first time it plays online: a random id with no email or name. An endless delve never leaves the device.
 - **Delete my data** (Settings, then a confirm). The `daily` function's `deleteMyData` action (`engine/privacy.js`): the player leaves any Raid still open (as the Leave button does), their daily answers and rate-limit counters are deleted, and so is their account (its profile and sign-in sessions go with it), with its entries in Supabase Auth's sign-in log (`auth.audit_log_entries`, which records IP addresses). Where the database user may not delete accounts, the profile is deleted instead and the answer says `unlinked`, so it shows. Past Raids stay whole for the other players: in each one the player's place, rounds and answers move to a new random id, the name becomes Delver and the typed text goes, so the results still add up but lead back to nobody. A stand-in per Raid keeps their Raids from being linked to one another; the cost is that counts of distinct players across Raids (rarity, the dashboard's player totals) count a deleted player once per Raid. A dashboard account (editor or admin) keeps its sign-in. Then the game clears its own data on the device except the settings (`js/online.js`, `js/game.js`). With no connection nothing is deleted, here or there, and the player is told to try again.
 - **Nightly clean-up** (`cleanUpPlayerData`, run by the Rarity refresh Action, which runs it even when the rarity refresh fails): typed answer text (`raw_text`, `normalized`) is removed 90 days after it was typed, since rarity and the dashboard's missed answers look back no further; Raid names, and the name in a Raid's "Raid again" note, a day after the Raid ends (idle Raids are closed first, so a Raid everyone walked away from ends too); Supabase Auth's sign-in log after 30 days. Outcomes, tiers and points stay, so a player's score for every day can still be added up (Guilds and streaks will need it). Accepting a missed answer re-labels earlier answers only while their text is kept.
 - **What the dashboard shows** stays totals only (see Players & Raids above). Unrecognised answers copied to the review list carry no player id, and are kept after review (a rejected one is how the same answer is turned down next time); the notice says so.
