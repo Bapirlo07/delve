@@ -8,12 +8,19 @@
 // Nothing generated is ever approved or played automatically: an admin reviews every question.
 // Every batch is an ai_content_jobs row with its model, results and errors. Turning AI off
 // ('ai'.enabled = false) or a missing key just fails the job; the game is unaffected.
+// topUpBank keeps the bank ahead of the daily: it asks for more batches when the questions in
+// play and those waiting can't cover the coming weeks without a repeat.
 
 import { normalizeAnswer, questionTokens, jaccard } from './normalize.js';
 import { createQuestion, SIMILARITY, PLAYABLE } from './question-bank.js';
 import { cleanRows } from './wikidata.js';
+import { dailyConfig } from './scheduler.js';
 
-const DEFAULTS = { enabled: true, batch_size: 5, min_answers: 30, max_answers: 400 };
+const DEFAULTS = {
+  enabled: true, batch_size: 5, min_answers: 30, max_answers: 400,
+  top_up: true, top_up_days: 40, top_up_batches: 3, top_up_batch_size: 10,
+};
+const whole = (v, d, lo, hi) => Math.min(hi, Math.max(lo, Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : d));
 
 export class AiError extends Error {
   constructor(code, message) {
@@ -173,11 +180,14 @@ async function crossCheck(wikidata, where, answers) {
   return { wikidataItems: items.length, confirmed, total: answers.length, share: answers.length ? Math.round((confirmed / answers.length) * 100) / 100 : 0, unconfirmed, truncated };
 }
 
-export async function pickCategory(db) {
+// The category with the fewest playable questions; with waiting, counting the ones waiting for
+// approval too, so batches one after another don't all go to the same category.
+export async function pickCategory(db, { waiting = false } = {}) {
+  const statuses = waiting ? [...PLAYABLE, 'pending', 'reviewing'] : PLAYABLE;
   const { rows } = await db.query(
     `select c.slug, count(q.id) filter (where q.status = any($1::question_status[]))::int as playable
        from categories c left join questions q on q.category_id = c.id
-      group by c.slug order by playable, c.slug limit 1`, [`{${PLAYABLE.join(',')}}`]);
+      group by c.slug order by playable, c.slug limit 1`, [`{${statuses.join(',')}}`]);
   return rows[0].slug;
 }
 
@@ -192,7 +202,8 @@ export async function queueBatch(db, { category = null, count = null, actor = nu
 
 // Runs one batch. deps: { gemini } (required unless AI is off), { wikidata } (optional).
 // Returns the job's result; failures are recorded on the job and returned, not thrown.
-export async function runBatch(db, { category = null, count = null, actor = null, jobId = null } = {}, deps = {}) {
+// topUp marks a batch topUpBank asked for.
+export async function runBatch(db, { category = null, count = null, actor = null, jobId = null, topUp = false } = {}, deps = {}) {
   const cfg = await aiConfig(db);
   // With AI switched off nothing is touched: no job is created, and queued batches stay queued
   // until it's switched back on.
@@ -209,7 +220,7 @@ export async function runBatch(db, { category = null, count = null, actor = null
     const { rows: [j] } = await db.query(
       `insert into ai_content_jobs (kind, status, category_id, params, created_by, started_at)
        values ('generate_questions', 'running', (select id from categories where slug = $1), $2, $3, now()) returning id`,
-      [cat, JSON.stringify({ category: cat, count: n }), actor]);
+      [cat, JSON.stringify({ category: cat, count: n, ...(topUp ? { top_up: true } : {}) }), actor]);
     id = Number(j.id);
   }
   const fail = async (code, message) => {
@@ -309,5 +320,67 @@ export async function processQueuedJobs(db, deps = {}, { limit = 5, staleMinutes
   for (const j of rows) {
     out.push(await runBatch(db, { jobId: Number(j.id), category: j.slug || j.params?.category || null, count: j.params?.count ?? null, actor: null }, deps));
   }
+  return out;
+}
+
+// ---------------------------------------------------------------- keeping the bank ahead
+// The daily asks 'daily'.questions questions a day and waits 'daily'.cooldown_days before asking
+// one again, so it needs a steady supply (engine/scheduler.js, repeatForecast). The questions in
+// play and those waiting for approval should cover 'ai'.top_up_days days of dailies between them;
+// `short` is how many questions are missing. Waiting questions count, so an editor who hasn't got
+// round to them yet isn't sent more; but not those that won't be approved as they are: a
+// duplicate (by the rules) of a question in play, which approval refuses, or one the question
+// checker says to reject.
+export async function bankShortfall(db) {
+  const cfg = await aiConfig(db);
+  const daily = await dailyConfig(db);
+  const { rows: [r] } = await db.query(
+    `select count(*) filter (where q.status = any($1::question_status[]) and q.answer_diversity > 0)::int as playable,
+            count(*) filter (where q.status in ('pending', 'reviewing')
+              and not exists (
+                select 1 from question_relations rel
+                  join questions o on o.id = case when rel.question_id = q.id then rel.related_id else rel.question_id end
+                 where (rel.question_id = q.id or rel.related_id = q.id) and rel.source = 'rules'
+                   and rel.kind in ('duplicate', 'overlap') and o.status = any($1::question_status[]))
+              and not exists (
+                select 1 from bot_checks b where b.target_type = 'question' and b.target_id = q.id::text and b.verdict = 'reject'))::int as waiting
+       from questions q`, [`{${PLAYABLE.join(',')}}`]);
+  const days = whole(cfg.top_up_days, DEFAULTS.top_up_days, 1, 365);
+  const target = daily.questions * days;
+  return { playable: r.playable, waiting: r.waiting, days, target, short: Math.max(0, target - r.playable - r.waiting) };
+}
+
+// Asks for more questions while the bank is short: up to 'ai'.top_up_batches batches of
+// 'ai'.top_up_batch_size (or fewer, if fewer are missing), each for the category with the fewest
+// questions in play or waiting. Stops at a failed batch: the next would fail the same way. What
+// it creates waits for an editor like any batch. 'ai'.top_up = false turns it off.
+// Returns { status, before, after, batches }: before and after are bankShortfall's.
+export async function topUpBank(db, deps = {}, { actor = null } = {}) {
+  const cfg = await aiConfig(db);
+  if (!cfg.enabled) return { status: 'skipped', reason: 'AI generation is turned off (scoring_config ai.enabled)', batches: [] };
+  if (!cfg.top_up) return { status: 'skipped', reason: 'Topping up the bank is turned off (scoring_config ai.top_up)', batches: [] };
+  const most = whole(cfg.top_up_batches, DEFAULTS.top_up_batches, 0, 10);
+  const size = whole(cfg.top_up_batch_size, DEFAULTS.top_up_batch_size, 1, 20);
+  const before = await bankShortfall(db);
+  let now = before;
+  const batches = [];
+  for (let i = 0; i < most && now.short > 0; i++) {
+    const r = await runBatch(db, { category: await pickCategory(db, { waiting: true }), count: Math.min(size, now.short), actor, topUp: true }, deps);
+    batches.push(r);
+    if (r.status !== 'succeeded') break;
+    now = await bankShortfall(db);
+  }
+  return { status: 'done', before, after: now, batches };
+}
+
+// What one run of the AI batches does (tools/generate-questions.mjs, and the Action):
+//   queuedOnly  the batches queued from the dashboard, nothing else (hourly)
+//   topUp       the queued batches, then as many as the bank is short (daily, topUpBank)
+//   otherwise   the queued batches, then one new batch, for `category` (or the thinnest) (weekly)
+// Returns { queued: [batch], batch, topUp }: batch and topUp are null when not run.
+export async function runAiBatches(db, deps = {}, { queuedOnly = false, topUp = false, category = null, count = null } = {}) {
+  const out = { queued: await processQueuedJobs(db, deps), batch: null, topUp: null };
+  if (topUp) out.topUp = await topUpBank(db, deps);
+  else if (!queuedOnly) out.batch = await runBatch(db, { category, count }, deps);
   return out;
 }

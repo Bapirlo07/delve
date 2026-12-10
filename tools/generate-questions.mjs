@@ -5,6 +5,8 @@
 //                                                      category with the fewest playable questions
 //   deno task generate-questions --category science --count 5
 //   deno task generate-questions --queued-only         only batches queued from the admin dashboard
+//   deno task generate-questions --top-up              queued batches, then more batches if the bank
+//                                                      is falling behind the daily (topUpBank)
 //   deno task generate-questions --local               dry run into an in-memory copy of the seed
 //
 // Needs GEMINI_API_KEY (and SUPABASE_DB_URL unless --local). GEMINI_MODEL pins a model.
@@ -13,7 +15,7 @@ import postgres from 'npm:postgres@4.2.0';
 import { fromPostgresJs, postgresOptions } from '../engine/db.js';
 import { createGemini } from '../engine/gemini.js';
 import { createClient } from '../engine/wikidata.js';
-import { runBatch, processQueuedJobs } from '../engine/ai-generation.js';
+import { runAiBatches } from '../engine/ai-generation.js';
 import { createLocalDb } from './local-db.js';
 import { fileCache } from './file-cache.js';
 
@@ -55,12 +57,20 @@ const report = r => {
 };
 
 let failed = 0;
+const batch = r => { report(r); if (r.status === 'failed') failed++; };
 try {
-  for (const r of await processQueuedJobs(db, deps)) { report(r); if (r.status === 'failed') failed++; }
-  if (!args.includes('--queued-only')) {
-    const r = await runBatch(db, { category: opt('--category'), count: opt('--count') }, deps);
-    report(r);
-    if (r.status === 'failed') failed++;
+  const run = await runAiBatches(db, deps, {
+    queuedOnly: args.includes('--queued-only'), topUp: args.includes('--top-up'), category: opt('--category'), count: opt('--count'),
+  });
+  run.queued.forEach(batch);
+  if (run.batch) batch(run.batch);
+  const t = run.topUp;
+  if (t?.status === 'skipped') console.log(t.reason);
+  else if (t) {
+    const b = t.before;
+    console.log(`Bank: ${b.playable} playable and ${b.waiting} waiting that can be approved; ${b.days} days of dailies need ${b.target}, so ${b.short ? `${b.short} more` : 'none more'}.`);
+    t.batches.forEach(batch);
+    if (t.batches.length) console.log(`Still short after this run: ${t.after.short}.`);
   }
 } finally {
   await db.close?.();
