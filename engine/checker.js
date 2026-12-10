@@ -511,14 +511,15 @@ async function loadWaiting(db) {
 function questionRules(q, minAnswers) {
   const live = q.answers.filter(a => a.active);
   const reasons = [];
-  // Only the rules' duplicates are clear-cut. One the AI found is for an editor to judge.
+  // Only the rules' duplicates are clear-cut. One the AI found is for an editor to judge: it goes
+  // in `notes`, which aren't problems to fix, and makes a verdict of "ready" "not sure" instead.
   const dup = q.related.find(r => r.kind === 'duplicate' && r.source !== 'ai' && PLAYABLE.includes(r.status));
   const twin = q.related.find(r => r.kind === 'duplicate' && r.source === 'ai' && PLAYABLE.includes(r.status));
+  const notes = twin
+    ? [`The AI thinks it asks the same as the live question “${twin.text}”${twin.note ? ` (${twin.note})` : ''}. ` +
+      'It can still be approved, and the daily keeps the two well apart, but check it isn\'t a repeat.']
+    : [];
   if (live.length < minAnswers) reasons.push(`Only ${live.length} answers; approval needs ${minAnswers}`);
-  if (twin) {
-    reasons.push(`The AI thinks it asks the same as the live question “${twin.text}”${twin.note ? ` (${twin.note})` : ''}. ` +
-      'It can still be approved, and the daily keeps the two well apart, but check it isn\'t a repeat.');
-  }
   const tiers = new Set(live.map(a => a.provisional_tier).filter(t => t != null));
   if (live.length && tiers.size <= 2) reasons.push(`Answers use only ${tiers.size} of the 4 tiers`);
   if (!tiers.has(3) && live.length) reasons.push('No Relic answers');
@@ -529,9 +530,9 @@ function questionRules(q, minAnswers) {
   if (dup && live.length > Number(dup.answer_diversity)) {
     reasons.push(`Same prompt as the live question “${dup.text}”, which has ${dup.answer_diversity} answers; this one has ${live.length}. ` +
       'To use this one instead, archive the live one first, or copy the extra answers across and reject this one.');
-    return { reasons, duplicate: null };
+    return { reasons, notes, duplicate: null };
   }
-  return { reasons, duplicate: dup || null };
+  return { reasons, notes, duplicate: dup || null };
 }
 
 async function checkQuestions(db, cfg, deps, out) {
@@ -542,7 +543,7 @@ async function checkQuestions(db, cfg, deps, out) {
 
   const fresh = [], retry = [];
   for (const q of waiting) {
-    const base = hash(JSON.stringify([q.text, q.category, q.answers.map(a => [a.canonical, a.provisional_tier, a.active]), q.related.map(x => [x.id, x.status, x.kind, x.source])]));
+    const base = hash(JSON.stringify([q.text, q.category, q.answers.map(a => [a.canonical, a.provisional_tier, a.active]), q.related.map(x => (x.source === 'ai' ? [x.id, x.status, x.kind, 'ai'] : [x.id, x.status, x.kind]))]));
     const st = stateOf(prev.get(q.id), base, { ai: !!deps.gemini, views: !!deps.wikipedia && cfg.tier_checks });
     if (!st) continue;
     (st.state === 'fresh' ? fresh : retry).push({ q, base, tries: st.tries, viewTries: st.viewTries, viewsOnly: !!st.viewsOnly, kept: prev.get(q.id) });
@@ -678,6 +679,7 @@ async function checkQuestions(db, cfg, deps, out) {
         // Problems the rules found mean it can't be approved as it is, whatever the AI says.
         if (verdict === 'approve' && b.rules.reasons.length) verdict = 'fix';
         if (verdict === 'approve' && (fromAi.wrong.length || fromAi.wording)) verdict = 'fix';
+        if (verdict === 'approve' && b.rules.notes.length) verdict = 'unsure';
         summary = fromAi.reason;
         if (fromAi.disputed.length) {
           const n = fromAi.disputed.length;
@@ -703,7 +705,7 @@ async function checkQuestions(db, cfg, deps, out) {
       const state = !final ? 'rules' : t.waiting ? 'views' : 'final';
       await saveCheck(db, {
         type: 'question', id: b.q.id, fingerprint: `${b.base}|${state}`, verdict, confidence, summary,
-        details: { rules: b.rules.reasons, ai: fromAi || null, tiers: t.tiers, ...(missed ? { tries: miss.tries, aiError } : b.tries && !fromAi ? { tries: b.tries } : {}), ...viewNotes(t) }, model,
+        details: { rules: b.rules.reasons, ...(b.rules.notes.length ? { notes: b.rules.notes } : {}), ai: fromAi || null, tiers: t.tiers, ...(missed ? { tries: miss.tries, aiError } : b.tries && !fromAi ? { tries: b.tries } : {}), ...viewNotes(t) }, model,
       });
       if (missed && !final) out.questions.retried++;
       else out.questions.checked++;
@@ -793,8 +795,9 @@ async function checkHealth(db, cfg, out) {
 // ---------------------------------------------------------------- repeats
 // Asks the AI which questions players would take for a repeat of another (engine/repeats.js).
 // Needs an AI key: the rules' own comparison runs whenever a question changes.
+// Without a key it only counts the questions waiting to be compared.
 async function checkSimilar(db, cfg, deps, out) {
-  if (!cfg.ai_similar || !deps.gemini) return;
+  if (!cfg.ai_similar) return;
   const r = await compareSimilar(db, deps);
   const { model: _model, error, ...counts } = r;
   Object.assign(out.similar, counts);

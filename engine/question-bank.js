@@ -459,11 +459,16 @@ export async function getQuestion(db, id) {
        from accepted_answers a left join answer_aliases al on al.answer_id = a.id
       where a.question_id = $1 group by a.id order by a.provisional_tier nulls last, a.id`, [id]);
   const { rows: sources } = await db.query('select kind, reference, license, attribution, details, fetched_at from question_sources where question_id = $1 order by id', [id]);
+  // Each related question once, as closely as it is related: the rules and the AI can both
+  // relate it (on a tie, as the rules have it).
   const { rows: related } = await db.query(
-    `select case when r.question_id = $1 then r.related_id else r.question_id end as id, r.kind, r.similarity, r.source, r.note, q2.text
-       from question_relations r join questions q2 on q2.id = case when r.question_id = $1 then r.related_id else r.question_id end
-      where r.question_id = $1 or r.related_id = $1
-      order by r.source desc, case r.kind when 'duplicate' then 0 when 'overlap' then 1 else 2 end, r.similarity desc nulls last`, [id]);
+    `select id, kind, similarity, source, note, text from (
+       select distinct on (q2.id) q2.id, r.kind, r.similarity, r.source, r.note, q2.text,
+              case r.kind when 'duplicate' then 0 when 'overlap' then 1 else 2 end as rank
+         from question_relations r join questions q2 on q2.id = case when r.question_id = $1 then r.related_id else r.question_id end
+        where r.question_id = $1 or r.related_id = $1
+        order by q2.id, case r.kind when 'duplicate' then 0 when 'overlap' then 1 else 2 end, r.source desc
+     ) x order by rank, similarity desc nulls last, text`, [id]);
   return { ...q, answers, sources, related };
 }
 

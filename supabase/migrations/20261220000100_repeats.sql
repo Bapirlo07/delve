@@ -8,6 +8,10 @@
 -- 2. The AI batches keep the bank ahead of the daily: when the playable questions and those
 --    waiting for approval can't fill the coming weeks without a repeat, they ask for more
 --    (engine/ai-generation.js, topUpBank).
+--
+-- Redeploy the admin function right after applying this: the function from before it adds the
+-- rules' related questions with a key this migration replaces, so adding or editing a question
+-- fails until then.
 
 -- Who found a pair: the rules or the AI. Both can know the same pair, each in its own row, so
 -- working out the rules again never drops what the AI found, nor the other way round.

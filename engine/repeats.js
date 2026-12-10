@@ -16,7 +16,8 @@
 // two questions is compared. The question checker runs this as its 'similar' part.
 
 // The bank given to the AI at most, the new questions in one call, and calls in one run. A run
-// that can't get to every new question leaves the rest for the next.
+// that can't get to every new question leaves the rest for the next. The questions to compare
+// always go in the bank; the others fill it up to its limit, the questions in play first.
 export const SIMILAR_LIMITS = { bank: 2000, perCall: 150, calls: 4, pairs: 500 };
 const KIND = { same: 'duplicate', close: 'variant' };
 // How closely a pair is related, to compare with what the rules know of it.
@@ -135,18 +136,26 @@ function savePairs(db, chunk, pairs, { model, done }) {
 // for the next run, error why the AI couldn't be asked (those questions are tried next run).
 export async function compareSimilar(db, deps = {}, { limits = SIMILAR_LIMITS } = {}) {
   const out = { compared: 0, pairs: 0, same: 0, close: 0, waiting: 0, model: null, error: null };
-  const { rows: bank } = await db.query(
+  const { rows: all } = await db.query(
     `select q.id, q.text, c.slug as category, s.fingerprint as compared
        from questions q join categories c on c.id = q.category_id
        left join question_similarity_checks s on s.question_id = q.id
       where q.status in ('pending', 'reviewing', 'approved', 'published')
-      order by q.status in ('approved', 'published') desc, q.created_at, q.id limit $1`, [limits.bank]);
-  for (const q of bank) q.fingerprint = fingerprintOf(q);
-  const fresh = bank.filter(q => q.compared !== q.fingerprint);
-  const todo = fresh.slice(0, limits.perCall * limits.calls);
+      order by q.status in ('approved', 'published') desc, q.created_at, q.id`);
+  for (const q of all) q.fingerprint = fingerprintOf(q);
+  const fresh = all.filter(q => q.compared !== q.fingerprint);
+  const todo = fresh.slice(0, Math.min(limits.perCall * limits.calls, limits.bank));
   out.waiting = fresh.length - todo.length;
   if (!todo.length) return out;
   if (!deps.gemini) return { ...out, waiting: fresh.length };
+  const comparing = new Set(todo.map(q => q.id));
+  let room = limits.bank - todo.length;
+  const bank = all.filter(q => {
+    if (comparing.has(q.id)) return true;
+    if (room <= 0) return false;
+    room--;
+    return true;
+  });
   const done = [];
   for (let i = 0; i < todo.length; i += limits.perCall) {
     const chunk = todo.slice(i, i + limits.perCall);

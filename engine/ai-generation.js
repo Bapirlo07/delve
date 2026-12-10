@@ -327,15 +327,24 @@ export async function processQueuedJobs(db, deps = {}, { limit = 5, staleMinutes
 // The daily asks 'daily'.questions questions a day and waits 'daily'.cooldown_days before asking
 // one again, so it needs a steady supply (engine/scheduler.js, repeatForecast). The questions in
 // play and those waiting for approval should cover 'ai'.top_up_days days of dailies between them;
-// `short` is how many questions are missing. Waiting questions count: an editor who hasn't got
-// round to them yet isn't sent more.
+// `short` is how many questions are missing. Waiting questions count, so an editor who hasn't got
+// round to them yet isn't sent more; but not those that won't be approved as they are: a
+// duplicate (by the rules) of a question in play, which approval refuses, or one the question
+// checker says to reject.
 export async function bankShortfall(db) {
   const cfg = await aiConfig(db);
   const daily = await dailyConfig(db);
   const { rows: [r] } = await db.query(
-    `select count(*) filter (where status = any($1::question_status[]) and answer_diversity > 0)::int as playable,
-            count(*) filter (where status in ('pending', 'reviewing'))::int as waiting
-       from questions`, [`{${PLAYABLE.join(',')}}`]);
+    `select count(*) filter (where q.status = any($1::question_status[]) and q.answer_diversity > 0)::int as playable,
+            count(*) filter (where q.status in ('pending', 'reviewing')
+              and not exists (
+                select 1 from question_relations rel
+                  join questions o on o.id = case when rel.question_id = q.id then rel.related_id else rel.question_id end
+                 where (rel.question_id = q.id or rel.related_id = q.id) and rel.source = 'rules'
+                   and rel.kind in ('duplicate', 'overlap') and o.status = any($1::question_status[]))
+              and not exists (
+                select 1 from bot_checks b where b.target_type = 'question' and b.target_id = q.id::text and b.verdict = 'reject'))::int as waiting
+       from questions q`, [`{${PLAYABLE.join(',')}}`]);
   const days = whole(cfg.top_up_days, DEFAULTS.top_up_days, 1, 365);
   const target = daily.questions * days;
   return { playable: r.playable, waiting: r.waiting, days, target, short: Math.max(0, target - r.playable - r.waiting) };
@@ -362,4 +371,16 @@ export async function topUpBank(db, deps = {}, { actor = null } = {}) {
     now = await bankShortfall(db);
   }
   return { status: 'done', before, after: now, batches };
+}
+
+// What one run of the AI batches does (tools/generate-questions.mjs, and the Action):
+//   queuedOnly  the batches queued from the dashboard, nothing else (hourly)
+//   topUp       the queued batches, then as many as the bank is short (daily, topUpBank)
+//   otherwise   the queued batches, then one new batch, for `category` (or the thinnest) (weekly)
+// Returns { queued: [batch], batch, topUp }: batch and topUp are null when not run.
+export async function runAiBatches(db, deps = {}, { queuedOnly = false, topUp = false, category = null, count = null } = {}) {
+  const out = { queued: await processQueuedJobs(db, deps), batch: null, topUp: null };
+  if (topUp) out.topUp = await topUpBank(db, deps);
+  else if (!queuedOnly) out.batch = await runBatch(db, { category, count }, deps);
+  return out;
 }

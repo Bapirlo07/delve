@@ -7,7 +7,7 @@ import { createQuestion, setStatus, approveQuestion, updateQuestion, getQuestion
 import { compareSimilar, readPairs, SIMILAR_SCHEMA } from '../engine/repeats.js';
 import { runChecker, setCheckerConfig, QUESTION_SCHEMA } from '../engine/checker.js';
 import { scheduleDay, repeatForecast } from '../engine/scheduler.js';
-import { bankShortfall, topUpBank } from '../engine/ai-generation.js';
+import { bankShortfall, topUpBank, runAiBatches } from '../engine/ai-generation.js';
 import { overview, repetitive } from '../engine/admin.js';
 import { createBackup, restoreBackup } from '../engine/backup.js';
 
@@ -159,6 +159,19 @@ Deno.test('a run compares at most its limit of new questions, and the rest wait 
   assertEquals((await compareSimilar(db, { gemini: ai })).compared, 1);
 });
 
+Deno.test('the questions to compare always go to the AI, however large the bank', async () => {
+  const db = await createTestDb();
+  const old = await bank(db, 5);
+  await compareSimilar(db, { gemini: similarAi([]) });
+  const fresh = await bank(db, 2, { approve: false, from: 5 });
+  const ai = similarAi([]);
+  const r = await compareSimilar(db, { gemini: ai }, { limits: { bank: 4, perCall: 150, calls: 4, pairs: 500 } });
+  assertEquals(r.compared, 2);
+  const shown = promptsIn(ai.calls[0].prompt);
+  assertEquals([...shown].filter(([, x]) => x.isNew).map(([text]) => text).sort(), fresh.map(q => q.text).sort(), 'the newest, though the bank is full');
+  assertEquals([...shown].filter(([, x]) => !x.isNew).map(([text]) => text), old.slice(0, 2).map(q => q.text), 'the rest of the room goes to the oldest in play');
+});
+
 // ---------------------------------------------------------------- what the pairs do
 Deno.test('a pair the AI found never stops an approval; the rules\' duplicates still do', async () => {
   const db = await createTestDb();
@@ -192,14 +205,16 @@ Deno.test('the checker asks about repeats first; a waiting question the AI calls
   const { rows: [q] } = await db.query('select status from questions where id = $1', [waiting.id]);
   assertEquals(q.status, 'reviewing', 'left for an editor, though auto_duplicates is on');
   const { rows: [b] } = await db.query(`select verdict, details from bot_checks where target_type = 'question' and target_id = $1`, [waiting.id]);
-  assertEquals(b.verdict, 'fix');
-  assertStringIncludes(b.details.rules.join(' '), `The AI thinks it asks the same as the live question “${live.text}” (Both ask for the same thing.)`);
+  assertEquals(b.verdict, 'unsure', 'ready by the AI\'s fact-check, but for an editor to judge: not "needs fixing first"');
+  assertEquals(b.details.rules, [], 'not a problem to fix');
+  assertStringIncludes(b.details.notes.join(' '), `The AI thinks it asks the same as the live question “${live.text}” (Both ask for the same thing.)`);
 });
 
 Deno.test('without an AI key, or with the switch off, the checker compares nothing', async () => {
   const db = await createTestDb();
   await bank(db, 3);
-  assertEquals((await runChecker(db, {})).similar.compared, 0);
+  const keyless = await runChecker(db, {});
+  assertEquals([keyless.similar.compared, keyless.similar.waiting], [0, 3], 'it says how many wait for a key');
   await setCheckerConfig(db, { ai_similar: false }, { actor: null });
   const ai = similarAi([]);
   const r = await runChecker(db, { gemini: ai });
@@ -215,6 +230,9 @@ Deno.test('Insights lists a pair the rules and the AI both relate once, as close
   await db.query(`insert into question_relations (question_id, related_id, kind, source, note) values ($2, $1, 'duplicate', 'ai', 'Same thing.')`, [qs[0].id, qs[1].id]);
   const { relatedLive } = await repetitive(db);
   assertEquals(relatedLive.map(r => [r.kind, r.source, r.note]), [['duplicate', 'ai', 'Same thing.']]);
+  // So does each question's page.
+  const { related } = await getQuestion(db, qs[0].id);
+  assertEquals(related.map(r => [r.text, r.kind, r.source]), [[qs[1].text, 'duplicate', 'ai']]);
 });
 
 Deno.test('backups keep the AI\'s pairs and comparisons, and a backup from before them still restores', async () => {
@@ -311,6 +329,32 @@ Deno.test('the bank is topped up while it is short, in batches, each to the thin
 
   const again = await topUpBank(db, { gemini: ai });
   assertEquals([again.batches.length, ai.calls.length], [0, 3], 'questions waiting for approval count: nothing more is asked for');
+});
+
+Deno.test('waiting questions that won\'t be approved as they are don\'t hold the top-up back', async () => {
+  const db = await createTestDb();
+  const [live] = await bank(db, 1);
+  const [dup, rejected, fine] = await bank(db, 3, { approve: false, from: 1 });
+  // Approval refuses a duplicate (by the rules) of a question in play; the checker said to reject another.
+  await db.query(`insert into question_relations (question_id, related_id, kind) values ($1, $2, 'duplicate')`, [dup.id, live.id]);
+  await db.query(`insert into bot_checks (target_type, target_id, verdict, fingerprint) values ('question', $1, 'reject', 'x')`, [rejected.id]);
+  // A pair the AI found doesn't stop an approval, so that one still counts.
+  await db.query(`insert into question_relations (question_id, related_id, kind, source) values ($1, $2, 'duplicate', 'ai')`, [fine.id, live.id]);
+  const s = await bankShortfall(db);
+  assertEquals([s.playable, s.waiting], [1, 1]);
+});
+
+Deno.test('a run of the AI batches: hourly only the queued ones, daily the top-up, weekly one new batch', async () => {
+  const db = await createTestDb();
+  await bank(db, 5);
+  await db.query(`update scoring_config set value = value || '{"top_up_days": 1, "top_up_batch_size": 4}' where key = 'ai'`);
+  const ai = writer();
+  const hourly = await runAiBatches(db, { gemini: ai }, { queuedOnly: true });
+  assertEquals([hourly.queued, hourly.batch, hourly.topUp, ai.calls.length], [[], null, null, 0]);
+  const daily = await runAiBatches(db, { gemini: ai }, { topUp: true, category: 'sport', count: 9 });
+  assertEquals([daily.batch, daily.topUp.batches.length, ai.calls.map(c => c.n)], [null, 1, [2]], 'only what is missing (7 - 5), never a weekly batch');
+  const weekly = await runAiBatches(db, { gemini: ai }, { category: 'sport', count: 3 });
+  assertEquals([weekly.topUp, weekly.batch.category, ai.calls.at(-1)], [null, 'sport', { n: 3, category: 'sport' }]);
 });
 
 Deno.test('topping up can be turned off, and stops at a failed batch', async () => {

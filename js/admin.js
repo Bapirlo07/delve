@@ -621,6 +621,7 @@ function botNote(bot, { fix = null } = {}) {
   const done = d.applied ? [[d.applied.off, 'switched off'], [d.applied.added, 'added'], [d.applied.tiers, 'moved to another tier']].filter(([n]) => n > 0) : [];
   const points = [
     ...(d.rules || []).map(r => h('li', {}, r)),
+    ...(d.notes || []).map(r => h('li', {}, r)),
     // With boxes to tick, the answers are listed there instead.
     ...(fixes ? [] : [
       list('Wrong answers', ai.wrong), list('The AI and Wikidata disagree about', ai.disputed), list('Doubtful answers', ai.doubtful),

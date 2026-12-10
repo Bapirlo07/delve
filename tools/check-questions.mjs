@@ -94,7 +94,9 @@ console.log(`Answers:   ${r.answers.checked} checked, ${r.answers.autoAccepted} 
 console.log(`Questions: ${r.questions.checked} checked, ${r.questions.autoRejected} rejected as duplicates, ${r.questions.retried} waiting for the AI again, ${r.questions.tierChanges ?? 0} tier changes proposed${r.pageViews ? '' : ' (page views off)'}`);
 console.log(`Health:    ${r.health.flagged} live questions need work, ${r.health.reported} newly reported, ${r.health.cleared} fine again`);
 const s = r.similar || {};
-console.log(`Repeats:   ${s.compared ?? 0} questions compared, ${s.pairs ?? 0} pairs found (${s.same ?? 0} the same, ${s.close ?? 0} close), ${s.waiting ?? 0} left for the next run${r.ai ? '' : ' (needs GEMINI_API_KEY)'}`);
+console.log(r.ai
+  ? `Repeats:   ${s.compared ?? 0} questions compared, ${s.pairs ?? 0} pairs found (${s.same ?? 0} the same, ${s.close ?? 0} close), ${s.waiting ?? 0} left for the next run`
+  : `Repeats:   ${s.waiting ?? 0} questions wait to be compared with the bank (needs GEMINI_API_KEY)`);
 for (const w of r.warnings || []) console.log(`  note: ${w}`);
 for (const e of r.errors) console.log(`  error: ${e}`);
 if (r.errors.length) Deno.exit(1);
