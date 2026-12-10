@@ -1,5 +1,6 @@
-// The order an endless delve asks its questions in (js/deal.js, a plain browser script).
+// The endless delve's pool, order and depths (js/deal.js, a plain browser script).
 import { assert, assertEquals, assertNotEquals } from '@std/assert';
+import { indexFromTiers, lookup } from '../engine/match.js';
 
 const Deal = new Function(`${await Deno.readTextFile(new URL('../js/deal.js', import.meta.url))}; return Deal;`)();
 
@@ -126,6 +127,58 @@ Deno.test('a list inside a longer one is a different question', () => {
   assertEquals(ids(Deal.distinct([q('e1', 'First', []), q('e2', 'Second', [])])), ['e1', 'e2']);
 });
 
+Deno.test('the list that takes a question\'s place keeps the answers of the one it replaces', () => {
+  const short = { id: 'dogs', q: 'Name a dog breed', t: ['beagle,poodle', 'pomeranian|pom', 'newfoundland', 'pug'] };
+  const long = { id: 'wd-dogs', q: 'Name a dog breed', t: ['Beagle,Poodle,Pug|Mops', 'Husky,Collie', 'Newfoundland dog,Boxer', 'Saluki,Borzoi'] };
+  const before = JSON.stringify([short, long]);
+  const [kept] = Deal.distinct([short, long]);
+  assertEquals(kept.id, 'wd-dogs');
+  // Each answer the long list lacks is added in the tier it had; "pug" is there already.
+  assertEquals(kept.t, ['Beagle,Poodle,Pug|Mops', 'Husky,Collie,pomeranian|pom', 'Newfoundland dog,Boxer,newfoundland', 'Saluki,Borzoi']);
+  assertEquals(kept.also, ['dogs']);
+  // The questions given are not changed.
+  assertEquals(JSON.stringify([short, long]), before);
+  // An answer the long list has only as another spelling is not added twice.
+  const spelt = { id: 'wd', q: 'Name a dog breed', t: ['Beagle,Poodle,Pug,Husky,Collie,Boxer', 'Pomeranian dog|Pomeranian', '', ''] };
+  assertEquals(Deal.distinct([short, spelt])[0].t[1], 'Pomeranian dog|Pomeranian');
+});
+
+Deno.test('the question kept stands for the one dropped: shown as either is shown', () => {
+  const ten = Array.from({ length: 10 }, (_, i) => `name${i}`);
+  const bank = q('bank', 'Name a thing', ten), wd = q('wd', 'Name a thing', ten);
+  const [kept] = Deal.distinct([bank, wd]);
+  assertEquals([kept.id, kept.also, kept.t], ['bank', ['wd'], bank.t]);
+  assertEquals(bank.also, undefined);
+  // Shown under the other id only: it is not among the never shown, and its time is that one.
+  const pool = [kept, { id: 'cats' }, { id: 'birds' }];
+  assertEquals(ids(Deal.order(pool, { wd: 50, cats: 10 }, seeded(6))), ['birds', 'cats', 'bank']);
+  assertEquals(ids(Deal.order(pool, { wd: 5, bank: 1, cats: 10 }, seeded(6))), ['birds', 'bank', 'cats']);
+});
+
+// ----- depths below the first dungeon -----
+
+Deno.test('an endless delve goes on below the floor; any other delve stops on it', () => {
+  const at = (endless, d) => { const p = Deal.place(endless, d, 700); return [p.dungeon, p.at]; };
+  for (const [d, want] of [[0, [0, 0]], [699, [0, 699]], [700, [1, 0]], [701, [1, 1]], [1399, [1, 699]], [1400, [2, 0]]]) {
+    assertEquals(at(true, d), want, `endless, ${d} steps`);
+  }
+  for (const d of [0, 699, 700]) assertEquals(at(false, d), [0, d], `daily, ${d} steps`);
+});
+
+Deno.test('the finds marked are those of the dungeon the run ended in', () => {
+  const r = (pts, tier = pts ? 3 : -1) => ({ pts, tier });
+  const depths = (results, endless) => Deal.marks(results, endless, 700).map(m => m.d);
+  // Seven Relics in a daily delve: every find, the last one on the floor.
+  assertEquals(depths(Array(7).fill(r(100)), false), [100, 200, 300, 400, 500, 600, 700]);
+  // The same in an endless delve ends at the top of the second dungeon, with the last find.
+  assertEquals(Deal.marks(Array(7).fill(r(100)), true, 700), [{ d: 0, tier: 3, i: 6 }]);
+  // Through the floor in the middle of a walk: 660, then 100 more.
+  assertEquals(Deal.marks([...Array(6).fill(r(100)), r(60, 2), r(100)], true, 700), [{ d: 60, tier: 3, i: 7 }]);
+  // A miss leaves no mark and keeps its place in the count.
+  assertEquals(Deal.marks([r(100), r(0), r(60, 2)], true, 700), [{ d: 100, tier: 3, i: 0 }, { d: 160, tier: 2, i: 2 }]);
+  assertEquals(Deal.marks([], true, 700), []);
+});
+
 Deno.test('the game\'s own pool asks no question twice', async () => {
   const bank = new Function(`${await Deno.readTextFile(new URL('../js/questions.js', import.meta.url))}; return PROMPTS;`)();
   const past = JSON.parse(await Deno.readTextFile(new URL('../data/pool.json', import.meta.url))).prompts;
@@ -136,8 +189,18 @@ Deno.test('the game\'s own pool asks no question twice', async () => {
   for (const b of bank) assert(kept.some(k => k.id === b.id || k.q.toLowerCase() === b.q.toLowerCase()), b.id);
   // data/pool.json is written by the daily generator, so these hold for the lists it has today.
   const has = id => all.some(p => p.id === id), keptIds = ids(kept);
-  // The long Wikidata list of dog breeds replaces the short built-in one.
-  if (has('wd-dog-breeds')) assert(keptIds.includes('wd-dog-breeds') && !keptIds.includes('dogs'));
+  // The long Wikidata list of dog breeds replaces the short built-in one, and still accepts
+  // every breed the built-in one did ("Pomeranian" is not in the Wikidata list).
+  if (has('wd-dog-breeds')) {
+    assert(keptIds.includes('wd-dog-breeds') && !keptIds.includes('dogs'));
+    const dogs = kept.find(p => p.id === 'wd-dog-breeds'), index = indexFromTiers(dogs.t);
+    assertEquals(dogs.also, ['dogs']);
+    for (const group of bank.find(p => p.id === 'dogs').t) {
+      for (const entry of group.split(',')) for (const name of entry.split('|')) assert(lookup(index, name).entry, name);
+    }
+    assertEquals(lookup(index, 'Pomeranian').entry.tier, 1);
+    assert(lookup(index, 'Catahoula Leopard Dog').entry);
+  }
   // Lists of about the same length stay with the hand-ranked built-in question, also where the
   // two are worded differently ("Name a chemical element").
   for (const [mine, theirs] of [['elements', 'wd-elements'], ['us-states', 'wd-us-states'], ['africa', 'wd-countries-africa'], ['europe-capitals', 'wd-capitals-europe']]) {

@@ -9,7 +9,7 @@ const SHELL = [
   './js/pixel.js',
   './js/audio.js',
   './js/heroes.js',
-  './js/deal.js',
+  './js/deal.js?v=1',
   './js/scene.js?v=8',
   './js/viewport.js',
   './js/online.js?v=5',

@@ -59,10 +59,12 @@
   function norm(s) {
     return matcher() ? matcher().normalizeAnswer(s) : String(s).toLowerCase().trim();
   }
-  const indexCache = new Map();
+  // By prompt, not by id: an endless delve can hold a question under its id with answers added
+  // (Deal.distinct), while the daily file has it as it was written.
+  const indexCache = new WeakMap();
   function indexOf(p) {
-    let index = indexCache.get(p.id);
-    if (!index) { index = matcher().indexFromTiers(p.t); indexCache.set(p.id, index); }
+    let index = indexCache.get(p);
+    if (!index) { index = matcher().indexFromTiers(p.t); indexCache.set(p, index); }
     return index;
   }
   function judge(p, raw) {
@@ -137,13 +139,18 @@
       (data.prompts || []).filter(validPrompt).forEach(p => { if (!ids.has(p.id)) { ids.add(p.id); all.push(p); } });
     } catch { /* bank only */ }
     const pool = Deal.distinct(all);
-    const list = Deal.order(pool, store.get('seen', {}));
+    const list = Deal.order(pool, seenMap());
     list.pool = pool;
     return list;
   }
+  // Which questions this device has shown, and when: { [id]: time }. Kept in the browser's
+  // storage, and in memory for this visit, so the order still knows what a run has asked where
+  // the browser stores nothing.
+  const shownNow = {};
+  const seenMap = () => Object.assign({}, store.get('seen', {}), shownNow);
   function markSeen(id) {
     const seen = store.get('seen', {});
-    seen[id] = Date.now();
+    seen[id] = shownNow[id] = Date.now();
     const keys = Object.keys(seen);
     if (keys.length > 800) keys.sort((a, b) => seen[a] - seen[b]).slice(0, keys.length - 800).forEach(k => delete seen[k]);
     store.set('seen', seen);
@@ -302,24 +309,18 @@
   // kind: 'daily' (7 prompts) or 'endless' (prompts until the player ends it).
   let run = null;
 
-  // An endless delve goes on below the dragon: every Scene.MAX steps is one dungeon, and the
-  // next lies under it. dungeon: how many lie above a depth. at: how deep into its own it is.
-  // (A daily delve ends at the dragon at the latest, Scene.MAX steps down.)
-  function place(kind, depth) {
-    const dungeon = kind === 'endless' ? Math.floor(depth / Scene.MAX) : 0;
-    return { dungeon, at: depth - dungeon * Scene.MAX };
-  }
+  // An endless delve goes on below the dragon, one dungeon under another (Deal.place in
+  // js/deal.js). dungeon: how many lie above a depth. at: how deep into its own it is.
+  const place = (kind, depth) => Deal.place(kind === 'endless', depth, Scene.MAX);
   // The finds of a run as marks on the stairs of the dungeon it ended in.
-  function marksOf(rec) {
-    const end = place(rec.kind, rec.depth);
-    const marks = [];
-    let d = 0;
-    rec.results.forEach((r, i) => {
-      d += r.pts;
-      const here = place(rec.kind, d);
-      if (r.pts && here.dungeon === end.dungeon) marks.push({ d: here.at, tier: r.tier, i });
-    });
-    return marks;
+  const marksOf = rec => Deal.marks(rec.results, rec.kind === 'endless', Scene.MAX);
+  // An endless delve has no last prompt, and many end with the app being closed. So the run is
+  // counted at its first answer, and its depth is kept as it goes.
+  function noteEndless(me, depth) {
+    const s = stats();
+    if (!me.counted) { me.counted = true; s.played += 1; }
+    s.endless = Math.max(s.endless, depth);
+    store.set('stats', s);
   }
   const promptLabel = (kind, i) => (kind === 'endless' ? `Prompt ${i + 1}` : `Prompt ${i + 1} of ${ROUND}`);
 
@@ -336,7 +337,8 @@
     const promptsPromise = kind === 'daily' ? dailyPrompts() : endlessPrompts();
     let cancelStart;
     const cancelled = new Promise(resolve => { cancelStart = () => resolve({ cancelled: true }); });
-    run = { kind, prompts: [], i: 0, depth: 0, results: [], cancelled: false, timer: null, phase: 'intro', cancelStart };
+    // shown: the dungeon on screen (an endless delve). counted: the run is in the stats already.
+    run = { kind, prompts: [], i: 0, depth: 0, results: [], cancelled: false, timer: null, phase: 'intro', cancelStart, shown: 0, counted: false };
     const me = run;
     Scene.clearMarkers();
     hudOdo.set(0);
@@ -472,6 +474,7 @@
     const tier = hit ? hit.tier : -1;
     const pts = hit ? (Number.isInteger(hit.pts) ? hit.pts : TIERS[tier].pts) : 0;
     run.results.push({ q: p.q, answer: raw || '', display: hit ? hit.display : (raw || ''), tier, pts });
+    if (run.kind === 'endless') noteEndless(run, run.depth + pts);
 
     renderReveal(p, hit, raw, finds, lost);
 
@@ -510,16 +513,17 @@
       if (last) { finishRun(); return; }
       run.i++;
       // Every question asked: deal them all again, in a new order.
-      if (run.i >= run.prompts.length) run.prompts = run.prompts.concat(Deal.order(run.pool, store.get('seen', {})));
+      if (run.i >= run.prompts.length) run.prompts = run.prompts.concat(Deal.order(run.pool, seenMap()));
       loadPrompt();
     });
     ui.reveal.appendChild(cont);
     if (endless) {
-      // An endless delve stops when the player says so, and keeps what it found.
+      // An endless delve stops when the player says so, and keeps what it found. It asks first,
+      // as Leave does: one tap on the wrong button must not end a long run.
       const end = document.createElement('button');
       end.className = 'btn btn-quiet btn-continue';
       end.textContent = 'End delve';
-      end.addEventListener('click', () => { if (run === me && me.phase === 'reveal') { Sfx.click(); finishRun(); } });
+      end.addEventListener('click', () => { if (run === me && me.phase === 'reveal') { Sfx.click(); leaveDialog('delve'); } });
       ui.reveal.appendChild(end);
     }
     cont.focus({ preventScroll: true });
@@ -562,6 +566,7 @@
       if (me.cancelled) return;
     }
     Scene.showDepth(0, [], { below: true, snap: true });
+    me.shown = dungeon;
     hudOdo.set(dungeon * Scene.MAX);
     setLayerHud(0, dungeon);
     await slab(0, false, { small: 'Past the dragon', name: `Dungeon ${dungeon + 1}` });
@@ -634,16 +639,17 @@
     ui.reveal.innerHTML = finds.length ? `${head}<p class="rare-h">Rarest finds</p><div class="cards">${cards}</div>` : head;
   }
 
-  // early: an endless delve ended from the Leave dialog, perhaps in the middle of a prompt or of
-  // the walk down. Whatever was still playing stops, and the dungeon is shown as the run left it.
+  // early: an endless delve ended by the player, perhaps in the middle of a prompt or of the
+  // walk down. Whatever was still playing stops, and the dungeon is shown as the run left it.
   function finishRun(early = false) {
     clearInterval(run.timer);
     if (early) run.cancelled = true;
     const key = run.day ? run.day.day : dayKey();
     const rec = { date: key, n: run.day ? run.day.n : dayNum() + 1, kind: run.kind, depth: run.depth, results: run.results, online: !!run.day };
     const s = stats();
-    s.played += 1;
-    // An endless delve has no floor, so it keeps a record of its own.
+    if (!run.counted) s.played += 1;
+    // An endless delve has no floor, so it keeps a record of its own (noteEndless keeps it as
+    // the run goes; this is the same number once more).
     if (run.kind === 'endless') s.endless = Math.max(s.endless, run.depth);
     else s.best = Math.max(s.best, run.depth);
     if (run.kind === 'daily') {
@@ -658,16 +664,20 @@
     store.set('stats', s);
     Sfx.finish();
     run.phase = 'done';
-    showRecord(rec, run.kind, !early);
+    // Ended while the view was still on the dungeon above (on the way past the dragon): it
+    // jumps to where the run is, instead of gliding up through a whole dungeon.
+    showRecord(rec, run.kind, !early, early && place(run.kind, run.depth).dungeon !== run.shown);
   }
 
-  function showRecord(rec, kind, fresh = false) {
+  // fresh: the dungeon already shows this run as it ended. Otherwise it is put there; snap: at
+  // once, without the view gliding to it.
+  function showRecord(rec, kind, fresh = false, snap = false) {
     run = run && run.phase === 'done' ? run : null;
     // The dungeon the run ended in, and how deep into it. The map and the stairs show that one.
     const { dungeon, at } = place(rec.kind, rec.depth);
     const marks = marksOf(rec);
     if (!fresh) {
-      Scene.showDepth(at, marks, { below: dungeon > 0 });
+      Scene.showDepth(at, marks, { below: dungeon > 0, snap });
       hudOdo.set(rec.depth);
     }
     setLayerHud(at, dungeon);

@@ -79,4 +79,4 @@ Tests run on PGlite: real Postgres compiled to WebAssembly, with every migration
 - The example dataset (`tests/examples.test.js`).
 - Row-level security and the schema (`tests/schema.test.js`).
 - The seed (`tests/seed.test.js`).
-- The endless delve's questions (`tests/deal.test.js`): a deal has every question once, two deals differ, each question is as likely as any other to come first, questions never shown come before the others, in a long run a question returns only after about half of the others, and a question the bank and the daily lists both ask is in the pool once.
+- The endless delve's questions and depths (`tests/deal.test.js`): a deal has every question once, two deals differ, each question is as likely as any other to come first, questions never shown come before the others, in a long run a question returns only after about half of the others, a question the bank and the daily lists both ask is in the pool once and accepts the answers of both, and where a depth lies below the first dungeon (0, 699, 700, 701 and 1,400 steps).

@@ -13,11 +13,11 @@ Kept as they are: the dungeon renderer, game flow, offline play, the built-in ba
 
 **The endless delve** (`js/game.js`, `js/deal.js`) asks prompts until the player ends it, from the built-in bank and `data/pool.json`, and is checked in the browser.
 
-- **Each question once:** the bank and `data/pool.json` ask some things twice ("Name a dog breed" in both, "Name a chemical element" and "Name an element on the periodic table"). `Deal.distinct` keeps one of two questions that read the same or accept nearly the same answers: the built-in one, unless the other accepts clearly more answers.
-- **Order:** `Deal.order` deals every question once in a random order: those the device has never shown first, then the half shown longest ago, then the half shown most recently, each shuffled. When a run has asked them all they are dealt again, so a question returns only after about half of the others.
-- **Ending:** the player ends it, with **End delve** after an answer or with **Leave**, and sees the result. Before the first answer, leaving just goes back.
+- **Each question once:** the bank and `data/pool.json` ask some things twice ("Name a dog breed" in both, "Name a chemical element" and "Name an element on the periodic table"). `Deal.distinct` keeps one of two questions that read the same or accept nearly the same answers: the built-in one, unless the other accepts clearly more answers. The one kept then also accepts the answers only the other had, each in its tier (the long list of dog breeds has no "Pomeranian"; the built-in one does), and stands for both ids, so having been shown either counts.
+- **Order:** `Deal.order` deals every question once in a random order: those the device has never shown first, then the half shown longest ago, then the half shown most recently, each shuffled. When a run has asked them all they are dealt again, so a question returns only after about half of the others. What was shown is kept in the browser's storage, and in memory for the visit, so a run does not repeat itself where the browser stores nothing.
+- **Ending:** the player ends it, with **End delve** after an answer or with **Leave**, and sees the result. Both ask first. Before the first answer, leaving just goes back.
 - **Depth:** it has no floor. Every 700 steps is one dungeon; at the dragon the view changes to the top of the dungeon below (`Scene.showDepth` with `below`), and the step count carries on. The result shows the dungeon the run ended in.
-- **Record:** its deepest run is kept apart from "Best depth", which stays the best delve of 7 prompts.
+- **Record:** its deepest run is kept apart from "Best depth", which stays the best delve of 7 prompts. It is saved after every answer, and the run is counted in "Delves" at its first answer, because many endless delves end with the app being closed.
 
 ## Target design
 
