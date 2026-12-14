@@ -14,6 +14,7 @@ import { selectQuestions, dailyConfig } from '../engine/scheduler.js';
 import { pickRaidQuestions } from '../engine/raid.js';
 import { endlessPicks, endlessAnswer } from '../engine/endless.js';
 import { lowQuality } from '../engine/admin.js';
+import { spellingOf } from '../engine/checker.js';
 
 const player = () => crypto.randomUUID();
 
@@ -113,6 +114,28 @@ Deno.test('close spellings that are other real things are still refused', () => 
   assertEquals(lookup(countries, 'Austira').entry?.display, 'Austria');
 });
 
+Deno.test('a lone C is a letter, not a hundred', () => {
+  assertEquals(numberVariants('vitamin c'), []);
+  assertEquals(numberVariants('super bowl l'), ['super bowl 50', 'super bowl fifty']);
+  assertEquals(lookup(createIndex([{ id: 1, display: 'Vitamin 100' }, { id: 2, display: 'Vitamin D' }]), 'Vitamin C').entry, null);
+});
+
+Deno.test('the acute accent typed for an apostrophe joins letters like one', () => {
+  assertEquals(normalizeAnswer('O´Brien'), 'obrien');
+  assertEquals(normalizeAnswer('O´Brien'), normalizeAnswer("O'Brien"));
+});
+
+Deno.test('a spelling reached through its numbers must not be an answer elsewhere as typed', () => {
+  const index = createIndex([{ id: 1, display: 'Apollo 11' }]);
+  assertEquals(closeSpellingAny(index, 'apolo eleven')?.entry.display, 'Apollo 11');
+  assertEquals(closeSpellingAny(index, 'apolo eleven')?.text, 'apolo 11');
+  const known = norm => norm === 'apolo eleven';
+  assertEquals(closeSpellingAny(index, 'apolo eleven', { known }), null);
+  assertEquals(lookup(index, 'Apolo eleven', { known }).entry, null);
+  // The question checker goes by the same rule.
+  assertEquals(spellingOf(index, 'apolo eleven')?.display, 'Apollo 11');
+});
+
 // A question with the FAMOUS answers, live, with a locked daily prompt and an open Raid round.
 async function famous() {
   const db = await createTestDb();
@@ -192,7 +215,11 @@ Deno.test('stored forms are brought in line with the current normalisation', asy
   await db.query(
     `insert into question_review_queue (kind, question_id, normalized, sample_text) values ('unrecognised_answer', $1, 'j r r tolkein', 'J R R Tolkein')`, [id]);
 
-  assertEquals((await submitAnswer(db, { questionId: id, playerId: player(), context: 'practice', raw: 'Oahu' })).outcome, 'incorrect');
+  // Until the forms are refreshed the server still finds answers typed as written.
+  for (const typed of ['Oahu', 'J. R. R. Tolkien']) {
+    assertEquals((await submitAnswer(db, { questionId: id, playerId: player(), context: 'practice', raw: typed })).outcome, 'correct', typed);
+  }
+  assertEquals((await db.query(`select count(*)::int as n from question_review_queue where kind = 'unrecognised_answer' and normalized <> 'j r r tolkein'`)).rows[0].n, 0);
   const r = await refreshStoredForms(db);
   assertEquals([r.forms, r.merged, r.answers, r.questions, r.reviews, r.failed], [2, 1, 2, 1, 1, 0]);
   assertEquals(r.conflicts.map(c => c.form), ['R. E. M.']);
@@ -259,8 +286,12 @@ Deno.test('answers under other names count as the same answers', async () => {
   assertEquals((await getQuestion(db, formal.id)).status, 'reviewing');
 });
 
-const PLANETS = ['Mercury', 'Venus', 'Earth', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune'];
-const DWARFS = ['Pluto', 'Eris', 'Ceres', 'Makemake', 'Haumea', 'Gonggong', 'Quaoar', 'Sedna'];
+const PLANET_NAMES = ['Mercury', 'Venus', 'Earth', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune'];
+const DWARF_NAMES = ['Pluto', 'Eris', 'Ceres', 'Makemake', 'Haumea', 'Gonggong', 'Quaoar', 'Sedna'];
+// As a Wikidata list names them: each with its item.
+const withItems = (names, from) => names.map((canonical, i) => ({ canonical, entityId: `Q${from + i}` }));
+const PLANETS = withItems(PLANET_NAMES, 100);
+const DWARFS = withItems(DWARF_NAMES, 200);
 
 Deno.test('near-identical wording with different answers is a variant, not a duplicate', async () => {
   const db = await createTestDb();
@@ -271,6 +302,12 @@ Deno.test('near-identical wording with different answers is a variant, not a dup
   // With too few answers to tell, the same wording is still flagged as a duplicate.
   const short = await createQuestion(db, { text: 'Name a dwarf planet in the solar system', category: 'science', answers: ['Pluto', 'Eris'] });
   assertEquals(relationTo(await findRelated(db, short.id), dwarfs)?.kind, 'duplicate');
+  // As are lists without Wikidata items, which may be the same answers written differently.
+  const written = await createQuestion(db, { text: 'Name a famous dwarf planet in our solar system', category: 'science',
+    answers: ['134340 Pluto', '136199 Eris', '1 Ceres', '136472 Makemake', '136108 Haumea', '225088 Gonggong', '50000 Quaoar', '90377 Sedna'] });
+  assertEquals(relationTo(await findRelated(db, written.id), dwarfs)?.kind, 'duplicate');
+  await setStatus(db, written.id, 'reviewing');
+  assertEquals((await assertRejects(() => approveQuestion(db, written.id), QuestionBankError)).code, 'duplicate');
   // And the very same wording always is.
   const same = await createQuestion(db, { text: 'Name a planet in our solar system!', category: 'science', answers: DWARFS });
   assertEquals(relationTo(await findRelated(db, same.id), planets)?.kind, 'duplicate');
@@ -299,16 +336,33 @@ Deno.test('a question whose wording names a scoring answer of another gives it a
   await approveQuestion(db, burkina.id);
 });
 
+Deno.test('a word in a question is not an answer given away unless it is written as a name', async () => {
+  const db = await createTestDb();
+  const dogs = await approved(db, { text: 'Name a dog breed', category: 'nature', answers: [
+    { canonical: 'Labrador', provisionalTier: 0 }, { canonical: 'Poodle', provisionalTier: 0 }, { canonical: 'Boxer', provisionalTier: 1 },
+    { canonical: 'Beagle', provisionalTier: 1 }, { canonical: 'Whippet', provisionalTier: 2 }, { canonical: 'Saluki', provisionalTier: 2 },
+    { canonical: 'Otterhound', provisionalTier: 3 }, { canonical: 'Komondor', provisionalTier: 3 },
+  ] });
+  const boxers = await createQuestion(db, { text: 'Name a famous boxer', category: 'sport',
+    answers: ['Muhammad Ali', 'Mike Tyson', 'Joe Louis', 'Rocky Marciano', 'Joe Frazier', 'George Foreman', 'Floyd Mayweather', 'Manny Pacquiao'] });
+  const hounds = await createQuestion(db, { text: 'Name a famous Beagle from fiction', category: 'entertainment',
+    answers: ['Snoopy', 'Odie', 'Porthos', 'Shiloh', 'Copper', 'Belle', 'Spike', 'Olive'] });
+  assertEquals(relationTo(await findRelated(db, boxers.id), dogs), null);
+  assertEquals(relationTo(await findRelated(db, hounds.id), dogs)?.kind, 'reveals');
+});
+
 Deno.test('relations are worked out again for every question', async () => {
   const db = await createTestDb();
   const planets = await approved(db, { text: 'Name a planet in our solar system', category: 'science', answers: PLANETS });
   const dwarfs = await approved(db, { text: 'Name a dwarf planet in our solar system', category: 'science', answers: DWARFS });
   // Stored before the rules could tell them apart.
   await db.query(`update question_relations set kind = 'duplicate' where source = 'rules'`);
-  assertEquals(await refreshRelations(db), { questions: 2, failed: 0 });
+  assertEquals(await refreshRelations(db), { questions: 2, failed: 0, left: 0 });
   const { rows } = await db.query(`select question_id, related_id, kind from question_relations where source = 'rules'`);
   assertEquals(rows.length, 1);
   assertEquals([new Set([rows[0].question_id, rows[0].related_id]), rows[0].kind], [new Set([planets, dwarfs]), 'variant']);
+  // Out of time, it stops and says how many are left for the next run.
+  assertEquals(await refreshRelations(db, { until: Date.now() - 1 }), { questions: 0, failed: 0, left: 2 });
 });
 
 // ---------------------------------------------------------------- repetition
@@ -327,6 +381,14 @@ Deno.test('a question that gives another\'s answer away is kept off its day, wit
   // Only those two left: the day is still made, and says so.
   const tight = selectQuestions({ day, candidates: candidates.slice(0, 2), usage: new Map(), cfg: CFG });
   assertEquals([tight.ids.sort(), tight.relaxed], [['a', 'b'], ['reveals']]);
+  // Relaxing the difficulty mix comes before putting them together.
+  const mixed = selectQuestions({ day, candidates: [...candidates.slice(0, 2), cand('c', [], { difficulty: 1 })], usage: new Map(), cfg: CFG });
+  assertEquals(mixed.relaxed, ['difficulty_mix']);
+  assert(!(mixed.ids.includes('a') && mixed.ids.includes('b')));
+  // Two already on the day (a swap) that give each other away: the day says so.
+  const [fa, fb] = [cand('a', [{ id: 'b', kind: 'reveals' }]), cand('b', [{ id: 'a', kind: 'reveals' }])];
+  const swapped = selectQuestions({ day, candidates: [fa, fb, cand('c')], usage: new Map(), fixed: [fa, fb], cfg: { ...CFG, questions: 3, difficulty_mix: [0, 3, 0] } });
+  assertEquals([swapped.ids.sort(), swapped.relaxed], [['a', 'b', 'c'], ['reveals']]);
   // Played yesterday, the other one can still be on today.
   const usage = new Map([['z', ['2027-03-09']]]);
   const near = selectQuestions({ day, candidates: [cand('a', [{ id: 'z', kind: 'reveals' }]), cand('c')], usage, cfg: CFG });
@@ -529,22 +591,26 @@ Deno.test('invalid question metadata is refused', async () => {
 
 Deno.test('questions players find much harder or easier than their difficulty are flagged', async () => {
   const db = await createTestDb();
-  const add = async (text, difficulty, correct, wrong) => {
+  const add = async (text, difficulty, correct, wrong, repeats = 0) => {
     const id = await approved(db, { text, category: 'general-knowledge', difficulty, answers: Array.from({ length: 15 }, (_, i) => ({ canonical: `${text} ${i}`, provisionalTier: i % 4 })) });
     const aid = Number((await db.query('select id from accepted_answers where question_id = $1 limit 1', [id])).rows[0].id);
-    for (let k = 0; k < correct + wrong; k++) {
+    for (let k = 0; k < correct + wrong + repeats; k++) {
       const { rows: [c] } = await db.query(`insert into daily_challenges (day) values (date '1995-01-01' + $1::int) returning id`, [dayNo++]);
+      const outcome = k < correct ? 'correct' : k < correct + wrong ? 'incorrect' : 'duplicate';
       await db.query(
         `insert into player_submissions (question_id, player_id, context, challenge_id, raw_text, normalized, answer_id, outcome, points, submitted_at)
-         values ($1, $2, 'daily', $3, 'x', 'x', $4, $5, 0, now() - interval '1 day')`, [id, player(), c.id, k < correct ? aid : null, k < correct ? 'correct' : 'incorrect']);
+         values ($1, $2, 'daily', $3, 'x', 'x', $4, $5, 0, now() - interval '1 day')`, [id, player(), c.id, k < correct ? aid : null, outcome]);
     }
     return id;
   };
   const easy = await add('Name an easy thing', 1, 10, 10);
   const hard = await add('Name a hard thing', 3, 20, 0);
   const fine = await add('Name a fair thing', 2, 15, 5);
+  // Answers given again don't count against it: 15 of 20 tried are right.
+  const repeated = await add('Name a much repeated thing', 1, 15, 5, 12);
   const codes = async id => ((await lowQuality(db, { limit: 500 })).find(q => q.id === id)?.reasons || []).map(r => r.code);
   assert((await codes(easy)).includes('difficulty_off'));
   assert((await codes(hard)).includes('difficulty_off'));
   assert(!(await codes(fine)).includes('difficulty_off'));
+  assert(!(await codes(repeated)).includes('difficulty_off'));
 });

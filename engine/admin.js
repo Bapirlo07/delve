@@ -141,6 +141,7 @@ export async function lowQuality(db, { minSubmissions = 20, limit = 50 } = {}) {
     `with subs as (
        select question_id, count(*) filter (where outcome <> 'timeout')::int as answered,
               count(*) filter (where outcome = 'correct')::int as correct,
+              count(*) filter (where outcome = 'duplicate')::int as repeats,
               count(*) filter (where outcome in ('incorrect', 'unrecognised'))::int as unmatched
          from player_submissions where context in ('daily', 'raid') and submitted_at > now() - interval '90 days' group by question_id),
      top as (
@@ -152,7 +153,7 @@ export async function lowQuality(db, { minSubmissions = 20, limit = 50 } = {}) {
      tiers as (
        select question_id, count(distinct provisional_tier)::int as tiers from accepted_answers where active group by question_id)
      select q.id, q.text, c.slug as category, q.status, q.difficulty, q.answer_diversity,
-            coalesce(s.answered, 0) as answered, coalesce(s.correct, 0) as correct, coalesce(s.unmatched, 0) as unmatched,
+            coalesce(s.answered, 0) as answered, coalesce(s.correct, 0) as correct, coalesce(s.repeats, 0) as repeats, coalesce(s.unmatched, 0) as unmatched,
             coalesce(t.top_n, 0) as top_n, coalesce(t.all_n, 0) as all_n, coalesce(ti.tiers, 0) as tiers,
             (select r.payload->'warnings' from question_review_queue r where r.question_id = q.id and r.kind = 'generated_question' order by r.id desc limit 1) as ai_warnings
        from questions q join categories c on c.id = q.category_id
@@ -168,8 +169,11 @@ export async function lowQuality(db, { minSubmissions = 20, limit = 50 } = {}) {
       const rate = r.correct / r.answered;
       if (rate < 0.4) reasons.push({ code: 'hard_to_answer', text: `${Math.round(rate * 100)}% of answers are correct` });
       if (r.unmatched / r.answered > 0.3) reasons.push({ code: 'many_unmatched', text: `${Math.round((r.unmatched / r.answered) * 100)}% of answers didn't match` });
-      if (r.difficulty === 1 && rate < 0.6) reasons.push({ code: 'difficulty_off', text: `Marked easy, but only ${Math.round(rate * 100)}% of answers are correct` });
-      if (r.difficulty === 3 && rate >= 0.95) reasons.push({ code: 'difficulty_off', text: `Marked hard, but ${Math.round(rate * 100)}% of answers are correct` });
+      // Answers given again (a Raid repeat, a resent daily answer) say nothing about difficulty.
+      const tried = r.answered - r.repeats;
+      const fair = tried > 0 ? r.correct / tried : 0;
+      if (tried >= min && r.difficulty === 1 && fair < 0.6) reasons.push({ code: 'difficulty_off', text: `Marked easy, but only ${Math.round(fair * 100)}% of answers are correct` });
+      if (tried >= min && r.difficulty === 3 && fair >= 0.95) reasons.push({ code: 'difficulty_off', text: `Marked hard, but ${Math.round(fair * 100)}% of answers are correct` });
     }
     if (r.all_n >= min && r.top_n / r.all_n > 0.6) reasons.push({ code: 'one_answer', text: `${Math.round((r.top_n / r.all_n) * 100)}% of players give the same answer` });
     if (Array.isArray(r.ai_warnings) && r.ai_warnings.length) reasons.push({ code: 'ai_warnings', text: r.ai_warnings.join('; ') });

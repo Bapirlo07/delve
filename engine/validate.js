@@ -77,18 +77,36 @@ async function loadIndex(q, question) {
   return index;
 }
 
+// The same lookup as findAnswer, in the question's index (loadIndex), which normalises every form
+// from what was written each time. Stored forms keep the text they were normalised to when saved
+// until the nightly job brings them in line (refreshStoredForms), so after a change to
+// normalisation is deployed this still finds an answer typed as written ("P. A. M. Dirac" while
+// its stored form still reads "p a m dirac"). { entry, by } for an active answer, { pending } for
+// one waiting for review typed exactly, or null.
+function exactInIndex(index, norm) {
+  const candidates = exactCandidates(norm, { plurals: index.plurals !== false });
+  const first = index.forms.get(norm);
+  if (first && first.active === false) return { pending: first.row };
+  for (const c of candidates) {
+    const e = index.forms.get(c.form);
+    if (e && e.active !== false) return { entry: e, by: c.by };
+  }
+  return null;
+}
+
 // Whether a text is, as typed, an answer to some other question: a real thing of its own
 // ("Zambia"), so not a misspelling of an answer to this one ("Gambia"). Two things are not:
 // a misspelling stored for another question's answer, and another name of the very answer the
 // text is close to here. `names` are that answer's forms in this question; where the other
 // question files the text under an answer that goes by one of them, it is the same thing
-// ("Tchaikovski" stored there for Tchaikovsky).
-export async function answersAnotherQuestion(q, questionId, norm, names = []) {
+// ("Tchaikovski" stored there for Tchaikovsky). `texts` is one text or several (the text as
+// typed and the one with its numbers written another way that was close: closeSpellingAny).
+export async function answersAnotherQuestion(q, questionId, texts, names = []) {
   const { rows } = await q.query(
     `select 1 from answer_aliases al
-      where al.alias_norm = $2 and al.question_id <> $1 and al.kind <> 'spelling'
+      where al.alias_norm = any($2::text[]) and al.question_id <> $1 and al.kind <> 'spelling'
         and not exists (select 1 from answer_aliases same where same.answer_id = al.answer_id and same.alias_norm = any($3::text[]))
-      limit 1`, [questionId, norm, pgArray(names)]);
+      limit 1`, [questionId, pgArray([...new Set([].concat(texts))]), pgArray(names)]);
   return rows.length > 0;
 }
 
@@ -246,9 +264,14 @@ export async function submitAnswerTx(tx, input, { scoring = null } = {}) {
       } else {
         const index = await loadIndex(tx, question);
         const closest = nearMisses(index, norm).map(m => ({ answerId: m.id, answer: m.display, form: m.form, distance: m.distance }));
+        const current = exactInIndex(index, norm);
         // Typed exactly as an answer that is waiting for review: that is what was meant.
-        const spelt = found.pending || vcfg.accept_spellings === false ? null : closeSpellingAny(index, norm);
-        if (spelt && !(await answersAnotherQuestion(tx, questionId, norm, formsOf(index, spelt.entry)))) {
+        const pending = found.pending || current?.pending || null;
+        const spelt = current?.entry || pending || vcfg.accept_spellings === false ? null : closeSpellingAny(index, norm);
+        if (current?.entry) {
+          await credit(current.entry.row);
+          matchedBy = current.by;
+        } else if (spelt && !(await answersAnotherQuestion(tx, questionId, [norm, spelt.text], formsOf(index, spelt.entry)))) {
           await credit(spelt.entry.row);
           matchedBy = 'spelling';
           const counted = { answerId: spelt.entry.id, answer: spelt.entry.display, form: spelt.form, distance: spelt.distance };
@@ -259,8 +282,8 @@ export async function submitAnswerTx(tx, input, { scoring = null } = {}) {
               where question_id = $1 and normalized = $2 and outcome in ('incorrect', 'unrecognised') and player_id <> $3`,
             [questionId, norm, playerId]);
           const players = crowd.n + 1;
-          const reason = found.pending ? 'answer_pending_review' : closest.length ? 'close_to_known_answer' : players >= (vcfg.crowd_min_players ?? 3) ? 'given_by_several_players' : null;
-          if (reason) review = { reason, closest, players, pending_answer: found.pending ? { id: Number(found.pending.id), canonical: found.pending.canonical } : null };
+          const reason = pending ? 'answer_pending_review' : closest.length ? 'close_to_known_answer' : players >= (vcfg.crowd_min_players ?? 3) ? 'given_by_several_players' : null;
+          if (reason) review = { reason, closest, players, pending_answer: pending ? { id: Number(pending.id), canonical: pending.canonical } : null };
           outcome = review ? 'unrecognised' : 'incorrect';
         }
       }

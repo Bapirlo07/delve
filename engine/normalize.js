@@ -19,7 +19,8 @@ const LEADING_ARTICLE = /^(the|a|an) (?=\S)/;
 const INVISIBLE = /[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g;
 // Apostrophes and marks written like them, which join letters as an apostrophe does: the
 // typewriter and curly ones, the backtick and acute accent, the ʻokina ("Oʻahu", as Wikidata
-// writes it) and other modifier letters, primes. And full stops: "U.K." -> "uk".
+// writes it) and other modifier letters, primes. And full stops: "U.K." -> "uk". The acute
+// accent is made an apostrophe before NFKD, which would split it into a space and an accent.
 const JOINERS = /['’‘‛`´ʻʼʽʹ′.]/g;
 
 // Initials written apart ("J. R. R. Tolkien", "J M W Turner", "U S A") join up as they are when
@@ -29,7 +30,7 @@ const joinInitials = s => s.replace(/(?<![a-z0-9])[a-z](?: [a-z](?![a-z0-9]))+/g
 
 export function normalizeAnswer(input) {
   if (typeof input !== 'string') return '';
-  let s = input.replace(INVISIBLE, '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  let s = input.replace(INVISIBLE, '').replace(/´/g, "'").normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
   s = s.replace(/[ßæœøđðłþı]/g, ch => LETTERS[ch]);
   s = s.replace(/&/g, ' and ');
   // Symbols that tell names apart: "C", "C++" and "C#" are different languages.

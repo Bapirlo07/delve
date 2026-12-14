@@ -112,27 +112,30 @@ export function selectQuestions({ day, candidates, usage, yesterday = [], cfg: r
     return a.r - b.r || (a.c.id < b.c.id ? -1 : 1);
   }).map(x => x.c);
 
-  for (let level = 0; level <= RELAXATIONS.length; level++) {
-    const relaxed = RELAXATIONS.slice(0, level);
-    const relax = rule => relaxed.includes(rule);
-    const eligible = order.filter(c => {
-      if (!relax('cooldown') && nearDay(c.uses, cfg.cooldown_days)) return false;
-      // A Raid's reveal shows the answers, so a question played in one recently waits too.
-      if (!relax('raid_cooldown') && nearDay(c.raidUses, cfg.raid_cooldown_days)) return false;
-      for (const r of c.related || []) {
-        // A question that only names another's answer can be on any other day.
-        if (r.kind === 'reveals') continue;
-        const window = r.kind === 'variant' ? (relax('variant_cooldown') ? 0 : cfg.variant_cooldown_days) : (relax('cooldown') ? 0 : cfg.cooldown_days);
-        if (window && nearDay(usage.get(r.id), window)) return false;
-      }
-      return true;
-    });
-    // Each level is tried first with questions that give each other's answers away kept apart,
-    // then, only if that can't fill the day, without.
-    for (const apart of [true, false]) {
+  // Every level of relaxation is tried with questions that give each other's answers away kept
+  // apart; only if none can fill the day are they allowed together ('reveals' comes last).
+  for (const apart of [true, false]) {
+    const tied = (a, b) => (a.related || []).some(r => r.id === b.id && (apart || r.kind !== 'reveals'));
+    // Questions already fixed on the day (a swap) that give each other away can't be kept apart.
+    const reveals = (a, b) => (a.related || []).some(r => r.id === b.id && r.kind === 'reveals');
+    if (apart && fixed.some((a, i) => fixed.some((b, j) => j > i && (reveals(a, b) || reveals(b, a))))) continue;
+    for (let level = 0; level <= RELAXATIONS.length; level++) {
+      const relaxed = RELAXATIONS.slice(0, level);
+      const relax = rule => relaxed.includes(rule);
+      const eligible = order.filter(c => {
+        if (!relax('cooldown') && nearDay(c.uses, cfg.cooldown_days)) return false;
+        // A Raid's reveal shows the answers, so a question played in one recently waits too.
+        if (!relax('raid_cooldown') && nearDay(c.raidUses, cfg.raid_cooldown_days)) return false;
+        for (const r of c.related || []) {
+          // A question that only names another's answer can be on any other day.
+          if (r.kind === 'reveals') continue;
+          const window = r.kind === 'variant' ? (relax('variant_cooldown') ? 0 : cfg.variant_cooldown_days) : (relax('cooldown') ? 0 : cfg.cooldown_days);
+          if (window && nearDay(usage.get(r.id), window)) return false;
+        }
+        return true;
+      });
       const picked = [];
       const perCategory = new Map();
-      const tied = (a, b) => (a.related || []).some(r => r.id === b.id && (apart || r.kind !== 'reveals'));
       const conflicts = c => picked.some(p => tied(c, p) || tied(p, c));
       const fits = c => !picked.includes(c) && !conflicts(c)
         && (relax('category_limit') || (perCategory.get(c.category) || 0) < cfg.max_per_category);

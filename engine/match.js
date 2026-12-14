@@ -40,7 +40,7 @@ export function singularCandidates(norm) {
 const UNIT_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
   'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
 const TEN_WORDS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
-const ROMAN_VALUES = [[100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
+const ROMAN_VALUES = [[90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
 const MAX_NUMBER_VARIANTS = 16;
 
 const numberWords = n => n < 20 ? UNIT_WORDS[n] : TEN_WORDS[Math.floor(n / 10)] + (n % 10 ? ` ${UNIT_WORDS[n % 10]}` : '');
@@ -58,9 +58,9 @@ function fromRoman(w) {
 }
 
 // The numbers in a normalised text, as [{ at, len, value, roman }]: whole numbers up to 99 in
-// digits ("2") or words ("two", "twenty one"), and Roman numerals up to 100 after the first word
+// digits ("2") or words ("two", "twenty one"), and Roman numerals up to 99 after the first word
 // ("World War II", "Super Bowl L"; a first word like "Xi" or "Li" is a name). Roman numerals
-// above 100 are left alone: "di", "mi" and "mix" are words.
+// of 100 or more are left alone: "c" is a letter ("Vitamin C"), and "di", "mi" and "mix" are words.
 function numbersIn(words) {
   const out = [];
   for (let i = 0; i < words.length; i++) {
@@ -76,7 +76,7 @@ function numbersIn(words) {
     }
     if (i > 0) {
       const r = fromRoman(w);
-      if (r && r <= 100) out.push({ at: i, len: 1, value: r, roman: true });
+      if (r && r < 100) out.push({ at: i, len: 1, value: r, roman: true });
     }
   }
   return out;
@@ -94,7 +94,7 @@ export function numberVariants(norm) {
   if (!nums.length) return [];
   const ways = nums.map(n => {
     const options = [String(n.value), numberWords(n.value)];
-    if (n.at > 0 && n.value >= 1 && n.value <= 100) options.push(toRoman(n.value));
+    if (n.at > 0 && n.value >= 1) options.push(toRoman(n.value));
     return [...new Set(options)];
   });
   const out = new Set();
@@ -297,15 +297,18 @@ export function closeSpelling(index, norm, { known, anyStart = false } = {}) {
 
 // closeSpelling() for the text as typed and with its numbers written the other ways ("Apolo
 // eleven" is a close spelling of "Apollo 11"). The texts must all point at the same answer: if
-// they are close to different answers, none counts.
+// they are close to different answers, none counts. Returns closeSpelling's result and `text`,
+// the one that was close. One reached through its numbers mustn't be an answer elsewhere as
+// typed either (known), so a variant never counts what the text itself wouldn't.
 export function closeSpellingAny(index, norm, opts = {}) {
   let found = null;
   for (const text of [norm, ...numberVariants(norm)]) {
     const close = closeSpelling(index, text, opts);
     if (!close) continue;
     if (found && found.entry !== close.entry) return null;
-    if (!found || close.distance < found.distance) found = close;
+    if (!found || close.distance < found.distance) found = { ...close, text };
   }
+  if (found && found.text !== norm && opts.known && opts.known(norm, formsOf(index, found.entry))) return null;
   return found;
 }
 

@@ -13,8 +13,8 @@ const ALIAS_KINDS = ['alias', 'spelling', 'abbreviation', 'plural', 'language'];
 
 // Similarity thresholds for related-question detection (findRelated). duplicateAnswers is how
 // much of the smaller answer set two near-identical wordings must share to be duplicates, once
-// both have at least minAnswers answers.
-export const SIMILARITY = { duplicateText: 0.8, variantText: 0.5, overlapAnswers: 0.8, duplicateAnswers: 0.5, minAnswers: 3 };
+// both have at least minAnswers answers and at least idShare of each names its Wikidata item.
+export const SIMILARITY = { duplicateText: 0.8, variantText: 0.5, overlapAnswers: 0.8, duplicateAnswers: 0.5, minAnswers: 3, idShare: 0.8 };
 
 export class QuestionBankError extends Error {
   constructor(code, message, details = {}) {
@@ -391,17 +391,20 @@ export async function deleteQuestion(db, id, { actor } = {}) {
 
 // ---------------------------------------------------------------- related questions
 // Compares a question with every other question not archived, and says how each is related:
-//   duplicate  the same wording, or near enough (SIMILARITY.duplicateText) unless both have
-//              answers and they have little in common (less than SIMILARITY.duplicateAnswers of
-//              the smaller set): then a word or two makes them different questions ("a planet"
-//              and "a dwarf planet"), and it is a variant
+//   duplicate  the same wording, or near enough (SIMILARITY.duplicateText), unless both lists name
+//              their answers by Wikidata item and have little in common (less than
+//              SIMILARITY.duplicateAnswers of the smaller set): then a word or two makes them
+//              different questions ("a planet" and "a dwarf planet"), and it is a variant. Lists
+//              without the items may be the same answers written differently ("Titian" and
+//              "Tiziano Vecellio"), so those stay duplicates, for an editor to judge
 //   overlap    near enough the same answers (SIMILARITY.overlapAnswers of the larger set)
 //   variant    alike: similar wording, or one's answers mostly within the other's
 //   reveals    one's wording names an answer of the other ("Name a city in Burkina Faso" and
 //              "Name a country in Africa"): asked on the same day or in the same Raid, the first
 //              gives the second away. Only answers that score more than the commonest (Copper)
 //              tier count, and only written forms of 4 letters or more: naming "France", which
-//              everybody says anyway, gives nothing away
+//              everybody says anyway, gives nothing away. And only as a name, with a capital
+//              letter: "Name a famous boxer" doesn't give away the dog breed Boxer
 // Two answers are the same answer when any of their written forms read the same (an alias of
 // one is another's name: "Burma" and "Myanmar") or they are the same Wikidata item.
 // Duplicates and overlaps stop an approval and never share a day; variants wait a while; a
@@ -425,9 +428,13 @@ export async function findRelated(q, id) {
          join accepted_answers a2 on a2.entity_id = m.entity_id and a2.question_id <> $1 and a2.active
         where m.entity_id is not null)
      select question_id, count(distinct mine_id)::int as shared from matched group by question_id`, [id]);
-  const { rows: sizes } = await q.query(`select question_id, count(*)::int as n from accepted_answers where active group by question_id`);
+  const { rows: sizes } = await q.query(
+    `select question_id, count(*)::int as n, count(entity_id)::int as ids from accepted_answers where active group by question_id`);
   const sizeOf = new Map(sizes.map(r => [r.question_id, r.n]));
+  const idsOf = new Map(sizes.map(r => [r.question_id, r.ids]));
   const myN = sizeOf.get(id) || 0;
+  // A list long enough to compare, most of it named by Wikidata item.
+  const listed = qid => (sizeOf.get(qid) || 0) >= SIMILARITY.minAnswers && (idsOf.get(qid) || 0) >= (sizeOf.get(qid) || 0) * SIMILARITY.idShare;
   const shared = new Map(overlaps.map(r => [r.question_id, r.shared]));
   const named = await givenAway(q, id);
 
@@ -443,9 +450,9 @@ export async function findRelated(q, id) {
     // same as one of the other's, so both are capped at 1.)
     const answerSim = s && myN && theirN ? Math.min(1, s / Math.max(myN, theirN)) : 0;
     const subsetSim = s && myN && theirN ? Math.min(1, s / Math.min(myN, theirN)) : 0;
-    const answered = myN >= SIMILARITY.minAnswers && theirN >= SIMILARITY.minAnswers;
+    const different = textSim < 1 && listed(id) && listed(o.id) && subsetSim < SIMILARITY.duplicateAnswers;
     let kind = null;
-    if (textSim >= SIMILARITY.duplicateText) kind = textSim < 1 && answered && subsetSim < SIMILARITY.duplicateAnswers ? 'variant' : 'duplicate';
+    if (textSim >= SIMILARITY.duplicateText) kind = different ? 'variant' : 'duplicate';
     else if (answerSim >= SIMILARITY.overlapAnswers) kind = 'overlap';
     else if (textSim >= SIMILARITY.variantText || subsetSim >= SIMILARITY.overlapAnswers) kind = 'variant';
     else if (named.has(o.id)) kind = 'reveals';
@@ -464,19 +471,32 @@ export async function findRelated(q, id) {
 // one's answers: Map(other question id -> the answer as written). See findRelated, 'reveals'.
 async function givenAway(q, id) {
   const { rows } = await q.query(
-    `with me as (select ' ' || text_norm || ' ' as words from questions where id = $1),
+    `with me as (select text, ' ' || text_norm || ' ' as words from questions where id = $1),
      forms as (
        select f.question_id, f.alias, f.alias_norm from answer_aliases f join accepted_answers a on a.id = f.answer_id
         where a.active and coalesce(a.provisional_tier, $2::int) >= 1 and length(replace(f.alias_norm, ' ', '')) >= 4)
-     select f.question_id as other, f.alias from forms f, me
+     select f.question_id as other, f.alias, f.alias_norm, me.text from forms f, me
       where f.question_id <> $1 and position(' ' || f.alias_norm || ' ' in me.words) > 0
      union all
-     select o.id, f.alias from forms f join questions o on o.id <> $1 and o.status <> 'archived'
+     select o.id, f.alias, f.alias_norm, o.text from forms f join questions o on o.id <> $1 and o.status <> 'archived'
       where f.question_id = $1 and position(' ' || f.alias_norm || ' ' in ' ' || o.text_norm || ' ') > 0`,
     [id, (await config(q, 'tiers')).default_tier ?? 1]);
   const out = new Map();
-  for (const r of rows) if (!out.has(r.other)) out.set(r.other, r.alias);
+  for (const r of rows) if (!out.has(r.other) && namesIt(r.text, r.alias_norm)) out.set(r.other, r.alias);
   return out;
+}
+
+// Whether a question's wording names a normalised text as a name: written there with a capital
+// letter, not as the first word ("Name a city in Ghana", not "Name a famous boxer").
+export function namesIt(text, norm) {
+  const words = String(text).split(/\s+/).filter(Boolean);
+  for (let i = 1; i < words.length; i++) {
+    if (!/^\P{L}*\p{Lu}/u.test(words[i])) continue;
+    for (let end = i + 1; end <= Math.min(words.length, i + 8); end++) {
+      if (normalizeAnswer(words.slice(i, end).join(' ')) === norm) return true;
+    }
+  }
+  return false;
 }
 
 // Only the pairs the rules find are worked out again: what the AI found (source 'ai',
@@ -496,11 +516,18 @@ export async function detectRelated(q, id) {
 // Works out every question's relations again (detectRelated), each question in a transaction of
 // its own. They are found when a question or its answers change; this catches what changes them
 // otherwise (answers accepted from the review queue, other questions' answers, a change to the
-// rules themselves). Run every night by tools/refresh-rarity.mjs.
-export async function refreshRelations(db) {
-  const { rows } = await db.query(`select id from questions where status <> 'archived' order by created_at, id`);
-  const report = { questions: 0, failed: 0 };
-  for (const { id } of rows) {
+// rules themselves). Run every night by tools/refresh-rarity.mjs. With `until` (a time in ms) it
+// stops there and reports how many are left: the order is shuffled by the date, so the ones a
+// night leaves come early on another.
+export async function refreshRelations(db, { until = Infinity } = {}) {
+  const { rows } = await db.query(
+    `select id from questions where status <> 'archived' order by md5(id::text || (now() at time zone 'utc')::date::text), id`);
+  const report = { questions: 0, failed: 0, left: 0 };
+  for (const [i, { id }] of rows.entries()) {
+    if (Date.now() >= until) {
+      report.left = rows.length - i;
+      break;
+    }
     try {
       await db.transaction(tx => detectRelated(tx, id));
       report.questions++;

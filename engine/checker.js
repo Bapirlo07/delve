@@ -30,7 +30,7 @@
 // each answer that sits clearly in the wrong tier. What it suggests for a waiting question
 // (answers to switch off or add, tier changes) an editor applies with applyCheckerFixes.
 
-import { createIndex, closeSpelling, formsOf, normalizeAnswer } from './match.js';
+import { createIndex, closeSpellingAny, formsOf, normalizeAnswer } from './match.js';
 import { answersAnotherQuestion } from './validate.js';
 import { acceptAsAlias, rejectItem } from './review.js';
 import { setStatus, addAnswersTx, detectRelated, PLAYABLE } from './question-bank.js';
@@ -146,7 +146,7 @@ export function looksLikeNonsense(norm) {
 // game has only the rule to go by; here the AI must name the same answer before anything is
 // added, so "Jokovic" can be Djokovic.
 export function spellingOf(index, norm) {
-  const close = closeSpelling(index, norm, { anyStart: true });
+  const close = closeSpellingAny(index, norm, { anyStart: true });
   return close ? { id: close.entry.id, display: close.entry.display, distance: close.distance } : null;
 }
 
