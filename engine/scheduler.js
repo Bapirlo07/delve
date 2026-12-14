@@ -4,7 +4,9 @@
 // questions, chosen so that:
 //   - no question repeats within a day, or within 'daily'.cooldown_days of another day it's on
 //   - duplicates and overlapping answer sets never share a day or the cooldown; close variants
-//     wait 'daily'.variant_cooldown_days
+//     wait 'daily'.variant_cooldown_days; a question whose wording gives away another's answer
+//     ('reveals') isn't on the same day as it, unless the day can't be filled otherwise (the day
+//     then records 'reveals' among the rules it relaxed)
 //   - at most 'daily'.max_per_category questions share a category, and categories used the day
 //     before are picked last
 //   - the day aims for 'daily'.difficulty_mix easy / medium / hard questions
@@ -42,6 +44,10 @@ export async function dailyConfig(q) {
   c.max_per_category = Math.max(1, Math.trunc(Number(c.max_per_category)) || 2);
   c.days_ahead = Math.max(0, Math.trunc(Number(c.days_ahead)) || 0);
   c.reset_utc_hour = Math.min(23, Math.max(0, Math.trunc(Number(c.reset_utc_hour)) || 0));
+  // Easy, medium and hard: three whole numbers from 0 up. Anything else (set by hand in the
+  // database) means the default mix, rather than a day that can't be made.
+  const mix = c.difficulty_mix;
+  c.difficulty_mix = Array.isArray(mix) && mix.length === 3 && mix.every(n => Number.isInteger(n) && n >= 0) ? mix : [...DEFAULTS.difficulty_mix];
   return c;
 }
 
@@ -106,45 +112,55 @@ export function selectQuestions({ day, candidates, usage, yesterday = [], cfg: r
     return a.r - b.r || (a.c.id < b.c.id ? -1 : 1);
   }).map(x => x.c);
 
-  for (let level = 0; level <= RELAXATIONS.length; level++) {
-    const relaxed = RELAXATIONS.slice(0, level);
-    const relax = rule => relaxed.includes(rule);
-    const eligible = order.filter(c => {
-      if (!relax('cooldown') && nearDay(c.uses, cfg.cooldown_days)) return false;
-      // A Raid's reveal shows the answers, so a question played in one recently waits too.
-      if (!relax('raid_cooldown') && nearDay(c.raidUses, cfg.raid_cooldown_days)) return false;
-      for (const r of c.related || []) {
-        const window = r.kind === 'variant' ? (relax('variant_cooldown') ? 0 : cfg.variant_cooldown_days) : (relax('cooldown') ? 0 : cfg.cooldown_days);
-        if (window && nearDay(usage.get(r.id), window)) return false;
-      }
-      return true;
-    });
-    const picked = [];
-    const perCategory = new Map();
-    const conflicts = c => picked.some(p => (c.related || []).some(r => r.id === p.id) || (p.related || []).some(r => r.id === c.id));
-    const fits = c => !picked.includes(c) && !conflicts(c)
-      && (relax('category_limit') || (perCategory.get(c.category) || 0) < cfg.max_per_category);
-    const take = c => { picked.push(c); perCategory.set(c.category, (perCategory.get(c.category) || 0) + 1); };
-    for (const c of fixed) take(c);
+  // Every level of relaxation is tried with questions that give each other's answers away kept
+  // apart; only if none can fill the day are they allowed together ('reveals' comes last).
+  for (const apart of [true, false]) {
+    const tied = (a, b) => (a.related || []).some(r => r.id === b.id && (apart || r.kind !== 'reveals'));
+    // Questions already fixed on the day (a swap) that give each other away can't be kept apart.
+    const reveals = (a, b) => (a.related || []).some(r => r.id === b.id && r.kind === 'reveals');
+    if (apart && fixed.some((a, i) => fixed.some((b, j) => j > i && (reveals(a, b) || reveals(b, a))))) continue;
+    for (let level = 0; level <= RELAXATIONS.length; level++) {
+      const relaxed = RELAXATIONS.slice(0, level);
+      const relax = rule => relaxed.includes(rule);
+      const eligible = order.filter(c => {
+        if (!relax('cooldown') && nearDay(c.uses, cfg.cooldown_days)) return false;
+        // A Raid's reveal shows the answers, so a question played in one recently waits too.
+        if (!relax('raid_cooldown') && nearDay(c.raidUses, cfg.raid_cooldown_days)) return false;
+        for (const r of c.related || []) {
+          // A question that only names another's answer can be on any other day.
+          if (r.kind === 'reveals') continue;
+          const window = r.kind === 'variant' ? (relax('variant_cooldown') ? 0 : cfg.variant_cooldown_days) : (relax('cooldown') ? 0 : cfg.cooldown_days);
+          if (window && nearDay(usage.get(r.id), window)) return false;
+        }
+        return true;
+      });
+      const picked = [];
+      const perCategory = new Map();
+      const conflicts = c => picked.some(p => tied(c, p) || tied(p, c));
+      const fits = c => !picked.includes(c) && !conflicts(c)
+        && (relax('category_limit') || (perCategory.get(c.category) || 0) < cfg.max_per_category);
+      const take = c => { picked.push(c); perCategory.set(c.category, (perCategory.get(c.category) || 0) + 1); };
+      for (const c of fixed) take(c);
 
-    if (!relax('difficulty_mix')) {
-      const mix = cfg.difficulty_mix;
-      for (const [i, want] of mix.entries()) {
-        let n = fixed.filter(c => c.difficulty === i + 1).length;
-        for (const c of eligible) {
-          if (picked.length >= cfg.questions || n >= want) break;
-          if (c.difficulty === i + 1 && fits(c)) { take(c); n++; }
+      if (!relax('difficulty_mix')) {
+        const mix = cfg.difficulty_mix;
+        for (const [i, want] of mix.entries()) {
+          let n = fixed.filter(c => c.difficulty === i + 1).length;
+          for (const c of eligible) {
+            if (picked.length >= cfg.questions || n >= want) break;
+            if (c.difficulty === i + 1 && fits(c)) { take(c); n++; }
+          }
         }
       }
-    }
-    for (const c of eligible) {
-      if (picked.length >= cfg.questions) break;
-      if (fits(c)) take(c);
-    }
-    if (picked.length === cfg.questions && (relax('difficulty_mix') || mixMet(picked, cfg))) {
-      // Shuffle the final order (seeded) so the first prompt isn't always the easiest.
-      const ids = picked.map(c => ({ id: c.id, r: tie(`order-${c.id}`) })).sort((a, b) => a.r - b.r).map(x => x.id);
-      return { ids, relaxed };
+      for (const c of eligible) {
+        if (picked.length >= cfg.questions) break;
+        if (fits(c)) take(c);
+      }
+      if (picked.length === cfg.questions && (relax('difficulty_mix') || mixMet(picked, cfg))) {
+        // Shuffle the final order (seeded) so the first prompt isn't always the easiest.
+        const ids = picked.map(c => ({ id: c.id, r: tie(`order-${c.id}`) })).sort((a, b) => a.r - b.r).map(x => x.id);
+        return { ids, relaxed: apart ? relaxed : [...relaxed, 'reveals'] };
+      }
     }
   }
   throw new SchedulerError('not_enough_questions',
@@ -281,7 +297,10 @@ async function swapContext(tx, day, position) {
       if (!(e instanceof SchedulerError)) throw e;
       whole = [...RELAXATIONS];
     }
-    return whole.length >= placeRelaxed.length ? whole : placeRelaxed;
+    // 'reveals' comes after the run, so it is kept from either.
+    const run = list => list.filter(r => r !== 'reveals');
+    const longer = run(whole).length >= run(placeRelaxed).length ? run(whole) : run(placeRelaxed);
+    return whole.includes('reveals') || placeRelaxed.includes('reveals') ? [...longer, 'reveals'] : longer;
   };
   // Questions an editor has taken off this day: the scheduler never puts them back, and they're
   // offered last when choosing (see swapChoices).

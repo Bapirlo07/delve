@@ -92,7 +92,8 @@ function cleanSeen(seen) {
 //   - then the others, also at random, but a question returns only after half of the others:
 //     those among the most recently seen half of the bank come last
 // "Seen" is any answer of the player's to the question (endless, daily or Raid) in what is kept
-// of their history, and what the game says it showed from its own files:
+// of their history, a Raid round they sat through without answering (in turns, most players
+// watch a round), and what the game says it showed from its own files:
 //   seen     { [slug]: ms } the questions the device asked from its own files, and when
 //   holding  ids of questions the run was handed and hasn't asked yet: never handed again, and
 //            counted as asked
@@ -107,8 +108,14 @@ export async function endlessPicks(db, { playerId, count = BATCH, holding = [], 
      hints as (
        select key as slug, to_timestamp(value::double precision / 1000) as at from jsonb_each_text($3::jsonb)),
      mine as (
-       select question_id, (count(*) filter (where context = 'practice'))::int as asked, max(submitted_at) as last_seen
-         from player_submissions where player_id = $1 group by question_id),
+       select question_id, sum(asked)::int as asked, max(last_seen) as last_seen from (
+         select question_id, count(*) filter (where context = 'practice') as asked, max(submitted_at) as last_seen
+           from player_submissions where player_id = $1 group by question_id
+         union all
+         select rr.question_id, 0, max(rr.started_at) from raid_rounds rr join raid_participants p on p.room_id = rr.room_id
+          where p.player_id = $1 and rr.started_at is not null and (p.left_at is null or p.left_at > rr.started_at)
+          group by rr.question_id) x
+        group by question_id),
      bank as (
        select q.id, q.slug, q.text,
               coalesce(m.asked, 0) + (q.id = any($4::uuid[]))::int as asked,

@@ -1329,7 +1329,7 @@ function describe(a) {
 // How two related questions are alike, and who found it: the rules or the AI (engine/repeats.js).
 function relationLabel(r) {
   if (r.source === 'ai') return r.kind === 'duplicate' ? 'Same question (AI)' : 'Close (AI)';
-  return { duplicate: 'Duplicate', overlap: 'Same answers', variant: 'Similar wording' }[r.kind] || r.kind;
+  return { duplicate: 'Duplicate', overlap: 'Same answers', variant: 'Similar wording', reveals: 'Gives an answer away' }[r.kind] || r.kind;
 }
 function checkerSummary(d) {
   if (!d) return '';

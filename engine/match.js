@@ -3,7 +3,11 @@
 // A typed answer counts if, after normalisation, it is:
 //   1. exactly one of the stored written forms of an answer; or
 //   2. the plural of one ("Beagles" for "Beagle"), still as an exact lookup; or
-//   3. a close spelling of exactly one answer ("Neptun", "Jupitor"): see closeSpelling().
+//   3. one with its numbers written another way ("World War 2", "World War Two" for "World War
+//      II"; "Oceans 11" for "Ocean's Eleven"), still as an exact lookup: see numberVariants(); or
+//   4. a close spelling of exactly one answer ("Neptun", "Jupitor"): see closeSpelling().
+// exactCandidates() lists the texts of steps 1 to 3 in order, so the server (engine/validate.js)
+// and the game look up the same ones.
 // nearMisses() reports what a typed text is close to, for an admin reviewing it.
 // Plain ES module with no dependencies besides normalize.js, so the browser can load it directly.
 
@@ -30,6 +34,99 @@ export function singularCandidates(norm) {
   if (/(oes|ses)$/.test(last)) return [swap(last.slice(0, -2)), swap(last.slice(0, -1))];
   if (last.endsWith('s') && !/(ss|us|is|os)$/.test(last)) return [swap(last.slice(0, -1))];
   return [];
+}
+
+// ---------- numbers written another way ----------
+const UNIT_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
+  'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const TEN_WORDS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const ROMAN_VALUES = [[90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
+const MAX_NUMBER_VARIANTS = 16;
+
+const numberWords = n => n < 20 ? UNIT_WORDS[n] : TEN_WORDS[Math.floor(n / 10)] + (n % 10 ? ` ${UNIT_WORDS[n % 10]}` : '');
+function toRoman(n) {
+  let out = '';
+  for (const [v, r] of ROMAN_VALUES) while (n >= v) { out += r; n -= v; }
+  return out;
+}
+function fromRoman(w) {
+  if (!ROMAN.test(w)) return null;
+  const val = { i: 1, v: 5, x: 10, l: 50, c: 100, d: 500, m: 1000 };
+  let n = 0;
+  for (let i = 0; i < w.length; i++) n += val[w[i]] < (val[w[i + 1]] || 0) ? -val[w[i]] : val[w[i]];
+  return n;
+}
+
+// The numbers in a normalised text, as [{ at, len, value, roman }]: whole numbers up to 99 in
+// digits ("2") or words ("two", "twenty one"), and Roman numerals up to 99 after the first word
+// ("World War II", "Super Bowl L"; a first word like "Xi" or "Li" is a name). Roman numerals
+// of 100 or more are left alone: "c" is a letter ("Vitamin C"), and "di", "mi" and "mix" are words.
+function numbersIn(words) {
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (/^(0|[1-9]\d?)$/.test(w)) { out.push({ at: i, len: 1, value: Number(w) }); continue; }
+    const unit = UNIT_WORDS.indexOf(w);
+    if (unit >= 0) { out.push({ at: i, len: 1, value: unit }); continue; }
+    const tens = TEN_WORDS.indexOf(w);
+    if (tens >= 2) {
+      const next = UNIT_WORDS.indexOf(words[i + 1]);
+      if (next >= 1 && next <= 9) { out.push({ at: i, len: 2, value: tens * 10 + next }); i++; } else out.push({ at: i, len: 1, value: tens * 10 });
+      continue;
+    }
+    if (i > 0) {
+      const r = fromRoman(w);
+      if (r && r < 100) out.push({ at: i, len: 1, value: r, roman: true });
+    }
+  }
+  return out;
+}
+
+// The same text with its numbers written the other ways: digits, words, and Roman numerals
+// after the first word. "world war 2" -> ["world war two", "world war ii"]; "rocky ii" ->
+// ["rocky 2", "rocky two"]. At most MAX_NUMBER_VARIANTS, and none for a text without numbers.
+// Used for exact lookups only (and for spellings through closeSpellingAny), so a variant can
+// only ever find a stored form.
+export function numberVariants(norm) {
+  if (!norm) return [];
+  const words = norm.split(' ');
+  const nums = numbersIn(words).slice(0, 3);
+  if (!nums.length) return [];
+  const ways = nums.map(n => {
+    const options = [String(n.value), numberWords(n.value)];
+    if (n.at > 0 && n.value >= 1) options.push(toRoman(n.value));
+    return [...new Set(options)];
+  });
+  const out = new Set();
+  const build = (k, parts) => {
+    if (out.size >= MAX_NUMBER_VARIANTS) return;
+    if (k === nums.length) {
+      const text = []; let i = 0;
+      nums.forEach((n, j) => { text.push(...words.slice(i, n.at), parts[j]); i = n.at + n.len; });
+      text.push(...words.slice(i));
+      const v = text.join(' ');
+      if (v !== norm) out.add(v);
+      return;
+    }
+    for (const o of ways[k]) build(k + 1, [...parts, o]);
+  };
+  build(0, []);
+  return [...out];
+}
+
+// The texts to look up exactly for a typed answer, in order, each with how it was reached:
+// [{ form, by }] where by is 'exact' (the text itself), 'plural' (its singular) or 'number'
+// (its numbers written another way, or that one's singular).
+export function exactCandidates(norm, { plurals = true } = {}) {
+  if (!norm) return [];
+  const out = [{ form: norm, by: 'exact' }];
+  const add = (form, by) => { if (form && !out.some(c => c.form === form)) out.push({ form, by }); };
+  if (plurals) for (const c of singularCandidates(norm)) add(c, 'plural');
+  for (const v of numberVariants(norm)) {
+    add(v, 'number');
+    if (plurals) for (const c of singularCandidates(v)) add(c, 'number');
+  }
+  return out;
 }
 
 // entries: [{ id, display, tier, active = true, forms: [written forms] }]
@@ -73,14 +170,12 @@ export function lookup(index, raw, { known } = {}) {
   if (!norm) return { norm, entry: null, matchedBy: null };
   const exact = index.forms.get(norm);
   if (exact) return { norm, entry: exact.active === false ? null : exact, matchedBy: exact.active === false ? 'inactive' : 'exact', pending: exact.active === false ? exact : null };
-  if (index.plurals !== false) {
-    for (const c of singularCandidates(norm)) {
-      const e = index.forms.get(c);
-      if (e && e.active !== false) return { norm, entry: e, matchedBy: 'plural' };
-    }
+  for (const c of exactCandidates(norm, { plurals: index.plurals !== false }).slice(1)) {
+    const e = index.forms.get(c.form);
+    if (e && e.active !== false) return { norm, entry: e, matchedBy: c.by };
   }
   if (index.spelling !== false) {
-    const close = closeSpelling(index, norm, { known });
+    const close = closeSpellingAny(index, norm, { known });
     if (close) return { norm, entry: close.entry, matchedBy: 'spelling', form: close.form };
   }
   return { norm, entry: null, matchedBy: null };
@@ -198,6 +293,23 @@ export function closeSpelling(index, norm, { known, anyStart = false } = {}) {
   if (!best || owners.size !== 1 || best.entry.active === false) return null;
   if (known && known(norm, formsOf(index, best.entry))) return null;
   return best;
+}
+
+// closeSpelling() for the text as typed and with its numbers written the other ways ("Apolo
+// eleven" is a close spelling of "Apollo 11"). The texts must all point at the same answer: if
+// they are close to different answers, none counts. Returns closeSpelling's result and `text`,
+// the one that was close. One reached through its numbers mustn't be an answer elsewhere as
+// typed either (known), so a variant never counts what the text itself wouldn't.
+export function closeSpellingAny(index, norm, opts = {}) {
+  let found = null;
+  for (const text of [norm, ...numberVariants(norm)]) {
+    const close = closeSpelling(index, text, opts);
+    if (!close) continue;
+    if (found && found.entry !== close.entry) return null;
+    if (!found || close.distance < found.distance) found = { ...close, text };
+  }
+  if (found && found.text !== norm && opts.known && opts.known(norm, formsOf(index, found.entry))) return null;
+  return found;
 }
 
 // A `known` for closeSpelling where the other questions are at hand as indexes (the game

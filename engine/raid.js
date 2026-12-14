@@ -291,12 +291,20 @@ export async function leaveRoom(db, { roomId, playerId }) {
 // already scheduled only if nothing else is left, no two that are duplicates, variants or overlapping answer sets,
 // at most two per category if the bank allows, and those the room's players have seen least
 // come first. Played easiest first, so the Raid gets harder as it goes deeper.
+// A player has seen a question if they answered it in the last 30 days (daily, endless or Raid),
+// or sat at a Raid's fire while it was asked: in turns, most players watch a round without
+// answering, and one who passes or is out of hearts has still seen it.
 export async function pickRaidQuestions(q, { count, playerIds }) {
   const today = await currentDay(q);
   const { rows: candidates } = await q.query(
     `select q.id, c.slug as category, q.difficulty,
-            (select count(distinct s.player_id) from player_submissions s
-              where s.question_id = q.id and s.player_id = any($2::uuid[]) and s.submitted_at > now() - interval '30 days')::int as seen,
+            (select count(distinct x.player_id) from (
+               select s.player_id from player_submissions s
+                where s.question_id = q.id and s.player_id = any($2::uuid[]) and s.submitted_at > now() - interval '30 days'
+               union all
+               select p.player_id from raid_rounds rr join raid_participants p on p.room_id = rr.room_id
+                where rr.question_id = q.id and p.player_id = any($2::uuid[]) and rr.started_at > now() - interval '30 days'
+                  and (p.left_at is null or p.left_at > rr.started_at)) x)::int as seen,
             (select to_char(min(d.day), 'YYYY-MM-DD') from daily_challenge_questions dq join daily_challenges d on d.id = dq.challenge_id
               where dq.question_id = q.id and d.day > $3::date + 1) as upcoming
        from questions q join categories c on c.id = q.category_id

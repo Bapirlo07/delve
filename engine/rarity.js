@@ -5,8 +5,14 @@
 //     (scoring_config 'rarity'.window_days). Repeating an answer, or cycling through many answers
 //     in practice, cannot move the numbers
 //   - spelling variants are already the same answer (submissions store the answer id)
-//   - shares are smoothed toward each answer's provisional tier (a Dirichlet prior of strength
-//     'rarity'.prior_strength), so a handful of players can't swing a tier
+//   - each answer's share is smoothed toward the share its provisional tier stands for
+//     (tierShares: 15%, 5.5%, 1.7% and 0.5% at the default thresholds), as if
+//     'rarity'.prior_strength more players had answered that way. The pull is the same however
+//     many answers a question has, so with few players an answer nobody happened to give stays
+//     near its provisional tier instead of jumping to Relic
+//   - an answer added after the question was first played is judged only on the players who
+//     answered once it existed (and those whose earlier answer was re-marked as it): the players
+//     before it couldn't have scored it, so they don't make it look rarer than it is
 //   - below 'rarity'.min_players the provisional tiers are kept as they are
 // Tiers come from the smoothed share: at least 'tiers'.share_at_least[0] of players is Copper,
 // then Silver, Gold, and anything rarer is Relic.
@@ -15,7 +21,7 @@
 // against the same table, and raid rounds use the whole player population, never just the room.
 
 const DEFAULT_TIERS = { points: [10, 30, 60, 100], share_at_least: [0.10, 0.03, 0.01], default_tier: 1 };
-const DEFAULT_RARITY = { window_days: 90, min_players: 40, prior_strength: 25, prior_weights: [8, 3, 1, 0.3] };
+const DEFAULT_RARITY = { window_days: 90, min_players: 40, prior_strength: 25 };
 const MAX_POINTS = 100;
 
 export class RarityError extends Error {
@@ -50,26 +56,36 @@ export function tierForShare(share, thresholds) {
 
 const validTier = t => (Number.isInteger(t) && t >= 0 && t <= 3 ? t : null);
 
+// The share of players each provisional tier stands for, from the tier thresholds: Copper half
+// again above its threshold, Silver and Gold the middle of their ranges (geometric), Relic half
+// of Gold's threshold. [0.10, 0.03, 0.01] gives 15%, 5.5%, 1.7% and 0.5%.
+export function tierShares(thresholds) {
+  const [copper, silver, gold] = thresholds.map(Number);
+  return [copper * 1.5, Math.sqrt(copper * silver), Math.sqrt(silver * gold), gold / 2];
+}
+
 // Pure calculation, so it can be tested without a database.
-// answers: [{ id, provisionalTier }], counts: Map(answerId -> players)
+// answers: [{ id, provisionalTier, exposed }], counts: Map(answerId -> players). exposed is how
+// many of the players could have given that answer (all of them when left out): see
+// playerCounts.
 export function rarityFrom(answers, counts, rarityCfg, tiersCfg) {
   const r = { ...DEFAULT_RARITY, ...rarityCfg };
   const t = { ...DEFAULT_TIERS, ...tiersCfg };
   const fallback = validTier(t.default_tier) ?? 1;
   const total = [...counts.values()].reduce((a, b) => a + b, 0);
   const priorTier = a => validTier(a.provisionalTier) ?? fallback;
-  const weights = answers.map(a => Number(r.prior_weights[priorTier(a)]) || 0);
-  const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
+  const expected = tierShares(t.share_at_least);
   const k = Math.max(0, Number(r.prior_strength) || 0);
   const observed = total >= r.min_players;
-  const out = answers.map((a, i) => {
+  const out = answers.map(a => {
     const players = counts.get(a.id) || 0;
     const share = total ? players / total : 0;
-    const prior = weights[i] / weightSum;
-    const smoothed = (players + k * prior) / (total + k || 1);
+    const exposed = Number.isFinite(a.exposed) ? Math.max(players, Math.min(total, a.exposed)) : total;
+    const smoothed = (players + k * expected[priorTier(a)]) / (exposed + k || 1);
     return {
       answerId: a.id,
       players,
+      exposed,
       share,
       smoothedShare: smoothed,
       provisionalTier: priorTier(a),
@@ -84,19 +100,32 @@ export function rarityFrom(answers, counts, rarityCfg, tiersCfg) {
 // Raid player, who answers many times a round, counts only with their first correct answer;
 // practice is unlimited and could be used to steer rarity. Only active answers count, so a switched-off
 // answer's players don't inflate the total.
+// Also how many of those players each answer was open to (exposure): all of them for an answer
+// the question was written with, but for one added later only the players who answered once it
+// existed, plus any whose earlier answer was re-marked as it (engine/review.js).
 async function playerCounts(q, questionId, windowDays) {
   const { rows } = await q.query(
     `with firsts as (
-       select distinct on (player_id) player_id, answer_id
+       select distinct on (player_id) player_id, answer_id, submitted_at
          from player_submissions
         where question_id = $1 and outcome = 'correct' and answer_id is not null
           and context in ('daily', 'raid')
           and answer_id in (select id from accepted_answers where question_id = $1 and active)
           and submitted_at >= now() - make_interval(days => $2)
-        order by player_id, submitted_at, id)
-     select answer_id, count(*)::int as n from firsts group by answer_id`,
+        order by player_id, submitted_at, id),
+     answers as (
+       select a.id, a.created_at, a.created_at <= q.created_at as original
+         from accepted_answers a join questions q on q.id = a.question_id
+        where a.question_id = $1 and a.active)
+     select a.id as answer_id,
+            (select count(*) from firsts f where f.answer_id = a.id)::int as n,
+            (select count(*) from firsts f where a.original or f.answer_id = a.id or f.submitted_at >= a.created_at)::int as exposed
+       from answers a`,
     [questionId, windowDays]);
-  return new Map(rows.map(r => [Number(r.answer_id), r.n]));
+  return {
+    counts: new Map(rows.filter(r => r.n > 0).map(r => [Number(r.answer_id), r.n])),
+    exposure: new Map(rows.map(r => [Number(r.answer_id), r.exposed])),
+  };
 }
 
 export async function computeRarity(db, questionId) {
@@ -104,9 +133,9 @@ export async function computeRarity(db, questionId) {
   const tiersCfg = await config(db, 'tiers', DEFAULT_TIERS);
   const { rows } = await db.query(
     'select id, provisional_tier from accepted_answers where question_id = $1 and active order by id', [questionId]);
-  const answers = rows.map(r => ({ id: Number(r.id), provisionalTier: r.provisional_tier }));
   const windowDays = windowDaysOf(rarityCfg);
-  const counts = await playerCounts(db, questionId, windowDays);
+  const { counts, exposure } = await playerCounts(db, questionId, windowDays);
+  const answers = rows.map(r => ({ id: Number(r.id), provisionalTier: r.provisional_tier, exposed: exposure.get(Number(r.id)) }));
   return { questionId, windowDays, ...rarityFrom(answers, counts, rarityCfg, tiersCfg) };
 }
 
@@ -144,11 +173,18 @@ async function snapshotRarityTx(tx, questionId) {
 // Background job: refresh every playable question that has had correct answers in the window.
 export async function refreshRarity(db, { log = () => {} } = {}) {
   const rarityCfg = await config(db, 'rarity', DEFAULT_RARITY);
+  // Also a question with an observed snapshot whose answers have since left the window, so
+  // endless delves stop scoring it by players long gone and go back to its provisional tiers.
   const { rows } = await db.query(
     `select distinct q.id from questions q join player_submissions s on s.question_id = q.id
       where q.status in ('approved', 'published') and s.outcome = 'correct'
         and s.context in ('daily', 'raid')
-        and s.submitted_at >= now() - make_interval(days => $1)`, [windowDaysOf(rarityCfg)]);
+        and s.submitted_at >= now() - make_interval(days => $1)
+     union
+     select q.id from questions q
+      where q.status in ('approved', 'published')
+        and (select method from rarity_snapshots r where r.question_id = q.id order by computed_at desc, id desc limit 1) = 'observed'`,
+    [windowDaysOf(rarityCfg)]);
   const done = [];
   for (const { id } of rows) {
     const r = await snapshotRarity(db, id);
