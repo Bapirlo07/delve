@@ -1,6 +1,10 @@
 // Text normalisation shared by the database tools, server functions and tests.
 // Every stored form and every typed answer goes through the same function, so a lookup is an
 // exact comparison of normalised strings. No fuzzy matching happens here.
+//
+// Stored forms keep the normalised text they were saved with. When this function changes, the
+// nightly job works them out again (refreshStoredForms in engine/question-bank.js), so stored
+// and typed text are always compared the same way.
 
 const LETTERS = { 'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'ø': 'o', 'đ': 'd', 'ð': 'd', 'ł': 'l', 'þ': 'th', 'ı': 'i' };
 
@@ -9,16 +13,33 @@ const WORD_EQUIVALENTS = { saint: 'st', mount: 'mt' };
 
 const LEADING_ARTICLE = /^(the|a|an) (?=\S)/;
 
+// Characters that can't be seen, which pasted text and phone keyboards slip in: soft hyphens,
+// zero-width spaces and joiners, direction marks, word joiners, byte-order marks. They are
+// dropped, so "Pe<soft hyphen>ru" is "peru", not "pe ru".
+const INVISIBLE = /[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g;
+// Apostrophes and marks written like them, which join letters as an apostrophe does: the
+// typewriter and curly ones, the backtick and acute accent, the ʻokina ("Oʻahu", as Wikidata
+// writes it) and other modifier letters, primes. And full stops: "U.K." -> "uk".
+const JOINERS = /['’‘‛`´ʻʼʽʹ′.]/g;
+
+// Initials written apart ("J. R. R. Tolkien", "J M W Turner", "U S A") join up as they are when
+// written together ("JRR Tolkien", "USA"): a run of two or more one-letter words becomes one
+// word. A single one ("World War I", "Malcolm X") stays as it is.
+const joinInitials = s => s.replace(/(?<![a-z0-9])[a-z](?: [a-z](?![a-z0-9]))+/g, run => run.replace(/ /g, ''));
+
 export function normalizeAnswer(input) {
   if (typeof input !== 'string') return '';
-  let s = input.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  let s = input.replace(INVISIBLE, '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
   s = s.replace(/[ßæœøđðłþı]/g, ch => LETTERS[ch]);
   s = s.replace(/&/g, ' and ');
   // Symbols that tell names apart: "C", "C++" and "C#" are different languages.
   s = s.replace(/\+/g, ' plus ').replace(/#/g, ' sharp ');
+  // Thousands written with commas, as with full stops: "10,000" and "10.000" are "10000".
+  s = s.replace(/(\d),(?=\d{3}(?!\d))/g, '$1');
   // Apostrophes and full stops join letters: "U.K." -> "uk", "Côte d'Ivoire" -> "cote divoire".
-  s = s.replace(/['’‘`´.]/g, '');
+  s = s.replace(JOINERS, '');
   s = s.replace(/[^a-z0-9]+/g, ' ').trim();
+  s = joinInitials(s);
   s = s.replace(LEADING_ARTICLE, '');
   s = s.split(' ').map(w => WORD_EQUIVALENTS[w] || w).join(' ');
   return s;

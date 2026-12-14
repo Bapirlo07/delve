@@ -1,5 +1,5 @@
 // Offline support: the app shell is cached; question files are fetched fresh when online.
-const CACHE = 'delve-v32';
+const CACHE = 'delve-v33';
 const SHELL = [
   './',
   './index.html',

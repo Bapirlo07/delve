@@ -5,7 +5,10 @@
 //   SUPABASE_DB_URL="<connection string>" deno task refresh-rarity
 //
 // Locked daily challenges and raid rounds are never changed by this; new snapshots only affect
-// challenges locked afterwards and practice play. It also clears rate-limit counters older than
+// challenges locked afterwards and practice play. First it brings stored answer forms in line with
+// the current normalisation (refreshStoredForms in engine/question-bank.js), so a change to it
+// reaches the database the night it is deployed, and works out every question's related
+// questions again (refreshRelations). It also clears rate-limit counters older than
 // an hour, and cleans up old player data (engine/privacy.js): typed answer text and endless
 // answers after 90 days, Raid names a day after the Raid ends, Supabase Auth's sign-in log after
 // 30 days.
@@ -15,6 +18,7 @@ import { refreshRarity } from '../engine/rarity.js';
 import { fromPostgresJs, postgresOptions } from '../engine/db.js';
 import { pruneRateLimits } from '../engine/rate-limit.js';
 import { cleanUpPlayerData } from '../engine/privacy.js';
+import { refreshStoredForms, refreshRelations } from '../engine/question-bank.js';
 
 const url = Deno.env.get('SUPABASE_DB_URL');
 if (!url) {
@@ -34,6 +38,17 @@ async function step(name, fn) {
   }
 }
 try {
+  await step('Stored answer forms', async () => {
+    const r = await refreshStoredForms(db);
+    console.log(`Stored forms: ${r.forms} updated, ${r.merged} merged, ${r.answers} answer names, ${r.questions} question texts, ${r.reviews} review items.`);
+    for (const c of r.conflicts) console.log(`  Left as it was: "${c.form}" (answer ${c.answerId}) would read the same as answer ${c.ownedBy ?? 'another'}'s in question ${c.questionId}.`);
+    if (r.failed) throw new Error(`${r.failed} updates failed; the next run tries again`);
+  });
+  await step('Related questions', async () => {
+    const r = await refreshRelations(db);
+    console.log(`Worked out the relations of ${r.questions} questions again.`);
+    if (r.failed) throw new Error(`${r.failed} questions' relations couldn't be worked out; the next run tries again`);
+  });
   await step('Rarity refresh', async () => {
     const done = await refreshRarity(db, { log: m => console.log(m) });
     const observed = done.filter(d => d.method === 'observed').length;

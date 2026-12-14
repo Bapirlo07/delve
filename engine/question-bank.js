@@ -11,8 +11,10 @@ export const STATUSES = ['pending', 'reviewing', 'approved', 'published', 'rejec
 export const PLAYABLE = ['approved', 'published'];
 const ALIAS_KINDS = ['alias', 'spelling', 'abbreviation', 'plural', 'language'];
 
-// Similarity thresholds for related-question detection.
-export const SIMILARITY = { duplicateText: 0.8, variantText: 0.5, overlapAnswers: 0.8 };
+// Similarity thresholds for related-question detection (findRelated). duplicateAnswers is how
+// much of the smaller answer set two near-identical wordings must share to be duplicates, once
+// both have at least minAnswers answers.
+export const SIMILARITY = { duplicateText: 0.8, variantText: 0.5, overlapAnswers: 0.8, duplicateAnswers: 0.5, minAnswers: 3 };
 
 export class QuestionBankError extends Error {
   constructor(code, message, details = {}) {
@@ -388,22 +390,46 @@ export async function deleteQuestion(db, id, { actor } = {}) {
 }
 
 // ---------------------------------------------------------------- related questions
-// Compares a question with every other live question: wording (token overlap) and answer sets
-// (shared canonical answers over the smaller set). Results are stored in question_relations.
+// Compares a question with every other question not archived, and says how each is related:
+//   duplicate  the same wording, or near enough (SIMILARITY.duplicateText) unless both have
+//              answers and they have little in common (less than SIMILARITY.duplicateAnswers of
+//              the smaller set): then a word or two makes them different questions ("a planet"
+//              and "a dwarf planet"), and it is a variant
+//   overlap    near enough the same answers (SIMILARITY.overlapAnswers of the larger set)
+//   variant    alike: similar wording, or one's answers mostly within the other's
+//   reveals    one's wording names an answer of the other ("Name a city in Burkina Faso" and
+//              "Name a country in Africa"): asked on the same day or in the same Raid, the first
+//              gives the second away. Only answers that score more than the commonest (Copper)
+//              tier count, and only written forms of 4 letters or more: naming "France", which
+//              everybody says anyway, gives nothing away
+// Two answers are the same answer when any of their written forms read the same (an alias of
+// one is another's name: "Burma" and "Myanmar") or they are the same Wikidata item.
+// Duplicates and overlaps stop an approval and never share a day; variants wait a while; a
+// reveal only keeps the two off the same day and out of the same Raid. Nothing is deleted.
 export async function findRelated(q, id) {
   const cur = await requireQuestion(q, id);
   const mine = questionTokens(cur.text);
   const { rows: others } = await q.query(`select id, text, status from questions where id <> $1 and status <> 'archived'`, [id]);
   const { rows: overlaps } = await q.query(
-    `select a2.question_id, count(*)::int as shared
-       from accepted_answers a1
-       join accepted_answers a2 on a2.canonical_norm = a1.canonical_norm and a2.question_id <> a1.question_id and a2.active
-      where a1.question_id = $1 and a1.active
-      group by a2.question_id`, [id]);
+    `with mine as (
+       select a.id, a.canonical_norm, a.entity_id from accepted_answers a where a.question_id = $1 and a.active),
+     matched as (
+       select m.id as mine_id, a2.question_id from mine m
+         join accepted_answers a2 on a2.canonical_norm = m.canonical_norm and a2.question_id <> $1 and a2.active
+       union
+       select m.id, a2.question_id from mine m join answer_aliases f1 on f1.answer_id = m.id
+         join answer_aliases f2 on f2.alias_norm = f1.alias_norm and f2.question_id <> $1
+         join accepted_answers a2 on a2.id = f2.answer_id and a2.active
+       union
+       select m.id, a2.question_id from mine m
+         join accepted_answers a2 on a2.entity_id = m.entity_id and a2.question_id <> $1 and a2.active
+        where m.entity_id is not null)
+     select question_id, count(distinct mine_id)::int as shared from matched group by question_id`, [id]);
   const { rows: sizes } = await q.query(`select question_id, count(*)::int as n from accepted_answers where active group by question_id`);
   const sizeOf = new Map(sizes.map(r => [r.question_id, r.n]));
   const myN = sizeOf.get(id) || 0;
   const shared = new Map(overlaps.map(r => [r.question_id, r.shared]));
+  const named = await givenAway(q, id);
 
   const out = [];
   for (const o of others) {
@@ -413,19 +439,44 @@ export async function findRelated(q, id) {
     // answerOverlap: shared answers over the larger set. Near 1 means the two answer sets are
     // effectively the same. subsetOverlap: over the smaller set. Near 1 with a low answerOverlap
     // means one question is a narrower version of the other, which is fine to keep, so it is
-    // recorded as a variant and doesn't block approval.
-    const answerSim = s && myN && theirN ? s / Math.max(myN, theirN) : 0;
-    const subsetSim = s && myN && theirN ? s / Math.min(myN, theirN) : 0;
+    // recorded as a variant and doesn't block approval. (Two answers of one question can be the
+    // same as one of the other's, so both are capped at 1.)
+    const answerSim = s && myN && theirN ? Math.min(1, s / Math.max(myN, theirN)) : 0;
+    const subsetSim = s && myN && theirN ? Math.min(1, s / Math.min(myN, theirN)) : 0;
+    const answered = myN >= SIMILARITY.minAnswers && theirN >= SIMILARITY.minAnswers;
     let kind = null;
-    if (textSim >= SIMILARITY.duplicateText) kind = 'duplicate';
+    if (textSim >= SIMILARITY.duplicateText) kind = textSim < 1 && answered && subsetSim < SIMILARITY.duplicateAnswers ? 'variant' : 'duplicate';
     else if (answerSim >= SIMILARITY.overlapAnswers) kind = 'overlap';
     else if (textSim >= SIMILARITY.variantText || subsetSim >= SIMILARITY.overlapAnswers) kind = 'variant';
+    else if (named.has(o.id)) kind = 'reveals';
     if (kind) {
-      out.push({ id: o.id, text: o.text, status: o.status, kind, textSimilarity: round(textSim), answerOverlap: round(answerSim), subsetOverlap: round(subsetSim) });
+      out.push({
+        id: o.id, text: o.text, status: o.status, kind, textSimilarity: round(textSim), answerOverlap: round(answerSim), subsetOverlap: round(subsetSim),
+        ...(kind === 'reveals' ? { answer: named.get(o.id) } : {}),
+      });
     }
   }
   const score = r => Math.max(r.textSimilarity, r.answerOverlap, r.subsetOverlap);
   return out.sort((a, b) => score(b) - score(a));
+}
+
+// The questions whose answers this one's wording names, or whose wording names one of this
+// one's answers: Map(other question id -> the answer as written). See findRelated, 'reveals'.
+async function givenAway(q, id) {
+  const { rows } = await q.query(
+    `with me as (select ' ' || text_norm || ' ' as words from questions where id = $1),
+     forms as (
+       select f.question_id, f.alias, f.alias_norm from answer_aliases f join accepted_answers a on a.id = f.answer_id
+        where a.active and coalesce(a.provisional_tier, $2::int) >= 1 and length(replace(f.alias_norm, ' ', '')) >= 4)
+     select f.question_id as other, f.alias from forms f, me
+      where f.question_id <> $1 and position(' ' || f.alias_norm || ' ' in me.words) > 0
+     union all
+     select o.id, f.alias from forms f join questions o on o.id <> $1 and o.status <> 'archived'
+      where f.question_id = $1 and position(' ' || f.alias_norm || ' ' in ' ' || o.text_norm || ' ') > 0`,
+    [id, (await config(q, 'tiers')).default_tier ?? 1]);
+  const out = new Map();
+  for (const r of rows) if (!out.has(r.other)) out.set(r.other, r.alias);
+  return out;
 }
 
 // Only the pairs the rules find are worked out again: what the AI found (source 'ai',
@@ -435,11 +486,29 @@ export async function detectRelated(q, id) {
   await q.query(`delete from question_relations where (question_id = $1 or related_id = $1) and source = 'rules'`, [id]);
   for (const r of related) {
     await q.query(
-      `insert into question_relations (question_id, related_id, kind, similarity) values ($1, $2, $3, $4)
-       on conflict (question_id, related_id, source) do update set kind = excluded.kind, similarity = excluded.similarity`,
-      [id, r.id, r.kind, Math.max(r.textSimilarity, r.answerOverlap, r.subsetOverlap)]);
+      `insert into question_relations (question_id, related_id, kind, similarity, note) values ($1, $2, $3, $4, $5)
+       on conflict (question_id, related_id, source) do update set kind = excluded.kind, similarity = excluded.similarity, note = excluded.note`,
+      [id, r.id, r.kind, Math.max(r.textSimilarity, r.answerOverlap, r.subsetOverlap), r.answer ? `Names “${r.answer}”` : null]);
   }
   return related;
+}
+
+// Works out every question's relations again (detectRelated), each question in a transaction of
+// its own. They are found when a question or its answers change; this catches what changes them
+// otherwise (answers accepted from the review queue, other questions' answers, a change to the
+// rules themselves). Run every night by tools/refresh-rarity.mjs.
+export async function refreshRelations(db) {
+  const { rows } = await db.query(`select id from questions where status <> 'archived' order by created_at, id`);
+  const report = { questions: 0, failed: 0 };
+  for (const { id } of rows) {
+    try {
+      await db.transaction(tx => detectRelated(tx, id));
+      report.questions++;
+    } catch {
+      report.failed++;
+    }
+  }
+  return report;
 }
 
 const round = x => Math.round(x * 1000) / 1000;
@@ -464,10 +533,10 @@ export async function getQuestion(db, id) {
   const { rows: related } = await db.query(
     `select id, kind, similarity, source, note, text from (
        select distinct on (q2.id) q2.id, r.kind, r.similarity, r.source, r.note, q2.text,
-              case r.kind when 'duplicate' then 0 when 'overlap' then 1 else 2 end as rank
+              case r.kind when 'duplicate' then 0 when 'overlap' then 1 when 'variant' then 2 else 3 end as rank
          from question_relations r join questions q2 on q2.id = case when r.question_id = $1 then r.related_id else r.question_id end
         where r.question_id = $1 or r.related_id = $1
-        order by q2.id, case r.kind when 'duplicate' then 0 when 'overlap' then 1 else 2 end, r.source desc
+        order by q2.id, case r.kind when 'duplicate' then 0 when 'overlap' then 1 when 'variant' then 2 else 3 end, r.source desc
      ) x order by rank, similarity desc nulls last, text`, [id]);
   return { ...q, answers, sources, related };
 }
@@ -503,4 +572,138 @@ export async function exportQuestions(db, { status = PLAYABLE } = {}) {
       where q.status = any($1::question_status[])
       group by q.id, c.slug order by q.slug nulls last, q.id`, [pgArray([].concat(status))]);
   return rows;
+}
+
+// ---------------------------------------------------------------- stored forms
+// A lookup compares the normalised text of what a player typed with the normalised text each
+// form was saved with. When normalisation changes (engine/normalize.js), the saved texts are
+// worked out again here from what was written. Run every night by tools/refresh-rarity.mjs; when
+// nothing changed it only reads.
+//   - a form whose text now normalises differently gets the new text
+//   - two forms of one answer that now read the same ("J. R. R. Tolkien" and "JRR Tolkien")
+//     become one, keeping the canonical name's
+//   - a form that would now read the same as another answer's form stays as it was and is
+//     reported: one typed text never matches two answers, so an editor decides
+//   - answers' canonical names, question texts and typed answers in the review queue likewise
+//     (an open review item that would now read the same as another open one stays as it is)
+// Each question's forms change in a transaction of their own, so one that fails (an editor
+// adding a form at that moment) leaves the others done; the next run picks it up.
+export async function refreshStoredForms(db) {
+  const report = { forms: 0, merged: 0, answers: 0, questions: 0, reviews: 0, conflicts: [], failed: 0 };
+  const { rows: forms } = await db.query(
+    'select id, question_id, answer_id, alias, alias_norm, kind::text as kind from answer_aliases order by question_id, id');
+  const byQuestion = new Map();
+  for (const f of forms) {
+    if (!byQuestion.has(f.question_id)) byQuestion.set(f.question_id, []);
+    byQuestion.get(f.question_id).push({ ...f, answer_id: Number(f.answer_id) });
+  }
+  for (const [questionId, list] of byQuestion) {
+    const stale = list.filter(f => { const n = normalizeAnswer(f.alias); return n && n !== f.alias_norm; });
+    if (!stale.length) continue;
+    try {
+      const done = await db.transaction(async tx => {
+        const counts = { forms: 0, merged: 0, conflicts: [] };
+        const holder = new Map(list.map(f => [f.alias_norm, f]));
+        const nextOf = f => normalizeAnswer(f.alias) || f.alias_norm;
+        const settled = new Set(list.filter(f => !stale.includes(f)));
+        const gone = new Set();
+        // A form whose new text another stale form still holds waits until that one has moved,
+        // so the order they come in never decides which goes. Two that would swap are left.
+        let pending = stale;
+        while (pending.length) {
+          const later = [];
+          for (const f of pending) {
+            if (gone.has(f)) continue;
+            const next = nextOf(f);
+            const other = holder.get(next);
+            if (other && other !== f && !settled.has(other) && nextOf(other) !== next) { later.push(f); continue; }
+            settled.add(f);
+            if (other && other !== f && other.answer_id !== f.answer_id) {
+              counts.conflicts.push({ questionId, form: f.alias, answerId: f.answer_id, ownedBy: other.answer_id });
+              continue;
+            }
+            if (other && other !== f) {
+              // The answer already has this form: one of the two goes, the canonical name's stays.
+              const drop = other.kind !== 'canonical' && f.kind === 'canonical' ? other : f;
+              await tx.query('delete from answer_aliases where id = $1', [drop.id]);
+              holder.delete(drop.alias_norm);
+              gone.add(drop);
+              counts.merged++;
+              if (drop === f) continue;
+            }
+            await tx.query('update answer_aliases set alias_norm = $2 where id = $1', [f.id, next]);
+            if (holder.get(f.alias_norm) === f) holder.delete(f.alias_norm);
+            f.alias_norm = next;
+            holder.set(next, f);
+            counts.forms++;
+          }
+          if (later.length === pending.length) {
+            for (const f of later) counts.conflicts.push({ questionId, form: f.alias, answerId: f.answer_id, ownedBy: holder.get(nextOf(f))?.answer_id ?? null });
+            break;
+          }
+          pending = later;
+        }
+        return counts;
+      });
+      report.forms += done.forms;
+      report.merged += done.merged;
+      report.conflicts.push(...done.conflicts);
+    } catch {
+      report.failed++;
+    }
+  }
+
+  const { rows: answers } = await db.query('select id, question_id, canonical, canonical_norm from accepted_answers');
+  const taken = new Set(answers.map(a => `${a.question_id}:${a.canonical_norm}`));
+  for (const a of answers) {
+    const next = normalizeAnswer(a.canonical);
+    if (!next || next === a.canonical_norm) continue;
+    if (taken.has(`${a.question_id}:${next}`)) {
+      report.conflicts.push({ questionId: a.question_id, form: a.canonical, answerId: Number(a.id), ownedBy: null });
+      continue;
+    }
+    try {
+      await db.query('update accepted_answers set canonical_norm = $2 where id = $1', [a.id, next]);
+    } catch {
+      report.failed++;
+      continue;
+    }
+    taken.delete(`${a.question_id}:${a.canonical_norm}`);
+    taken.add(`${a.question_id}:${next}`);
+    report.answers++;
+  }
+
+  const { rows: questions } = await db.query('select id, text, text_norm from questions');
+  for (const q of questions) {
+    const next = normalizeQuestionText(q.text);
+    if (next === q.text_norm) continue;
+    try {
+      await db.query('update questions set text_norm = $2 where id = $1', [q.id, next]);
+      report.questions++;
+    } catch {
+      report.failed++;
+    }
+  }
+
+  const { rows: items } = await db.query(
+    `select id, question_id, normalized, sample_text, status::text as status from question_review_queue
+      where kind = 'unrecognised_answer' and sample_text is not null`);
+  const open = new Set(items.filter(i => i.status === 'open').map(i => `${i.question_id}:${i.normalized}`));
+  for (const i of items) {
+    const next = normalizeAnswer(i.sample_text);
+    if (!next || next === i.normalized) continue;
+    if (i.status === 'open' && open.has(`${i.question_id}:${next}`)) continue;
+    try {
+      await db.query('update question_review_queue set normalized = $2 where id = $1', [i.id, next]);
+    } catch {
+      report.failed++;
+      continue;
+    }
+    if (i.status === 'open') {
+      open.delete(`${i.question_id}:${i.normalized}`);
+      open.add(`${i.question_id}:${next}`);
+    }
+    report.reviews++;
+  }
+  return report;
 }

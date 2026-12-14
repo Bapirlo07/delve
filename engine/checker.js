@@ -45,7 +45,7 @@ const TIER_NAMES = ['Copper', 'Silver', 'Gold', 'Relic'];
 const CONFIDENCE = ['high', 'medium', 'low'];
 const ANSWER_VERDICTS = ['spelling', 'new_answer', 'wrong', 'nonsense', 'unsure'];
 const QUESTION_VERDICTS = ['approve', 'fix', 'reject', 'unsure'];
-const HEALTH_CODES = ['hard_to_answer', 'many_unmatched', 'one_answer'];
+const HEALTH_CODES = ['hard_to_answer', 'many_unmatched', 'one_answer', 'difficulty_off'];
 const MAX_TRIES = 3; // runs an answer is asked about again when the AI gives no verdict
 // Raise this when the checker learns something that makes its older verdicts worth making again
 // (2: today's date, answers Wikidata lists, tiers from page views). Every waiting item whose

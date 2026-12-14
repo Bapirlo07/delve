@@ -114,11 +114,11 @@ export async function repetitive(db, { days = 60, limit = 20 } = {}) {
     `select * from (
        select distinct on (least(r.question_id, r.related_id), greatest(r.question_id, r.related_id))
               r.kind, r.similarity, r.source, r.note, a.id as a_id, a.text as a_text, b.id as b_id, b.text as b_text,
-              case r.kind when 'duplicate' then 0 when 'overlap' then 1 else 2 end as rank
+              case r.kind when 'duplicate' then 0 when 'overlap' then 1 when 'variant' then 2 else 3 end as rank
          from question_relations r join questions a on a.id = r.question_id join questions b on b.id = r.related_id
         where a.status = any($1::question_status[]) and b.status = any($1::question_status[])
         order by least(r.question_id, r.related_id), greatest(r.question_id, r.related_id),
-                 case r.kind when 'duplicate' then 0 when 'overlap' then 1 else 2 end, r.source desc
+                 case r.kind when 'duplicate' then 0 when 'overlap' then 1 when 'variant' then 2 else 3 end, r.source desc
      ) p order by rank, similarity desc nulls last limit 50`,
     [`{${PLAYABLE.join(',')}}`]);
   for (const p of pairs) delete p.rank;
@@ -131,6 +131,9 @@ export async function repetitive(db, { days = 60, limit = 20 } = {}) {
 //   one_answer       most players give the same answer
 //   hard_to_answer   few scored answers are correct
 //   many_unmatched   lots of answers the bank didn't recognise (missing answers or spellings)
+//   difficulty_off   players find it much harder or easier than its difficulty says: marked easy
+//                    with under 60% of answers correct, or hard with 95% or more. The daily's
+//                    difficulty mix and a Raid's easiest-first order rely on it
 //   ai_warnings      generated, with warnings from the quality checks
 export async function lowQuality(db, { minSubmissions = 20, limit = 50 } = {}) {
   const min = int(minSubmissions, 20, 1, 100000);
@@ -165,6 +168,8 @@ export async function lowQuality(db, { minSubmissions = 20, limit = 50 } = {}) {
       const rate = r.correct / r.answered;
       if (rate < 0.4) reasons.push({ code: 'hard_to_answer', text: `${Math.round(rate * 100)}% of answers are correct` });
       if (r.unmatched / r.answered > 0.3) reasons.push({ code: 'many_unmatched', text: `${Math.round((r.unmatched / r.answered) * 100)}% of answers didn't match` });
+      if (r.difficulty === 1 && rate < 0.6) reasons.push({ code: 'difficulty_off', text: `Marked easy, but only ${Math.round(rate * 100)}% of answers are correct` });
+      if (r.difficulty === 3 && rate >= 0.95) reasons.push({ code: 'difficulty_off', text: `Marked hard, but ${Math.round(rate * 100)}% of answers are correct` });
     }
     if (r.all_n >= min && r.top_n / r.all_n > 0.6) reasons.push({ code: 'one_answer', text: `${Math.round((r.top_n / r.all_n) * 100)}% of players give the same answer` });
     if (Array.isArray(r.ai_warnings) && r.ai_warnings.length) reasons.push({ code: 'ai_warnings', text: r.ai_warnings.join('; ') });

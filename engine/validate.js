@@ -3,8 +3,10 @@
 // Stages for every typed answer:
 //   1. clean and normalise the text
 //   2. look it up as an exact stored form (canonical names and approved aliases)
-//   3. try singular/plural forms, still as exact lookups, if the question allows it
-//   4. see whether it is a close spelling of exactly one answer (match.js, closeSpelling): then
+//   3. try singular/plural forms and other ways to write its numbers ("World War 2" for "World
+//      War II"), still as exact lookups (match.js, exactCandidates), plurals if the question
+//      allows them
+//   4. see whether it is a close spelling of exactly one answer (match.js, closeSpellingAny): then
 //      it counts as that answer, and is saved for admin review so a spelling that should not
 //      count can be stopped. Not if an admin rejected that text before, and not if the text is
 //      itself an answer to another question (unless it is another name of this very answer
@@ -16,7 +18,7 @@
 // AI is never involved.
 
 import { normalizeAnswer } from './normalize.js';
-import { createIndex, nearMisses, closeSpelling, formsOf, singularCandidates } from './match.js';
+import { createIndex, nearMisses, closeSpellingAny, formsOf, exactCandidates } from './match.js';
 import { PLAYABLE } from './question-bank.js';
 import { scoringFor, pointsTable } from './rarity.js';
 
@@ -44,22 +46,23 @@ export function cleanInput(raw) {
   return String(raw).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-// Looks up a normalised answer for a question. Returns the matched active answer, or the
-// pending (switched-off) answer it belongs to, or nothing.
+// Looks up a normalised answer for a question: the same texts, in the same order, as the game's
+// lookup (match.js, exactCandidates). Returns the matched active answer, or the pending
+// (switched-off) answer the text itself belongs to, or nothing.
 export async function findAnswer(q, question, norm) {
   if (!norm) return { answer: null, matchedBy: null };
-  const candidates = [norm, ...(question.match_plurals ? singularCandidates(norm) : [])];
+  const candidates = exactCandidates(norm, { plurals: question.match_plurals !== false });
   const { rows } = await q.query(
     `select al.alias_norm, a.id, a.canonical, a.provisional_tier, a.active
        from answer_aliases al join accepted_answers a on a.id = al.answer_id
       where al.question_id = $1 and al.alias_norm = any($2::text[])`,
-    [question.id, pgArray(candidates)]);
+    [question.id, pgArray(candidates.map(c => c.form))]);
   const byForm = new Map(rows.map(r => [r.alias_norm, r]));
   const exact = byForm.get(norm);
   if (exact) return exact.active ? { answer: exact, matchedBy: 'exact' } : { answer: null, pending: exact, matchedBy: 'inactive' };
   for (const c of candidates.slice(1)) {
-    const r = byForm.get(c);
-    if (r && r.active) return { answer: r, matchedBy: 'plural' };
+    const r = byForm.get(c.form);
+    if (r && r.active) return { answer: r, matchedBy: c.by };
   }
   return { answer: null, matchedBy: null };
 }
@@ -244,7 +247,7 @@ export async function submitAnswerTx(tx, input, { scoring = null } = {}) {
         const index = await loadIndex(tx, question);
         const closest = nearMisses(index, norm).map(m => ({ answerId: m.id, answer: m.display, form: m.form, distance: m.distance }));
         // Typed exactly as an answer that is waiting for review: that is what was meant.
-        const spelt = found.pending || vcfg.accept_spellings === false ? null : closeSpelling(index, norm);
+        const spelt = found.pending || vcfg.accept_spellings === false ? null : closeSpellingAny(index, norm);
         if (spelt && !(await answersAnotherQuestion(tx, questionId, norm, formsOf(index, spelt.entry)))) {
           await credit(spelt.entry.row);
           matchedBy = 'spelling';
