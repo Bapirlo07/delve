@@ -4,8 +4,12 @@
 //
 //   today   {}                                   -> today's locked challenge: prompt text only,
 //                                                   plus whatever this player already answered
-//   submit  { challengeId, questionId, answer }  -> the outcome, tier and points, and the rarest
-//                                                   answers to show in the reveal
+//   submit  { challengeId, questionId, answer }  -> the outcome, tier and points. No rarest answers
+//                                                   while the day is open: see "The day's rarest
+//                                                   answers" below
+//   rarest  { day? }                             -> a day that is over (yesterday unless `day`
+//                                                   names an earlier one): each prompt with its
+//                                                   three rarest answers, and this player's own
 //   deleteMyData { confirm: true }               -> deletes the player's data and their anonymous
 //                                                   account (engine/privacy.js): "Delete my data"
 //                                                   in the game's Settings
@@ -21,14 +25,24 @@
 //
 // The endless actions have a request limit of their own ('endless'), so a long endless delve
 // can't use up what the daily delve needs, and "Delete my data" always gets through.
+//
+// The day's rarest answers are only shown once the day is over. Everyone plays the same seven
+// prompts, so rarest answers shown to whoever plays first could be passed on to players who
+// haven't played yet (a friend, or the same person's second account). The day is over when the
+// server's challenge day (the UTC date, shifted by 'daily'.reset_utc_hour: engine/scheduler.js
+// currentDay) has moved past it; that is also when `submit` stops taking answers for it
+// (engine/validate.js). Only the server's clock decides: no time or day the game sends can bring
+// it forward. Setting 'daily'.reveal_finds to exactly 'immediate' brings back the old reveal with
+// every answer; anything else, or no setting, keeps them for after the day.
 
-import { currentDay, getDailyChallenge } from './scheduler.js';
+import { currentDay, getDailyChallenge, addDays } from './scheduler.js';
 import { submitAnswer, ValidationError } from './validate.js';
 import { checkRateLimit, RateLimitError } from './rate-limit.js';
 import { deletePlayerData } from './privacy.js';
 import { endlessPicks, endlessAnswer } from './endless.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const FIRST_DAY = Date.UTC(2026, 0, 1);
 
 export class DailyError extends Error {
@@ -39,7 +53,7 @@ export class DailyError extends Error {
   }
 }
 
-const STATUS = { signed_out: 401, not_found: 404, challenge_closed: 409, wrong_question: 409, unknown_challenge: 404, not_in_play: 409, not_playable: 409 };
+const STATUS = { signed_out: 401, not_found: 404, not_over: 409, challenge_closed: 409, wrong_question: 409, unknown_challenge: 404, not_in_play: 409, not_playable: 409 };
 const ENDLESS = new Set(['endlessQuestions', 'endlessSubmit']);
 
 // The day's number as the game shows it ("Delve #338"): days since 1 January 2026, counting from 1.
@@ -54,9 +68,21 @@ async function answered(db, challengeId, playerId) {
   return rows.map(r => ({ questionId: r.question_id, answer: r.raw_text, display: r.canonical || r.raw_text, outcome: r.outcome, tier: r.tier, points: r.points }));
 }
 
+// A real calendar date written YYYY-MM-DD (not 2026-02-30).
+const isDay = v => typeof v === 'string' && DAY.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`))
+  && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+
+// When the day's rarest answers are shown: 'immediate' (with every answer, as before) only when
+// the setting says exactly that; otherwise 'after_close'.
+async function revealMode(db) {
+  const { rows: [r] } = await db.query(`select value->>'reveal_finds' as mode from scoring_config where key = 'daily'`);
+  return r?.mode === 'immediate' ? 'immediate' : 'after_close';
+}
+
 // Up to three of the rarest answers in the day's locked scoring (Relic first, then Gold), not the
-// player's own. The same three for everyone that day, in a fixed order.
-async function rarestFinds(db, challengeId, questionId, skipAnswerId) {
+// player's own (skipAnswerId, when given). The same three for everyone that day, in a fixed
+// order. Each comes with its answer id, which stays on the server.
+async function rarestFinds(db, challengeId, questionId, skipAnswerId = null) {
   const { rows: [dq] } = await db.query(
     'select scoring from daily_challenge_questions where challenge_id = $1 and question_id = $2', [challengeId, questionId]);
   const tiers = dq?.scoring?.tiers || {};
@@ -68,7 +94,40 @@ async function rarestFinds(db, challengeId, questionId, skipAnswerId) {
   const { rows } = await db.query(
     `select id, canonical from accepted_answers where id = any($1::bigint[]) and active
       order by md5($2 || id::text) limit 3`, [`{${ids.join(',')}}`, String(challengeId)]);
-  return rows.map(r => ({ answer: r.canonical, tier: tiers[String(r.id)] ?? tier }));
+  return rows.map(r => ({ id: Number(r.id), answer: r.canonical, tier: tiers[String(r.id)] ?? tier }));
+}
+
+// A day that is over, for "Yesterday's rarest answers": each prompt with its three rarest answers,
+// marked when one is this player's, and this player's own answer. Nothing about other players.
+async function closedDay(db, playerId, requested) {
+  if (requested != null && !isDay(requested)) throw new DailyError('bad_request', 'The day must be a date, written YYYY-MM-DD');
+  const today = await currentDay(db);
+  const day = requested ?? addDays(today, -1);
+  // Today and every later day are refused the same way, whether or not they have a challenge.
+  if (day >= today) throw new DailyError('not_over', 'The rarest answers are revealed once the day is over');
+  const { rows: [c] } = await db.query(`select id, status from daily_challenges where day = $1`, [day]);
+  // A challenge never locked was never played.
+  if (!c || c.status === 'scheduled') throw new DailyError('not_found', 'There was no daily delve that day');
+  const { rows: prompts } = await db.query(
+    `select dq.position, dq.question_id, q.text from daily_challenge_questions dq join questions q on q.id = dq.question_id
+      where dq.challenge_id = $1 order by dq.position`, [c.id]);
+  const { rows: own } = await db.query(
+    `select s.question_id, s.answer_id, s.raw_text, s.outcome::text, s.tier, s.points, a.canonical
+       from player_submissions s left join accepted_answers a on a.id = s.answer_id
+      where s.context = 'daily' and s.challenge_id = $1 and s.player_id = $2`, [c.id, playerId]);
+  const mine = new Map(own.map(r => [r.question_id, r]));
+  const out = [];
+  for (const p of prompts) {
+    const m = mine.get(p.question_id);
+    const finds = await rarestFinds(db, c.id, p.question_id);
+    out.push({
+      position: p.position,
+      text: p.text,
+      finds: finds.map(f => ({ answer: f.answer, tier: f.tier, mine: m?.answer_id != null && Number(m.answer_id) === f.id })),
+      yours: m ? { display: m.canonical || m.raw_text, outcome: m.outcome, tier: m.tier, points: m.points } : null,
+    });
+  }
+  return { day, number: dayNumber(day), prompts: out };
 }
 
 export async function handleDaily(db, playerId, body) {
@@ -110,9 +169,15 @@ export async function handleDaily(db, playerId, body) {
       } else {
         result = { outcome: r.outcome, tier: r.tier ?? null, points: r.points, display: r.display ?? null, answerId: r.answerId, repeated: false };
       }
-      const finds = await rarestFinds(db, challengeId, questionId, result.answerId);
+      // The answer was taken, so the day was open: its rarest answers wait until it is over.
+      const immediate = await revealMode(db) === 'immediate';
+      const finds = immediate ? (await rarestFinds(db, challengeId, questionId, result.answerId)).map(({ answer, tier }) => ({ answer, tier })) : [];
       delete result.answerId;
-      return { status: 200, body: { result, finds } };
+      return { status: 200, body: immediate ? { result, finds } : { result, finds, findsLater: true } };
+    }
+
+    if (body.action === 'rarest') {
+      return { status: 200, body: await closedDay(db, player, body.day ?? null) };
     }
 
     if (body.action === 'deleteMyData') {
