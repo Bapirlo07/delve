@@ -14,6 +14,10 @@
       // Pinch-zoom shrinks the visible area too; only the keyboard should shrink the game.
       const h = vv.scale > 1.01 ? window.innerHeight : vv.height;
       root.style.setProperty('--app-h', `${Math.round(h)}px`);
+      // Little height to show the game in, as when the keyboard is up: the stylesheet tightens
+      // the prompt screen so the prompt, the answer box and its button all stay in view.
+      root.classList.toggle('short-view', h < 440);
+      root.classList.toggle('tiny-view', h < 240);
       if (vv.scale <= 1.01 && (window.scrollY || vv.offsetTop)) window.scrollTo(0, 0);
     });
   };

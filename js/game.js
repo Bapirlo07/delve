@@ -305,6 +305,13 @@
     $('#app').classList.toggle('play', name === 'play' || el.dataset.layout === 'play');
     el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter');
     $('#panel').scrollTop = 0;
+    showUpdate();
+  }
+  // A new version, installed in the background (sw.js): offered between runs, never during one.
+  let updateReady = false;
+  function showUpdate() {
+    const between = !ui.home.hidden || !ui.results.hidden;
+    $('#updateBar').hidden = !(updateReady && between);
   }
   let toastTimer;
   function toast(msg) {
@@ -377,7 +384,45 @@
     const logo = $('#logo');
     logo.innerHTML = [...'Delve'].map((ch, i) => `<span style="--i:${i}" aria-hidden="true">${ch}</span>`).join('');
   })();
-  $('#tierList').innerHTML = TIERS.map(t => `<li>${Pix.icon(t.id)}<b class="t-${t.id}">${t.name}</b><span>+${t.pts} steps</span></li>`).join('');
+  // ---------- how to play ----------
+  // Three short pages: answering and the candle, rarity and steps, the three ways to delve.
+  // The pages share one place in the dialog, so it keeps its size as they turn.
+  const RARITY = ['Common', 'Uncommon', 'Rare', 'Very rare'];
+  $('#tierList').innerHTML = TIERS.map((t, i) => `<li>${Pix.icon(t.id)}<b class="t-${t.id}">${t.name}</b><small>${RARITY[i]}</small><span>+${t.pts} steps</span></li>`).join('');
+  $('#howCandle').innerHTML = Pix.icon('candle');
+  $('#howSecs').textContent = `${SECONDS} seconds`;
+  document.querySelectorAll('#howModes li').forEach(li => li.insertAdjacentHTML('afterbegin', Pix.icon(li.dataset.icon)));
+  const howPages = [...document.querySelectorAll('#howPages .how-page')];
+  let howAt = 0;
+  function howPage(n) {
+    howAt = Math.max(0, Math.min(howPages.length - 1, n));
+    const last = howAt === howPages.length - 1;
+    howPages.forEach((p, i) => p.classList.toggle('on', i === howAt));
+    $('#howCount').textContent = `${howAt + 1} / ${howPages.length}`;
+    document.querySelectorAll('#howDots i').forEach((d, i) => d.classList.toggle('on', i === howAt));
+    // Back keeps its place when there is nothing before, so Next never moves under a finger.
+    const back = $('#howBack');
+    if (howAt === 0 && document.activeElement === back) $('#howNext').focus();
+    back.classList.toggle('off', howAt === 0);
+    back.tabIndex = howAt === 0 ? -1 : 0;
+    $('#howNext').textContent = last ? 'Got it' : 'Next';
+    $('#howSkip').hidden = last;
+  }
+  function openHow() {
+    howPage(0);
+    $('#dlgHow').showModal();
+    $('#howNext').focus();
+  }
+  $('#howNext').addEventListener('click', () => {
+    Sfx.click();
+    if (howAt === howPages.length - 1) $('#dlgHow').close();
+    else howPage(howAt + 1);
+  });
+  $('#howBack').addEventListener('click', () => { Sfx.click(); howPage(howAt - 1); });
+  $('#dlgHow').addEventListener('keydown', e => {
+    if (e.key === 'ArrowRight' && howAt < howPages.length - 1) { e.preventDefault(); howPage(howAt + 1); }
+    if (e.key === 'ArrowLeft' && howAt > 0) { e.preventDefault(); howPage(howAt - 1); }
+  });
 
   // ---------- stats ----------
   // best: the deepest delve of 7 prompts. endless: the deepest endless delve, which has no floor.
@@ -429,7 +474,10 @@
     let cancelStart;
     const cancelled = new Promise(resolve => { cancelStart = () => resolve({ cancelled: true }); });
     // shown: the dungeon on screen (an endless delve). counted: the run is in the stats already.
-    run = { kind, prompts: [], i: 0, depth: 0, results: [], cancelled: false, timer: null, phase: 'intro', cancelStart, shown: 0, counted: false };
+    // was: the player's records before this run, to tell a new one when it ends.
+    const before = stats();
+    run = { kind, prompts: [], i: 0, depth: 0, results: [], cancelled: false, timer: null, phase: 'intro', cancelStart, shown: 0, counted: false,
+      was: kind === 'endless' ? before.endless : before.best };
     const me = run;
     Scene.clearMarkers();
     hudOdo.set(0);
@@ -500,9 +548,22 @@
 
   function setCandle(frac) {
     const h = Math.max(3, Math.round(frac * 20) * 3);
+    const low = frac <= 5 / SECONDS && frac > 0;
     ui.candle.style.setProperty('--h', h + 'px');
-    ui.candle.classList.toggle('low', frac <= 5 / SECONDS && frac > 0);
+    ui.candle.classList.toggle('low', low);
     ui.candle.classList.toggle('out', frac <= 0);
+    // The seconds on the tablet warn too, for anyone who isn't watching the candle.
+    ui.secs.classList.toggle('low', low);
+  }
+  // Read out to screen readers: the seconds left, now and then, and what's happening.
+  const say = text => { const el = $('#playAnnounce'); el.textContent = ''; setTimeout(() => { el.textContent = text; }, 30); };
+
+  // While an answer is on its way to the server: the button says so, and nothing can be sent twice.
+  function setChecking(on) {
+    const form = $('#answerForm'), go = $('#btnDescend');
+    form.classList.toggle('pending', on);
+    if (on) go.setAttribute('aria-busy', 'true'); else go.removeAttribute('aria-busy');
+    go.querySelector('.go-label').textContent = on ? 'Checking…' : 'Descend';
   }
 
   function loadPrompt() {
@@ -520,6 +581,7 @@
     ui.input.value = '';
     ui.input.disabled = false;
     ui.input.classList.remove('shake', 'good', 'bad');
+    setChecking(false);
     $('#btnDescend').disabled = false;
     if (!isTouch) setTimeout(() => ui.input.focus(), 60);
     else ui.input.focus();
@@ -536,6 +598,7 @@
         lastSec = sec;
         ui.secs.textContent = sec;
         if (sec <= 5 && sec > 0) Sfx.tick();
+        if (sec === 10 || sec === 5) say(`${sec} seconds left`);
       }
       setCandle(left / SECONDS);
       if (left <= 0) { clearInterval(run.timer); resolveAnswer(null); }
@@ -578,7 +641,7 @@
     run.results.push({ q: p.q, answer: raw || '', display: hit ? hit.display : (raw || ''), tier, pts });
     if (run.kind === 'endless') noteEndless(run, run.depth + pts);
 
-    renderReveal(p, hit, raw, finds, lost);
+    renderReveal(p, hit, raw, finds, lost, pts);
 
     if (pts) {
       ui.input.classList.add('good');
@@ -677,7 +740,8 @@
   }
 
   async function serverJudge(p, raw) {
-    ui.err.textContent = 'Checking…';
+    setChecking(true);
+    say('Checking your answer');
     try {
       const O = window.DelveOnline;
       // A daily prompt belongs to its challenge; an endless one comes from the question bank.
@@ -692,7 +756,7 @@
     } catch (e) {
       return { error: e };
     } finally {
-      ui.err.textContent = '';
+      setChecking(false);
     }
   }
 
@@ -725,7 +789,8 @@
     });
   }
 
-  function renderReveal(p, hit, raw, serverFinds = null, lost = false) {
+  // pts: the steps the answer earned, as the server scored it (or the tier's, checked here).
+  function renderReveal(p, hit, raw, serverFinds = null, lost = false, pts = 0) {
     ui.play.classList.add('showing-reveal');
     let head;
     if (lost) {
@@ -736,15 +801,16 @@
     }
     if (hit) {
       const T = TIERS[hit.tier];
-      head = `<div class="verdict"><span class="badge t-${T.id}">${Pix.icon(T.id)}${T.name}</span><span class="plus">+${T.pts} steps</span></div>
+      head = `<div class="verdict"><span class="badge t-${T.id}">${Pix.icon(T.id)}${T.name}</span><span class="plus">+${pts} steps<small> · ${RARITY[hit.tier]}</small></span></div>
         <p class="you">${esc(hit.display)}${norm(raw) !== norm(hit.display) ? ` <span class="muted">(you typed ${esc(raw)})</span>` : ''}</p>`;
     } else {
-      head = `<div class="verdict"><span class="badge t-miss">${Pix.icon('miss')}${raw ? 'Not on the list' : 'Candle burned out'}</span></div>
+      // A miss costs nothing: the player stays where they are.
+      head = `<div class="verdict"><span class="badge t-miss">${Pix.icon('miss')}${raw ? 'Not on the list' : 'Candle burned out'}</span><span class="plus none">+0 steps</span></div>
         ${raw ? `<p class="you muted">${esc(raw)}</p>` : ''}`;
     }
     const finds = serverFinds || rarest(p, hit ? hit.display : '');
     const cards = finds.map((f, i) => `<div class="card" style="--i:${i}">${Pix.icon(TIERS[f.tier].id)}<span>${esc(f.d)}</span></div>`).join('');
-    ui.reveal.innerHTML = finds.length ? `${head}<p class="rare-h">Rarest finds</p><div class="cards">${cards}</div>` : head;
+    ui.reveal.innerHTML = finds.length ? `${head}<p class="rare-h">${hit ? 'Rarest answers' : 'Answers that would have counted'}</p><div class="cards">${cards}</div>` : head;
   }
 
   // early: an endless delve ended by the player, perhaps in the middle of a prompt or of the
@@ -753,7 +819,8 @@
     clearInterval(run.timer);
     if (early) run.cancelled = true;
     const key = run.day ? run.day.day : dayKey();
-    const rec = { date: key, n: run.day ? run.day.n : dayNum() + 1, kind: run.kind, depth: run.depth, results: run.results, online: !!run.day };
+    const rec = { date: key, n: run.day ? run.day.n : dayNum() + 1, kind: run.kind, depth: run.depth, results: run.results, online: !!run.day,
+      record: run.depth > 0 && run.depth > (run.was || 0) };
     const s = stats();
     if (!run.counted) s.played += 1;
     // An endless delve has no floor, so it keeps a record of its own (noteEndless keeps it as
@@ -816,12 +883,27 @@
       return `<li class="t-${id}">${Pix.icon(id)}<div><small>${esc(r.q)}</small><b>${r.answer ? esc(r.display) : '<span class="muted">No answer</span>'}</b></div><span class="pts">${r.pts ? '+' + r.pts : '0'}</span></li>`;
     }).join('');
 
+    // The run in a line: how many prompts found an answer, the player's record, the streak.
+    const st = stats();
+    const found = rec.results.filter(r => r.tier >= 0).length;
+    const best = kind === 'daily' ? st.best : st.endless;
+    const sum = [`<li><b>${found}</b> of ${asked} found</li>`];
+    if (rec.record) sum.push(`<li class="rec">${Pix.icon('relic')}New best</li>`);
+    else if (best > 0) sum.push(`<li>Best <b>${best}</b></li>`);
+    if (kind === 'daily' && st.streak > 0 && st.lastDaily && st.lastDaily >= rec.date) sum.push(`<li class="streak">Streak <b>${st.streak}</b> ${st.streak === 1 ? 'day' : 'days'}</li>`);
+    $('#resSum').innerHTML = sum.join('');
+    $('#resDepth').setAttribute('aria-label', `${rec.depth} steps`);
+    // Playing again: an endless delve after the daily (which is once a day), another after an endless one.
+    $('#btnAgain').textContent = kind === 'endless' ? 'Delve again' : 'Endless delve';
+
     $('#resTally').innerHTML = TIERS.map((t, i) => {
       const n = rec.results.filter(r => r.tier === i).length;
       return `<span class="tl ${n ? '' : 'none'}">${Pix.icon(t.id)}<b>${n}</b> ${t.name}</span>`;
     }).join('');
 
     show('results');
+    // Focus on the result, so a screen reader reads it and Tab goes on to the buttons.
+    $('#resDepth').focus({ preventScroll: true });
     resOdo.size(rec.depth);
     resOdo.set(0);
     if (settings.reducedMotion) resOdo.set(rec.depth);
@@ -869,7 +951,7 @@
   $('#btnAgain').addEventListener('click', () => { Sfx.click(); startRun('endless'); });
   $('#btnHome').addEventListener('click', () => { Sfx.click(); goHome(); });
   $('#btnRaid').addEventListener('click', () => { Sfx.click(); Sfx.unlock(); window.DelveRaid.open(); });
-  $('#btnHow').addEventListener('click', () => $('#dlgHow').showModal());
+  $('#btnHow').addEventListener('click', () => { Sfx.click(); openHow(); });
   $('#btnSettings').addEventListener('click', () => {
     $('#optSound').checked = settings.sound;
     $('#optMotion').checked = settings.reducedMotion;
@@ -1010,9 +1092,14 @@
   applySettings();
   hudOdo.set(0);
   refreshHome();
-  if (!store.get('seenHow', false)) { store.set('seenHow', true); setTimeout(() => $('#dlgHow').showModal(), 700); }
+  if (!store.get('seenHow', false)) { store.set('seenHow', true); setTimeout(() => { if (!document.querySelector('dialog[open]')) openHow(); }, 700); }
 
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+    // A worker already in charge means this visit has the game as it was cached; one that takes
+    // over from it is a newer version, which a reload shows.
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { updateReady = true; showUpdate(); } });
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
+  $('#btnUpdate').addEventListener('click', () => location.reload());
 })();

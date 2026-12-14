@@ -46,8 +46,11 @@ async function addBank(db, n) {
 // Starts the game server; raid holds Raid settings to use instead of the defaults
 // (e.g. { seconds: 20 }), bank is how many made-up questions to add. Returns the database, so
 // tools can look things up, and a way to stop.
-export async function startGame({ port = 8788, raid = {}, bank = 0, quiet = false } = {}) {
-  const HOSTS = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+// hosts: more names the server answers to (a browser told they mean 127.0.0.1), so the game can
+// run where it registers its offline worker, which it doesn't on localhost (tools/offline-visual.mjs).
+// files: the game's own files served differently, by path ('/sw.js'), as text: a newer version.
+export async function startGame({ port = 8788, raid = {}, bank = 0, quiet = false, hosts = [], files = {} } = {}) {
+  const HOSTS = new Set([`127.0.0.1:${port}`, `localhost:${port}`, ...hosts.map(h => `${h}:${port}`)]);
   const db = await createLocalDb();
   await db.exec(await Deno.readTextFile(new URL('supabase/seed.sql', ROOT)));
   if (bank) await addBank(db, bank);
@@ -98,6 +101,7 @@ export async function startGame({ port = 8788, raid = {}, bank = 0, quiet = fals
     if (url.pathname === '/js/config.js') return new Response(configFor(req), { headers: { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' } });
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (!SERVED.test(path) || path.includes('..')) return new Response('Not found', { status: 404 });
+    if (Object.hasOwn(files, path)) return new Response(files[path], { headers: { 'Content-Type': TYPES[path.split('.').pop()] || 'text/plain', 'Cache-Control': 'no-store' } });
     try {
       const body = await Deno.readFile(new URL('.' + path, ROOT));
       return new Response(body, { headers: { 'Content-Type': TYPES[path.split('.').pop()] || 'application/octet-stream', 'Cache-Control': 'no-store' } });

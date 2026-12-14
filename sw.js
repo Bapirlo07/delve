@@ -1,21 +1,21 @@
 // Offline support: the app shell is cached; question files are fetched fresh when online.
-const CACHE = 'delve-v33';
+const CACHE = 'delve-v34';
 const SHELL = [
   './',
   './index.html',
   './privacy.html',
-  './css/style.css?v=25',
+  './css/style.css?v=26',
   './js/questions.js',
-  './js/pixel.js',
+  './js/pixel.js?v=2',
   './js/audio.js',
   './js/heroes.js',
   './js/deal.js?v=2',
   './js/scene.js?v=8',
-  './js/viewport.js',
+  './js/viewport.js?v=2',
   './js/online.js?v=6',
-  './js/game.js?v=15',
+  './js/game.js?v=16',
   './js/campfire.js?v=2',
-  './js/raid.js?v=5',
+  './js/raid.js?v=6',
   './engine/normalize.js',
   './engine/match.js',
   './manifest.webmanifest',
@@ -50,7 +50,7 @@ self.addEventListener('fetch', e => {
         const copy = res.clone();
         if (res.ok) caches.open(CACHE).then(c => c.put(req, copy));
         return res;
-      }).catch(() => caches.match(req))
+      }).catch(() => caches.match(req).then(hit => hit || Response.error()))
     );
     return;
   }
@@ -66,7 +66,7 @@ self.addEventListener('fetch', e => {
           caches.open(CACHE).then(c => c.put(req, copy));
         }
         return res;
-      }).catch(() => hit);
+      }).catch(() => hit || Response.error());
       return hit || net;
     })
   );

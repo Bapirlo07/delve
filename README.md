@@ -74,6 +74,8 @@ deno task test        # all tests
 deno task admin-dev   # the admin dashboard locally, no Supabase needed
 deno task admin-visual  # every dashboard section in headless Chrome, phone to desktop
 deno task privacy-visual  # Delete my data and the privacy notice in headless Chrome
+deno task beta-visual  # the delves on 13 phone, sideways and desktop sizes, with a report
+deno task offline-visual  # the offline worker: install, offline play, updates
 deno task bench       # load test
 deno task backup      # back up the question bank
 ```

@@ -45,6 +45,23 @@ const Pix = (() => {
       rows: ['...yy...', '..yOOy..', '..yOWy..', '...OO...', '..mmmm..', '...ww...', '...ww...', '...ww...'],
       pal: { y: '#ffcf4a', O: '#ff7a1a', W: '#fff2b0', m: '#4a4856', w: '#8a5a2b' },
     },
+    // How to play: the candle (the timer), and one picture for each way to delve.
+    candle: {
+      rows: ['...y....', '..yOy...', '...O....', '..wWww..', '..wWww..', '..wWww..', '..wwww..', '.dddddd.'],
+      pal: { y: '#ffcf4a', O: '#ff7a1a', w: '#d8c8a4', W: '#fff6e2', d: '#7a6a5a' },
+    },
+    daily: {
+      rows: ['.k....k.', 'rrrrrrrr', 'rrrrrrrr', 'pppppppp', 'pkpkpkpp', 'pppppppp', 'pkpkpppp', 'pppppppp'],
+      pal: { r: '#e8604a', p: '#e8d9b5', k: '#3b2a18' },
+    },
+    endless: {
+      rows: ['......tt', '......TT', '....tttt', '....TTTT', '..tttttt', '..TTTTTT', 'tttttttt', 'TTTTTTTT'],
+      pal: { t: '#5fe0d2', T: '#2fa69b' },
+    },
+    raid: {
+      rows: ['....y...', '...yO...', '..yOOy..', '..OWWO..', '.yOWWOy.', '..OOOO..', '.bb..bb.', 'bbbbbbbb'],
+      pal: { y: '#ffcf4a', O: '#ff7a1a', W: '#fff2b0', b: '#8a5a2b' },
+    },
   };
 
   return {
