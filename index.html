@@ -6,13 +6,21 @@
   <title>Delve</title>
   <meta name="description" content="A daily trivia descent. Rarer answers take you deeper.">
   <meta name="theme-color" content="#14101c">
+  <script>
+    // A newer version of the game taking over this page (sw.js skips waiting), heard from the
+    // first moment: it can come before the game's own scripts have loaded. js/game.js offers a reload.
+    window.DelveUpdate = { ready: false, on: null };
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.addEventListener('controllerchange', () => { DelveUpdate.ready = true; if (DelveUpdate.on) DelveUpdate.on(); });
+    }
+  </script>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;700&family=Silkscreen&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=25">
+  <link rel="stylesheet" href="css/style.css?v=26">
 </head>
 <body>
   <div class="app home" id="app">
@@ -75,13 +83,13 @@
           </div>
           <div class="tablet" id="tablet">
             <p class="prompt" id="promptText"></p>
-            <span class="secs" id="secs">25</span>
+            <span class="secs" id="secs" aria-hidden="true">25</span>
           </div>
         </div>
         <form class="answer" id="answerForm" autocomplete="off">
           <label class="sr-only" for="answerInput">Your answer</label>
-          <input id="answerInput" type="text" maxlength="48" placeholder="Type your answer" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
-          <button class="btn btn-main btn-go" type="submit" id="btnDescend">Descend <kbd>Enter</kbd></button>
+          <input id="answerInput" type="text" maxlength="48" placeholder="Type your answer" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-describedby="promptText">
+          <button class="btn btn-main btn-go" type="submit" id="btnDescend"><span class="go-label">Descend</span> <kbd>Enter</kbd></button>
         </form>
         <p class="err" id="answerErr" role="alert"></p>
         <div class="reveal" id="reveal" aria-live="polite"></div>
@@ -89,8 +97,9 @@
 
       <div class="screen" id="screenResults" hidden>
         <p class="eyebrow" id="resKind">Today's delve</p>
-        <h2 class="res-depth"><span class="odo odo-big" id="resOdo"></span> <span class="res-unit">steps</span></h2>
+        <h2 class="res-depth" id="resDepth" tabindex="-1"><span class="odo odo-big" id="resOdo" aria-hidden="true"></span> <span class="res-unit" aria-hidden="true">steps</span></h2>
         <p class="res-layer" id="resLayer"></p>
+        <ul class="res-sum" id="resSum"></ul>
         <div class="res-body">
           <div class="minimap" id="minimap" aria-hidden="true"></div>
           <ol class="res-list" id="resList"></ol>
@@ -116,18 +125,50 @@
     <div class="slab"><small id="slabSmall">You enter</small><h2 id="slabName"></h2></div>
   </div>
   <div class="toast" id="toast" role="status"></div>
+  <div class="update-bar" id="updateBar" role="status" hidden>
+    <span>A new version of Delve is ready.</span>
+    <button class="btn btn-main btn-small" type="button" id="btnUpdate">Reload</button>
+  </div>
   <div class="sr-only" id="raidAnnounce" aria-live="assertive"></div>
+  <div class="sr-only" id="playAnnounce" aria-live="polite"></div>
 
-  <dialog id="dlgHow">
-    <h2>How to play</h2>
-    <ol class="how">
-      <li>Today's delve has 7 prompts, like "Name a dog breed". Type any answer that fits.</li>
-      <li>You have until the candle burns out: 25 seconds.</li>
-      <li>Rarer answers take you deeper:</li>
-    </ol>
-    <ul class="tier-list" id="tierList"></ul>
-    <p class="muted">Spelling slips are forgiven. There's a new daily delve at midnight, and a dragon sleeps at the bottom. An endless delve keeps asking, in a random order, until you end it.</p>
-    <form method="dialog"><button class="btn btn-main">Got it</button></form>
+  <!-- How to play: three short pages, turned with Next and Back (js/game.js). -->
+  <dialog id="dlgHow" class="how-dlg" aria-labelledby="howTitle">
+    <div class="how-head">
+      <h2 id="howTitle">How to play</h2>
+      <span class="how-count" id="howCount" aria-hidden="true">1 / 3</span>
+    </div>
+    <div class="how-pages" id="howPages" aria-live="polite">
+      <section class="how-page on" aria-labelledby="howP1">
+        <h3 id="howP1">Type an answer</h3>
+        <div class="how-demo" aria-hidden="true">
+          <p class="how-tablet">Name a dog breed</p>
+          <p class="how-typed">Beagle<i></i></p>
+        </div>
+        <p>Every prompt has lots of right answers. Type any one that fits and press <b>Descend</b>. Small spelling slips still count.</p>
+        <p class="how-row"><span class="how-ic" id="howCandle"></span><span>You have <b id="howSecs">25 seconds</b> a prompt, until the candle burns out. An empty candle scores nothing.</span></p>
+      </section>
+      <section class="how-page" aria-labelledby="howP2">
+        <h3 id="howP2">Rarer answers go deeper</h3>
+        <ul class="tier-list" id="tierList"></ul>
+        <p>Your score is how deep you get, in steps. The fewer players who think of your answer, the more steps it's worth.</p>
+        <p class="muted">A wrong answer costs nothing: you just stay where you are. Steps take you down through five layers, from the Cellar to the Deep Vault.</p>
+      </section>
+      <section class="how-page" aria-labelledby="howP3">
+        <h3 id="howP3">Three ways to delve</h3>
+        <ul class="how-modes" id="howModes">
+          <li data-icon="daily"><b>Today's delve</b><span>7 prompts, the same for everyone. One go a day: come back daily to build a streak.</span></li>
+          <li data-icon="endless"><b>Endless delve</b><span>Random prompts with no end. Stop whenever you like; your deepest run is kept.</span></li>
+          <li data-icon="raid"><b>Raid</b><span>2 to 8 friends take turns on one prompt a round. Wrong answers cost hearts; an answer nobody else gave earns a Lone Find bonus.</span></li>
+        </ul>
+      </section>
+    </div>
+    <div class="how-nav">
+      <button class="btn btn-quiet btn-small" type="button" id="howBack">Back</button>
+      <div class="how-dots" id="howDots" aria-hidden="true"><i></i><i></i><i></i></div>
+      <button class="btn btn-main btn-small" type="button" id="howNext" autofocus>Next</button>
+    </div>
+    <form method="dialog" class="how-skip"><button class="link" id="howSkip">Skip</button></form>
   </dialog>
 
   <dialog id="dlgSettings">
@@ -166,16 +207,16 @@
     window.DelveMatch = match;
   </script>
   <script src="js/questions.js"></script>
-  <script src="js/pixel.js"></script>
+  <script src="js/pixel.js?v=2"></script>
   <script src="js/audio.js"></script>
   <script src="js/heroes.js"></script>
   <script src="js/deal.js?v=2"></script>
   <script src="js/scene.js?v=8"></script>
-  <script src="js/viewport.js"></script>
+  <script src="js/viewport.js?v=2"></script>
   <script src="js/config.js"></script>
   <script src="js/online.js?v=6"></script>
   <script src="js/campfire.js?v=2"></script>
-  <script src="js/game.js?v=15"></script>
-  <script src="js/raid.js?v=5"></script>
+  <script src="js/game.js?v=16"></script>
+  <script src="js/raid.js?v=6"></script>
 </body>
 </html>

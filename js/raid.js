@@ -349,7 +349,7 @@
         h('span', { class: 'raid-title tiny' }, 'RAID'),
         h('span', { class: 'field-l', style: 'margin:0' }, 'Room code'),
         h('div', { class: 'code-tiles small', 'aria-label': `Room code ${st.code.split('').join(' ')}` }, st.code.split('').map(c => h('span', { 'aria-hidden': 'true' }, c)))),
-      h('div', { class: 'raid-row' }, h('h2', { class: 'raid-title small' }, `${players.length} / 8 at the fire`),
+      h('div', { class: 'raid-row' }, h('h2', { class: 'raid-title small' }, 'At the fire ', h('span', { class: 'fire-count' }, `${players.length} of 8`)),
         h('button', { class: 'link', type: 'button', onclick: () => share(`Join my Delve Raid with code ${st.code}`, `${location.origin}${location.pathname}?raid=${st.code}`) }, 'Share the code')),
       h('div', { class: 'lives-box' }, h('p', { class: 'field-l', style: 'margin-top:0' }, isHost(st) ? 'Hearts each (you choose)' : 'Hearts each (the host chooses)'), control,
         isHost(st) ? h('p', { class: 'small hint' }, '1 to 10, or unlimited. Fixed once the Raid starts.') : null),
@@ -361,6 +361,13 @@
         h('b', { class: 't-relic' }, 'Lone Find'), ' (an answer nobody else gave) earns a bonus.'),
       h('p', { class: 'raid-offline', hidden: true }, 'Reconnecting…'),
       start,
+      // Who is here, by name (the nameplates over the fire are small on a phone); under Start, so
+      // a full fire doesn't push the button off a phone's screen.
+      h('ul', { class: 'lobby-players', 'aria-label': 'Adventurers at the fire' }, players.map(p => h('li', {
+        class: `${p.playerId === st.you ? 'is-you' : ''}${p.connected === false ? ' away' : ''}` },
+      heroSvg(p.hero, { size: 20, seat: seatsOf(st).get(p.playerId), bust: true }), h('span', { class: 'lp-name' }, p.name),
+      p.playerId === st.hostId ? h('small', {}, 'host') : null, p.playerId === st.you ? h('small', {}, 'you') : null,
+      p.connected === false ? h('small', {}, 'away') : null))),
       h('div', { class: 'foot' }, h('button', { class: 'link', type: 'button', onclick: () => G.leaveDialog('raid') }, 'Leave the room')),
     );
     if (el.hidden) G.show('screenRaidLobby');
@@ -489,7 +496,10 @@
     const list = el.querySelector('.order');
     list.replaceChildren(...order.flatMap((p, i) => [
       h('li', { class: `${p.playerId === turn ? 'now' : ''}${p.out || p.left ? ' gone' : ''}${p.playerId === st.you ? ' is-you' : ''}`,
-        'aria-current': p.playerId === turn ? 'true' : null }, p.name, p.out ? h('span', { class: 'sr-only' }, ' (out)') : null),
+        'aria-current': p.playerId === turn ? 'true' : null }, p.name,
+        p.playerId === st.you ? h('span', { class: 'sr-only' }, ' (you)') : null,
+        p.playerId === turn ? h('span', { class: 'sr-only' }, ' (answering)') : null,
+        p.out ? h('span', { class: 'sr-only' }, ' (out)') : null),
       i < order.length - 1 ? h('li', { class: 'arr', 'aria-hidden': 'true' }, '▸') : h('li', { class: 'arr', 'aria-hidden': 'true' }, '↻'),
     ]));
     // the answer box: only on your turn
