@@ -6,6 +6,14 @@
   <title>Delve</title>
   <meta name="description" content="A daily trivia descent. Rarer answers take you deeper.">
   <meta name="theme-color" content="#14101c">
+  <script>
+    // A newer version of the game taking over this page (sw.js skips waiting), heard from the
+    // first moment: it can come before the game's own scripts have loaded. js/game.js offers a reload.
+    window.DelveUpdate = { ready: false, on: null };
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.addEventListener('controllerchange', () => { DelveUpdate.ready = true; if (DelveUpdate.on) DelveUpdate.on(); });
+    }
+  </script>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">

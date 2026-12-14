@@ -310,9 +310,40 @@
   // A new version, installed in the background (sw.js): offered between runs, never during one.
   let updateReady = false;
   function showUpdate() {
-    const between = !ui.home.hidden || !ui.results.hidden;
-    $('#updateBar').hidden = !(updateReady && between);
+    const bar = $('#updateBar');
+    bar.hidden = !(updateReady && (!ui.home.hidden || !ui.results.hidden));
+    if (!bar.hidden) requestAnimationFrame(placeUpdate);
   }
+  // Over the dungeon, covering nothing on screen: centred on the part of the scene the panel
+  // leaves uncovered (all of it on a phone held upright, the side left of the menu otherwise),
+  // in the first strip of it, top down, clear of the depth, the logo and the menu.
+  function placeUpdate() {
+    const bar = $('#updateBar');
+    if (bar.hidden) return;
+    const s = $('#stage').getBoundingClientRect(), p = $('#panel').getBoundingClientRect(), hud = $('.hud').getBoundingClientRect();
+    const left = s.left, right = p.left > s.left + 40 ? Math.min(s.right, p.left) : s.right;
+    bar.style.left = `${Math.round((left + right) / 2)}px`;
+    bar.style.maxWidth = `${Math.round(right - left - 24)}px`;
+    const screen = document.querySelector('#panel > .screen:not([hidden])');
+    // What is on screen there: the depth, and the shown screen's parts where the panel shows them.
+    const blocks = [...document.querySelectorAll('.hud > *')].map(el => el.getBoundingClientRect())
+      .concat([...(screen ? screen.children : [])].map(el => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: Math.max(r.top, p.top), bottom: Math.min(r.bottom, p.bottom) };
+      }))
+      .filter(r => r.bottom > r.top && r.left < right && r.right > left)
+      .sort((a, b) => a.top - b.top);
+    const h = bar.offsetHeight;
+    let y = Math.max(s.top, 0) + 8;
+    for (const r of blocks) {
+      if (r.top - 8 >= y + h) break;
+      y = Math.max(y, r.bottom + 8);
+    }
+    // No room anywhere: just under the depth.
+    if (y + h > Math.min(s.bottom, innerHeight)) y = Math.max(hud.bottom, s.top) + 8;
+    bar.style.top = `${Math.round(y)}px`;
+  }
+  addEventListener('resize', placeUpdate);
   let toastTimer;
   function toast(msg) {
     ui.toast.textContent = msg;
@@ -408,7 +439,9 @@
     $('#howNext').textContent = last ? 'Got it' : 'Next';
     $('#howSkip').hidden = last;
   }
+  // Opened, by the first visit or from the entrance, it counts as read.
   function openHow() {
+    store.set('seenHow', true);
     howPage(0);
     $('#dlgHow').showModal();
     $('#howNext').focus();
@@ -610,6 +643,10 @@
     const me = run;
     run.phase = 'reveal';
     clearInterval(run.timer);
+    // The prompt is answered: an earlier "Type an answer first" no longer applies, and the
+    // seconds, stopped, no longer warn.
+    ui.err.textContent = '';
+    ui.secs.classList.remove('low');
     const p = run.prompts[run.i];
     markSeen(p, run.pool);
     ui.input.disabled = true;
@@ -1092,14 +1129,26 @@
   applySettings();
   hudOdo.set(0);
   refreshHome();
-  if (!store.get('seenHow', false)) { store.set('seenHow', true); setTimeout(() => { if (!document.querySelector('dialog[open]')) openHow(); }, 700); }
+  // A first visit opens How to play once the page has settled, at the entrance. If another
+  // dialog is open it waits for it to close; away from the entrance (a run or a Raid already
+  // started) it waits for the next visit. Seen only once it has opened (openHow).
+  function firstHow() {
+    if (store.get('seenHow', false) || ui.home.hidden) return;
+    const open = document.querySelector('dialog[open]');
+    if (open) { open.addEventListener('close', () => setTimeout(firstHow, 300), { once: true }); return; }
+    openHow();
+  }
+  if (!store.get('seenHow', false)) setTimeout(firstHow, 700);
 
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
-    // A worker already in charge means this visit has the game as it was cached; one that takes
-    // over from it is a newer version, which a reload shows.
-    const had = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { updateReady = true; showUpdate(); } });
     navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+  // A worker that takes over from one already in charge brings a newer version, which a reload
+  // shows. index.html listens for it from the start; the takeover may have come already.
+  const upd = globalThis.DelveUpdate;
+  if (upd) {
+    upd.on = () => { updateReady = true; showUpdate(); };
+    if (upd.ready) upd.on();
   }
   $('#btnUpdate').addEventListener('click', () => location.reload());
 })();

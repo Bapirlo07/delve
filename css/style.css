@@ -1508,11 +1508,13 @@ dialog .btn { margin-top: 12px; }
   #screenResults .menu-row .btn { min-height: 56px; padding: 8px 10px 10px; font-size: 17px; }
 }
 
-/* A new version is ready (js/game.js): a bar at the top, between runs only. */
+/* A new version is ready, between runs only: js/game.js places it over the scene, under the
+   depth, clear of the menu (these are its places before it is measured). */
 .update-bar {
-  position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; z-index: 45; transform: translateX(-50%);
+  position: fixed; top: calc(80px + env(safe-area-inset-top)); left: 50%; z-index: 45; transform: translateX(-50%);
   display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100vw - 24px);
   padding: 6px 6px 6px 14px; background: var(--stone-3); font-size: 15px; --b: var(--amber);
   box-shadow: 0 -3px 0 0 var(--b), 0 3px 0 0 var(--b), -3px 0 0 0 var(--b), 3px 0 0 0 var(--b);
 }
-.update-bar .btn { width: auto; min-height: 44px; margin: 0; }
+.update-bar span { line-height: 1.2; }
+.update-bar .btn { flex: none; width: auto; min-height: 44px; margin: 0; }
