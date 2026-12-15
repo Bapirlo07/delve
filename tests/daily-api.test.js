@@ -310,25 +310,20 @@ Deno.test('a day that was never played has no rarest answers to show', async () 
   assertEquals((await call(s, { action: 'rarest', day: '2020-01-01' })).body.error.code, 'not_found');
 });
 
-Deno.test('the old reveal comes back only when the setting says exactly so', async () => {
+Deno.test('no setting brings the rarest answers forward: the hold is the only behaviour', async () => {
   const s = await setup();
   const { body: t } = await call(s, { action: 'today' });
-  const relic = (await answersOf(s.db, t.prompts[0].questionId)).find(a => a.provisional_tier === 3);
-  const setTo = v => s.db.query(`update scoring_config set value = jsonb_set(value, '{reveal_finds}', $1::jsonb) where key = 'daily'`, [JSON.stringify(v)]);
-  for (const v of ['IMMEDIATE', ' immediate', 'now', true, 1, null, 'after_close']) {
-    await setTo(v);
-    const r = await call(s, { action: 'submit', challengeId: t.challengeId, questionId: t.prompts[0].questionId, answer: relic.canonical });
-    assertEquals([r.body.finds, r.body.findsLater], [[], true], JSON.stringify(v));
+  // Whatever the daily settings hold, even the value the earlier switch used, answers wait.
+  for (const v of ['immediate', 'IMMEDIATE', true, 1, null]) {
+    await s.db.query(`update scoring_config set value = jsonb_set(value, '{reveal_finds}', $1::jsonb) where key = 'daily'`, [JSON.stringify(v)]);
+    for (const p of t.prompts.slice(0, 2)) {
+      const relic = (await answersOf(s.db, p.questionId)).find(a => a.provisional_tier === 3);
+      const r = await call(s, { action: 'submit', challengeId: t.challengeId, questionId: p.questionId, answer: relic.canonical });
+      assertEquals([r.status, r.body.finds, r.body.findsLater], [200, [], true], JSON.stringify(v));
+      assertEquals(await otherAnswersIn(s.db, r.body, p.questionId, relic.canonical), []);
+    }
+    assertEquals((await call(s, { action: 'rarest', day: s.today })).body.error.code, 'not_over');
   }
-  await setTo('immediate');
-  const r = await call(s, { action: 'submit', challengeId: t.challengeId, questionId: t.prompts[1].questionId, answer: 'x' });
-  assert(r.body.finds.length > 0 && r.body.finds.length <= 3);
-  assert(r.body.finds.every(f => f.tier >= 2 && Object.keys(f).sort().join() === 'answer,tier'), 'answer ids stay on the server');
-  assertEquals(r.body.findsLater, undefined);
-  // Even then, the player's own answer is not shown back as a rarest find.
-  const own = await call(s, { action: 'submit', challengeId: t.challengeId, questionId: t.prompts[2].questionId,
-    answer: (await answersOf(s.db, t.prompts[2].questionId)).find(a => a.provisional_tier === 3).canonical });
-  assert(!own.body.finds.some(f => f.answer === own.body.result.display));
 });
 
 Deno.test('asking for a closed day counts toward the daily request limit', async () => {

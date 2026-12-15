@@ -32,8 +32,8 @@
 // server's challenge day (the UTC date, shifted by 'daily'.reset_utc_hour: engine/scheduler.js
 // currentDay) has moved past it; that is also when `submit` stops taking answers for it
 // (engine/validate.js). Only the server's clock decides: no time or day the game sends can bring
-// it forward. Setting 'daily'.reveal_finds to exactly 'immediate' brings back the old reveal with
-// every answer; anything else, or no setting, keeps them for after the day.
+// it forward, and no setting turns this off. Going back to the earlier behaviour means deploying
+// the earlier version of this function (docs/api.md, Daily function).
 
 import { currentDay, getDailyChallenge, addDays } from './scheduler.js';
 import { submitAnswer, ValidationError } from './validate.js';
@@ -72,21 +72,14 @@ async function answered(db, challengeId, playerId) {
 const isDay = v => typeof v === 'string' && DAY.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`))
   && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
 
-// When the day's rarest answers are shown: 'immediate' (with every answer, as before) only when
-// the setting says exactly that; otherwise 'after_close'.
-async function revealMode(db) {
-  const { rows: [r] } = await db.query(`select value->>'reveal_finds' as mode from scoring_config where key = 'daily'`);
-  return r?.mode === 'immediate' ? 'immediate' : 'after_close';
-}
-
-// Up to three of the rarest answers in the day's locked scoring (Relic first, then Gold), not the
-// player's own (skipAnswerId, when given). The same three for everyone that day, in a fixed
-// order. Each comes with its answer id, which stays on the server.
-async function rarestFinds(db, challengeId, questionId, skipAnswerId = null) {
+// Up to three of the rarest answers in the day's locked scoring: three Relics when it has that
+// many, otherwise drawn from its Relics and Golds. The same three for everyone, in a fixed order.
+// Each comes with its answer id, which stays on the server.
+async function rarestFinds(db, challengeId, questionId) {
   const { rows: [dq] } = await db.query(
     'select scoring from daily_challenge_questions where challenge_id = $1 and question_id = $2', [challengeId, questionId]);
   const tiers = dq?.scoring?.tiers || {};
-  const pick = t => Object.entries(tiers).filter(([id, tier]) => tier === t && Number(id) !== Number(skipAnswerId)).map(([id]) => Number(id));
+  const pick = t => Object.entries(tiers).filter(([, tier]) => tier === t).map(([id]) => Number(id));
   let ids = pick(3);
   let tier = 3;
   if (ids.length < 3) { ids = ids.concat(pick(2)); tier = 2; }
@@ -163,17 +156,15 @@ export async function handleDaily(db, playerId, body) {
       let result;
       if (r.outcome === 'duplicate') {
         const { rows: [first] } = await db.query(
-          `select s.raw_text, s.outcome::text, s.tier, s.points, s.answer_id, a.canonical from player_submissions s
+          `select s.raw_text, s.outcome::text, s.tier, s.points, a.canonical from player_submissions s
              left join accepted_answers a on a.id = s.answer_id where s.id = $1`, [r.submissionId]);
-        result = { outcome: first.outcome, tier: first.tier, points: first.points, display: first.canonical || first.raw_text, answerId: first.answer_id, repeated: true };
+        result = { outcome: first.outcome, tier: first.tier, points: first.points, display: first.canonical || first.raw_text, repeated: true };
       } else {
-        result = { outcome: r.outcome, tier: r.tier ?? null, points: r.points, display: r.display ?? null, answerId: r.answerId, repeated: false };
+        result = { outcome: r.outcome, tier: r.tier ?? null, points: r.points, display: r.display ?? null, repeated: false };
       }
-      // The answer was taken, so the day was open: its rarest answers wait until it is over.
-      const immediate = await revealMode(db) === 'immediate';
-      const finds = immediate ? (await rarestFinds(db, challengeId, questionId, result.answerId)).map(({ answer, tier }) => ({ answer, tier })) : [];
-      delete result.answerId;
-      return { status: 200, body: immediate ? { result, finds } : { result, finds, findsLater: true } };
+      // The answer was taken, so the day was open: its rarest answers wait until it is over
+      // (`rarest`). `finds` stays, empty, for games from before this change, which read it.
+      return { status: 200, body: { result, finds: [], findsLater: true } };
     }
 
     if (body.action === 'rarest') {
