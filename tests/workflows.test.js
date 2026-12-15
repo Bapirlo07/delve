@@ -2,7 +2,7 @@
 // is public, so nothing a workflow uploads, commits, logs or deploys may be a readable backup.
 // The real workflows must pass, and deliberately broken copies of them must each be caught.
 import { assert, assertEquals } from '@std/assert';
-import { BACKUP_WORKFLOW, policyProblems } from './helpers/workflow-policy.js';
+import { BACKUP_WORKFLOW, CHECKS_WORKFLOW, policyProblems } from './helpers/workflow-policy.js';
 
 const ROOT = new URL('../', import.meta.url);
 const DIR = new URL('.github/workflows/', ROOT);
@@ -27,6 +27,7 @@ function swap(source, from, to) {
 const changed = (name, newText) => files.filter(f => f.name !== name).concat({ name, text: newText });
 const changedBackup = fn => changed(BACKUP_WORKFLOW, fn(text(BACKUP_WORKFLOW)));
 const added = (name, newText) => files.concat({ name, text: newText });
+const changedChecks = fn => changed(CHECKS_WORKFLOW, fn(text(CHECKS_WORKFLOW)));
 
 Deno.test('the workflows break none of the publishing rules', () => {
   assertEquals(policyProblems(files, gitignore), []);
@@ -171,6 +172,39 @@ jobs:
     changedBackup(t => swap(t, '          ok=false\n          for k in $RECIPIENTS; do\n', '          ok=true\n          for k in $RECIPIENTS; do\n')), 'every word'],
   ['backing up without a key', () =>
     changedBackup(t => swap(t, "      - name: Install age\n        if: steps.check.outputs.ready == 'true'\n", '      - name: Install age\n')), 'without a key'],
+
+  // The safety checks main requires: weakened, skipped or given secrets.
+  ['the checks missing', () => files.filter(f => f.name !== CHECKS_WORKFLOW), 'missing'],
+  ['the checks on pull_request_target', () => changedChecks(t => swap(t, '  pull_request:\n', '  pull_request_target:\n')), 'pull_request_target'],
+  ['another workflow on pull_request_target', () =>
+    changed('daily-questions.yml', swap(text('daily-questions.yml'), '  workflow_dispatch:\n', '  pull_request_target:\n  workflow_dispatch:\n')), 'pull_request_target'],
+  ['the checks only for some pull requests', () =>
+    changedChecks(t => swap(t, '  pull_request:\n', "  pull_request:\n    paths: ['engine/**']\n")), 'every pull request'],
+  ['the checks with write access', () => changedChecks(t => swap(t, 'permissions:\n  contents: read\n', 'permissions:\n  contents: write\n')), 'permissions'],
+  ['the checks reading a secret', () =>
+    changedChecks(t => swap(t, '        run: deno task backup-drill\n', '        run: deno task backup-drill\n        env:\n          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}\n')), 'secrets'],
+  ['the token left on the runner', () => changedChecks(t => swap(t, '        with:\n          persist-credentials: false\n', '')), 'persist-credentials'],
+  ['an action pinned only by its tag', () => changedChecks(t => t.replace(/denoland\/setup-deno@[0-9a-f]{40}/, 'denoland/setup-deno@v2')), 'pinned'],
+  ['the drill left out', () => changedChecks(t => swap(t, '      - name: Encrypted backup drill\n        run: deno task backup-drill\n', '')), 'drill'],
+  ['a test file left out', () => changedChecks(t => swap(t, 'tests/workflows.test.js tests/restore-target.test.js', 'tests/workflows.test.js')), 'restore-target'],
+  ['tests filtered', () => changedChecks(t => swap(t, 'deno test --allow-read', 'deno test --filter workflows --allow-read')), 'skips'],
+  ['a failure hidden with ||', () => changedChecks(t => swap(t, 'run: deno task backup-drill\n', 'run: deno task backup-drill || true\n')), 'hide a failure'],
+  ['a step that may fail', () =>
+    changedChecks(t => swap(t, '      - name: Encrypted backup drill\n', '      - name: Encrypted backup drill\n        continue-on-error: true\n')), 'continue-on-error'],
+  ['a step that can be skipped', () =>
+    changedChecks(t => swap(t, '      - name: Encrypted backup drill\n', '      - name: Encrypted backup drill\n        if: false\n')), 'skipped'],
+  ['the job renamed away from the required check', () => changedChecks(t => swap(t, '    name: Backup safety checks\n', '    name: Safety\n')), 'requires'],
+  ['the drill run from another workflow', () =>
+    changed('daily-questions.yml', swap(text('daily-questions.yml'), '            deno task schedule-daily $REBUILD\n', '            deno task schedule-daily $REBUILD\n            deno task backup-drill\n')), 'backup tool'],
+  ['a restore in a workflow', () => added('restore.yml', `on: workflow_dispatch
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo restoring
+        env:
+          RESTORE_DB_URL: \${{ secrets.SUPABASE_DB_URL }}
+`), 'RESTORE_DB_URL'],
 ];
 
 for (const [what, make, word] of CASES) {

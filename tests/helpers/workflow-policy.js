@@ -9,7 +9,10 @@
 //   release or commit without this check being changed on purpose;
 // - nothing adds ignored files to git, and backups/ stays ignored;
 // - the backup workflow reads its key from a secret (masked in logs), masks every word of it, and
-//   never traces its shell.
+//   never traces its shell;
+// - no workflow restores a backup, or runs pull requests' code with `pull_request_target`;
+// - the safety checks run on every pull request (they are required before merging into main),
+//   read-only and without secrets, and nothing in them can be skipped or have its failure ignored.
 //
 // policyProblems() lists every rule a set of workflows breaks. Each step is read from the parsed
 // YAML, however it is written (`- id:`, `- if:`, `- name:` …), and every path of a step is checked.
@@ -18,6 +21,12 @@ import { parse } from '@std/yaml';
 
 export const BACKUP_WORKFLOW = 'backup.yml';
 export const BACKUP_UPLOAD = 'encrypted-backup/delve-content.json.age';
+export const CHECKS_WORKFLOW = 'backup-checks.yml';
+// The name main's ruleset requires to pass: renaming the job would leave it waiting for ever.
+export const CHECK_NAME = 'Backup safety checks';
+// What the checks must run, each in full.
+const CHECK_TESTS = ['tests/workflows.test.js', 'tests/restore-target.test.js', 'tests/backup.test.js'];
+const DRILL = 'deno task backup-drill';
 
 // Actions that publish nothing: they fetch the code or install tools.
 const SAFE_ACTIONS = new Set(['actions/checkout', 'denoland/setup-deno', 'actions/setup-node']);
@@ -57,6 +66,12 @@ export function policyProblems(files, gitignore) {
       continue;
     }
     const isBackup = name === BACKUP_WORKFLOW;
+    const isChecks = name === CHECKS_WORKFLOW;
+    const on = wf.on ?? wf[true];
+    if (triggersOf(on).includes('pull_request_target')) {
+      add(name, 'runs on pull_request_target, which gives pull requests\' code the secrets and write access');
+    }
+    if (/\bRESTORE_DB_URL\b/.test(text)) add(name, 'restores a backup (RESTORE_DB_URL); restores are only done by hand, into a scratch project');
     for (const [jobId, job] of Object.entries(wf.jobs)) {
       const where = `${name} › ${jobId}`;
       if (job?.uses) add(where, `calls another workflow (${job.uses}), which these checks can't see into`);
@@ -80,7 +95,9 @@ export function policyProblems(files, gitignore) {
           }
         }
         const run = typeof step.run === 'string' ? step.run : '';
-        if (BACKUP_TOOL.test(run) && !(isBackup && step.id === 'backup')) add(at, 'runs the backup tool; only the backup step of backup.yml may');
+        if (BACKUP_TOOL.test(run) && !(isBackup && step.id === 'backup') && !(isChecks && run.trim() === DRILL)) {
+          add(at, 'runs the backup tool; only the backup step of backup.yml may (and the checks, the drill)');
+        }
         if (WIDE_GIT_ADD.test(run)) add(at, 'adds files to git by force, all at once, or from backups/');
         if (isBackup) {
           if (SENDS.test(run)) add(at, 'sends something off the runner; the backup workflow may only upload its encrypted file');
@@ -91,13 +108,66 @@ export function policyProblems(files, gitignore) {
       }
     }
     if (isBackup) backupProblems(wf, text, add);
+    if (isChecks) checksProblems(wf, text, add);
   }
 
   if (!files.some(f => f.name === BACKUP_WORKFLOW)) problems.push(`${BACKUP_WORKFLOW} is missing`);
+  if (!files.some(f => f.name === CHECKS_WORKFLOW)) problems.push(`${CHECKS_WORKFLOW} is missing; main requires its check before merging`);
   const ignore = gitignore.split('\n').map(l => l.trim());
   if (!ignore.includes('backups/')) problems.push('.gitignore: backups/ must be ignored (hand-made and decrypted backups go there)');
   if (ignore.some(l => /^!\/?backups/.test(l))) problems.push('.gitignore: part of backups/ is un-ignored');
   return problems;
+}
+
+const triggersOf = on => typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on || {});
+
+// The safety checks' own shape: on every pull request, read-only, no secrets, every test run in
+// full, and no way for a failure to pass. Main's ruleset requires the job by its name.
+function checksProblems(wf, text, add) {
+  const name = CHECKS_WORKFLOW;
+  const code = text.split('\n').filter(l => !/^\s*#/.test(l)).join('\n');
+  const on = wf.on ?? wf[true];
+  const triggers = triggersOf(on);
+  if (!triggers.includes('pull_request')) add(name, 'must run on every pull request');
+  for (const t of triggers) {
+    if (!['pull_request', 'workflow_dispatch'].includes(t)) add(name, `runs on ${t}; it runs on pull requests (and by hand) only`);
+  }
+  if (on && typeof on === 'object' && !Array.isArray(on) && on.pull_request) {
+    add(name, 'filters which pull requests it runs on; it must run on every pull request, or the required check waits for ever');
+  }
+  if (JSON.stringify(wf.permissions) !== JSON.stringify({ contents: 'read' })) add(name, 'needs exactly `permissions: contents: read`');
+  if (/\bsecrets\b/.test(code)) add(name, 'reads secrets; the checks need none, and a pull request\'s code runs here');
+  if (wf.env || wf.defaults) add(name, 'sets workflow-wide env or defaults');
+
+  const jobs = Object.values(wf.jobs);
+  if (jobs.length !== 1) add(name, 'should have exactly one job');
+  const job = jobs[0] || {};
+  if (job.name !== CHECK_NAME) add(name, `the job must be named "${CHECK_NAME}", the check main requires`);
+  if (job.permissions !== undefined) add(name, 'sets job permissions; only `contents: read` at the top is allowed');
+  if (job.if !== undefined || job.strategy || job.env || job.defaults || job.container || job.services) {
+    add(name, 'sets a job condition, matrix, env, defaults, container or services');
+  }
+  if (job['continue-on-error'] !== undefined) add(name, 'the job has continue-on-error, so a failure would pass');
+
+  const steps = job.steps || [];
+  const runs = steps.map(s => String(s.run || '').trim());
+  for (const [i, s] of steps.entries()) {
+    const at = label(s, i);
+    if (s.uses && !/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/.test(String(s.uses))) add(name, `${at} uses ${s.uses}; actions here are pinned to a full commit`);
+    if (s.if !== undefined) add(name, `${at} has a condition, so it could be skipped`);
+    if (s['continue-on-error'] !== undefined) add(name, `${at} has continue-on-error, so a failure would pass`);
+    if (s.shell) add(name, `${at} sets its own shell; the default stops at the first failure`);
+    if (s.env) add(name, `${at} sets env; the checks need none`);
+    if (/\|\||\bset\s+\+e\b|\bexit\s+0\b|\btrue\s*$/m.test(runs[i])) add(name, `${at} could hide a failure: ${runs[i]}`);
+    if (/--(?:filter|ignore|no-run|permit-no-files)\b/.test(runs[i])) add(name, `${at} filters or skips tests`);
+    if (SENDS.test(runs[i])) add(name, `${at} sends something off the runner`);
+  }
+  const checkout = steps.find(s => String(s.uses || '').split('@')[0] === 'actions/checkout');
+  if (checkout?.with?.['persist-credentials'] !== false) add(name, 'checkout must set `persist-credentials: false`, leaving no token on the runner');
+  for (const file of CHECK_TESTS) {
+    if (!runs.some(r => /^deno test\b/.test(r) && r.split(/\s+/).includes(file))) add(name, `doesn't run ${file}`);
+  }
+  if (!runs.includes(DRILL)) add(name, `doesn't run the encrypted backup drill (${DRILL})`);
 }
 
 // The backup workflow's own shape: a key check first, the backup encrypted and checked outside
@@ -106,9 +176,7 @@ function backupProblems(wf, text, add) {
   const name = BACKUP_WORKFLOW;
   const code = text.split('\n').filter(l => !/^\s*#/.test(l)).join('\n');
 
-  const on = wf.on ?? wf[true];
-  const triggers = typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on || {});
-  for (const t of triggers) {
+  for (const t of triggersOf(wf.on ?? wf[true])) {
     if (!['schedule', 'workflow_dispatch'].includes(t)) add(name, `runs on ${t}; it may only run on its schedule or by hand`);
   }
   if (JSON.stringify(wf.permissions) !== JSON.stringify({ contents: 'read' })) {

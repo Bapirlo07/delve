@@ -6,12 +6,18 @@
 // `deno task backup` there backs up the seed (`--local`), never real data. Keys are temporary,
 // made for each test and shredded afterwards. Decrypted files go to backups/restore/ through
 // `deno task backup-decrypt`, as the docs say, and are removed when each test ends.
+// Restores go through the real `deno task backup --restore` into in-memory databases served on
+// 127.0.0.1, given only through RESTORE_DB_URL; one of them stands in for the live game, to show
+// the restore refuses it.
 
 import { assert, assertEquals, assertFalse, assertThrows } from '@std/assert';
 import { parse } from '@std/yaml';
 import { PGLiteSocketServer } from 'npm:@electric-sql/pglite-socket@0.3.1';
 import { createLocalDb } from '../tools/local-db.js';
 import { createBackup } from '../engine/backup.js';
+import { currentDay, scheduleDay } from '../engine/scheduler.js';
+import { submitAnswer } from '../engine/validate.js';
+import { liveProjectRef } from '../tools/restore-target.js';
 import { BACKUP_UPLOAD } from './helpers/workflow-policy.js';
 
 const CAN_RUN = ['run', 'write'].every(name => Deno.permissions.querySync({ name }).state === 'granted');
@@ -138,6 +144,27 @@ const DB = { SUPABASE_DB_URL: 'postgres://drill.invalid/none' };
 const decrypt = (file, key, env = {}) =>
   exec(Deno.execPath(), ['task', '--quiet', '--config', `${ROOT}/deno.json`, 'backup-decrypt', file, key], { env });
 const git = (...args) => exec('git', ['-C', ROOT, ...args]);
+// The real restore command, with only the database addresses given here (none from the shell
+// running the drill), so each case tests exactly what it says.
+function restoreWith(file, env, extra = []) {
+  const keep = Object.fromEntries(['PATH', 'HOME', 'DENO_DIR', 'XDG_CACHE_HOME'].flatMap(k => Deno.env.get(k) ? [[k, Deno.env.get(k)]] : []));
+  return exec(Deno.execPath(), ['task', '--quiet', '--config', `${ROOT}/deno.json`, 'backup', ...extra, '--restore', file], { env: { ...keep, ...env }, clear: true });
+}
+// An in-memory database served on 127.0.0.1, as a restore would reach a real one.
+async function serve(db) {
+  const server = new PGLiteSocketServer({ db, port: 0, host: '127.0.0.1' });
+  await server.start();
+  const port = server.server?.address?.()?.port ?? server.port;
+  return { server, url: (user = 'postgres') => `postgres://${user}:drill-password@127.0.0.1:${port}/postgres` };
+}
+// Every row of every table, to show a refused restore changed nothing.
+async function everything(db) {
+  const { rows } = await db.query(`select n.nspname || '.' || c.relname as t from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where c.relkind = 'r' and n.nspname in ('public', 'auth') order by 1`);
+  const out = {};
+  for (const { t } of rows) out[t] = (await db.query(`select * from ${t} order by 1`)).rows;
+  return JSON.stringify(out);
+}
 // Files in backups/restore/ whose names start with this test's tag, partial ones included.
 const leftovers = async tag => (await files(RESTORE).catch(() => [])).filter(f => f.startsWith(tag));
 async function removeLeftovers(tag) {
@@ -214,17 +241,16 @@ drill('a backup is encrypted, only ciphertext would be uploaded, and it decrypts
     assert(add.code !== 0 && /ignored/.test(add.log), add.log);
     assertEquals((await git('status', '--porcelain', '--untracked-files=all')).out, before, 'git sees nothing new');
 
-    // Restore it with the real command into an empty database, served over a socket.
+    // Restore it with the real command into a fresh project's database (migrations only), given
+    // as RESTORE_DB_URL the way the docs say.
     const db = await createLocalDb();
-    const server = new PGLiteSocketServer({ db, port: 0, host: '127.0.0.1' });
-    await server.start();
-    const port = server.server?.address?.()?.port ?? server.port;
+    const { server, url } = await serve(db);
     try {
       assertEquals((await db.query('select count(*)::int n from questions')).rows[0].n, 0, 'the database starts empty');
-      const r = await exec(Deno.execPath(), ['task', '--quiet', '--config', `${ROOT}/deno.json`, 'backup', '--restore', restored], {
-        env: { SUPABASE_DB_URL: `postgres://postgres@127.0.0.1:${port}/postgres` },
-      });
+      const r = await restoreWith(restored, { RESTORE_DB_URL: url() });
       assertEquals(r.code, 0, r.log);
+      assert(r.log.includes('Restored from'), r.log);
+      assertFalse(r.log.includes('drill-password'), 'the address was printed');
     } finally {
       await server.stop();
     }
@@ -437,6 +463,56 @@ drill('decryption refuses a restore folder git would not ignore', async () => {
     const ok = await run();
     assertEquals(ok.code, 0, ok.log);
     assertEquals(await files(`${repo}/backups`), ['restore/small.json']);
+  } finally {
+    await cleanUp(s);
+  }
+});
+
+drill('the restore command refuses the live project, SUPABASE_DB_URL\'s database and any database in use', async () => {
+  const s = await sandbox();
+  try {
+    // A backup of the seed, and a database standing in for the live game: questions, today's
+    // challenge, a player who answered, a signed-up user, and its own settings.
+    const seed = await Deno.readTextFile(`${ROOT}/supabase/seed.sql`);
+    const src = await createLocalDb();
+    await src.exec(seed);
+    const file = `${s.keep}/backup.json`;
+    await Deno.writeTextFile(file, JSON.stringify(await createBackup(src)));
+    await src.close();
+    const live = await createLocalDb();
+    await live.exec(seed);
+    await scheduleDay(live, await currentDay(live));
+    const { rows: [q] } = await live.query(`select id from questions where status in ('approved', 'published') limit 1`);
+    await submitAnswer(live, { questionId: q.id, playerId: crypto.randomUUID(), context: 'practice', raw: 'something' });
+    await live.query('insert into auth.users (id) values ($1)', [crypto.randomUUID()]);
+    await live.query(`update scoring_config set value = value || '{"cooldown_days": 5}' where key = 'daily'`);
+    const before = await everything(live);
+
+    const ref = liveProjectRef(await Deno.readTextFile(`${ROOT}/js/config.js`));
+    assert(ref, 'js/config.js names the live project');
+    const { server, url } = await serve(live);
+    try {
+      const cases = [
+        ['only SUPABASE_DB_URL set, as for backups', { SUPABASE_DB_URL: url() }, [], /Set RESTORE_DB_URL/],
+        ['RESTORE_DB_URL the same as SUPABASE_DB_URL', { SUPABASE_DB_URL: url(), RESTORE_DB_URL: url() }, [], /same database as SUPABASE_DB_URL/],
+        // The live project's pooler address, pointed here: refused before connecting.
+        ['the live project\'s address', { RESTORE_DB_URL: url(`postgres.${ref}`) }, [], /live project/],
+        ['a database in use', { RESTORE_DB_URL: url() }, [], /already holds data \(.*questions/],
+        ['--local', { RESTORE_DB_URL: url() }, ['--local'], /--local is for dry-run backups/],
+      ];
+      for (const [what, env, extra, why] of cases) {
+        const r = await restoreWith(file, env, extra);
+        assertEquals(r.code, 1, `${what}: ${r.log}`);
+        assert(why.test(r.log), `${what}: ${r.log}`);
+        assert(/nothing was restored/i.test(r.log), `${what}: ${r.log}`);
+        assertFalse(r.log.includes('drill-password'), `${what}: the address was printed`);
+        assertFalse(r.log.includes('Restored from'), what);
+      }
+    } finally {
+      await server.stop();
+    }
+    assertEquals(await everything(live), before, 'the stand-in for the live game is exactly as it was');
+    await live.close();
   } finally {
     await cleanUp(s);
   }

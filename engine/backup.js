@@ -11,9 +11,10 @@
 // Who created and approved each question, and editors' notes, are blanked for the same reason.
 //
 // restoreBackup() loads a backup into a database with the schema but no content (a fresh
-// project after `supabase db push`). Rows that already exist are left alone, so running it twice
-// changes nothing, except settings, which always take the backed-up values (the migrations
-// insert defaults that would otherwise win).
+// project after `supabase db push`), and refuses any other: one that holds questions, players or
+// anything else the migrations don't put there (see dataInTheWay). Restoring over a game in use
+// would overwrite its settings and bring back rows deleted since the backup. Settings always take
+// the backed-up values (the migrations insert defaults that would otherwise win).
 
 export const BACKUP_VERSION = 1;
 
@@ -51,11 +52,43 @@ export async function createBackup(db) {
   };
 }
 
+// The only tables a fresh project has rows in: its migrations add the categories and the default
+// settings. tests/backup.test.js checks this against the real migrations.
+export const FILLED_BY_MIGRATIONS = ['categories', 'scoring_config'];
+
+// Which tables hold rows a fresh project wouldn't have: every table of the game's own (questions,
+// players, answers, Raids …) other than those the migrations fill, and Supabase's user accounts.
+// Only their names are returned, never what they hold.
+export async function dataInTheWay(db) {
+  const { rows } = await db.query(`select n.nspname as schema, c.relname as name from pg_class c
+      join pg_namespace n on n.oid = c.relnamespace
+     where c.relkind in ('r', 'p') and (n.nspname = 'public' or (n.nspname = 'auth' and c.relname = 'users'))
+     order by n.nspname desc, c.relname`);
+  const found = [];
+  for (const { schema, name } of rows) {
+    if (schema === 'public' && FILLED_BY_MIGRATIONS.includes(name)) continue;
+    const table = `"${schema}"."${name.replaceAll('"', '""')}"`;
+    if (schema === 'auth') {
+      const { rows: [can] } = await db.query(`select has_table_privilege('auth.users', 'select') as ok`);
+      if (!can.ok) continue;
+    }
+    const { rows: [r] } = await db.query(`select exists (select 1 from ${table}) as used`);
+    if (r.used) found.push(schema === 'public' ? name : `${schema}.${name}`);
+  }
+  return found;
+}
+
 export async function restoreBackup(db, backup) {
   if (!backup || backup.version !== BACKUP_VERSION || typeof backup.tables !== 'object') {
     throw new Error(`Not a Delve backup (version ${BACKUP_VERSION} expected)`);
   }
   return db.transaction(async tx => {
+    // Never over a database in use (the live game, or anything else with data in it).
+    const inUse = await dataInTheWay(tx);
+    if (inUse.length) {
+      throw new Error(`This database already holds data (${inUse.join(', ')}), so nothing was restored. ` +
+        'A backup only goes into a fresh project: create one, run `npx supabase db push` on it and restore there');
+    }
     // Questions point at categories by id, so the categories here must have the same ids.
     const { rows: here } = await tx.query('select id, slug from categories');
     const byId = new Map(here.map(c => [Number(c.id), c.slug]));

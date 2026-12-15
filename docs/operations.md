@@ -45,7 +45,9 @@ What keeps it fast:
 
 The repository is public, and anyone signed in to GitHub can download a public repository's workflow artifacts and read its run logs. So the backup is encrypted with [age](https://age-encryption.org) on the runner, and only the encrypted file (`delve-content.json.age`) is uploaded; the readable file is written outside the workspace and always removed. Opening the backup needs the private key, which is kept offline and never given to GitHub. Without a valid public key the Action backs nothing up and fails, so you notice.
 
-The public key is kept in the `BACKUP_AGE_RECIPIENT` **secret**, not a variable: GitHub prints the variables a step reads in the run's public log and masks only secrets, so a private key stored there by mistake would be public. If the secret holds a private key, the Action refuses it without printing it. `tests/workflows.test.js` checks that no workflow can upload, commit, deploy or log a readable backup, and `deno task backup-drill` runs the real encryption and restore end to end (see [testing.md](testing.md)).
+The public key is kept in the `BACKUP_AGE_RECIPIENT` **secret**, not a variable: GitHub prints the variables a step reads in the run's public log and masks only secrets, so a private key stored there by mistake would be public. If the secret holds a private key, the Action refuses it without printing it.
+
+**The safety checks.** The **Backup safety checks** Action (`.github/workflows/backup-checks.yml`) runs on every pull request, with read-only access and no secrets. It uses `pull_request`, so a fork's pull request gets neither. It runs the workflow rules (`tests/workflows.test.js`: no workflow can upload, commit, deploy or log a readable backup, and this check can't be weakened or skipped), the restore's refusals (`tests/restore-target.test.js`, `tests/backup.test.js`) and `deno task backup-drill`, which installs age and runs the real encryption, decryption and restore with throwaway keys on the seed questions (see [testing.md](testing.md)). A pull request runs its own copy of the workflow and tests, so the check catches mistakes; a pull request that changes them still needs reading. A check that main's ruleset requires applies to every update of `main`, the Daily questions job's direct push included, so requiring it means that job must be able to bypass it.
 
 Setting up the key, once, on your own computer (install age first: `sudo pacman -S age`, `sudo apt install age` or `brew install age`):
 
@@ -67,11 +69,14 @@ The second line stores only the public key (`age1…`), so the private key is ne
 ```bash
 gh run download <run-id> --repo <owner>/<repo> --name delve-content-<run-id> --dir backups/restore
 deno task backup-decrypt backups/restore/delve-content.json.age ~/delve-backup-key.txt
-deno task backup --restore backups/restore/delve-content.json   # with SUPABASE_DB_URL set to the new project's database
+npx supabase db push --db-url '<scratch project database address>'
+RESTORE_DB_URL='<scratch project database address>' deno task backup --restore backups/restore/delve-content.json
 rm backups/restore/delve-content.json
 ```
 
-Restore into a fresh project: create it, run `npx supabase db push`, then the restore above. Restoring twice adds nothing; settings take the backed-up values. Everything comes back as it was, except that restored questions and settings show the restore as their last update, and the categories keep the ones the new project made. If the project's categories are numbered differently from the backup's, the restore stops without changing anything, so questions can't end up in the wrong category.
+Restore only into a fresh scratch project, never the live one. Create a new Supabase project and copy its database address (**Connect** › connection string, with its password). The third line applies the migrations to it without linking this checkout to it, and the fourth restores into it. Give the address on each line as shown, not by exporting it, and start those lines with a space so the shell keeps the password out of its history (fish does this always, bash with `HISTCONTROL=ignorespace`, zsh with `setopt HIST_IGNORE_SPACE`).
+
+The restore never reads `SUPABASE_DB_URL`. It refuses to start without `RESTORE_DB_URL`, and refuses an address of the live project (the one in `js/config.js`) or the database `SUPABASE_DB_URL` names. Once connected, it refuses any database that holds more than the migrations put there: questions, challenges, players, answers, Raids, signed-up users and so on. It names only the tables in the way, and changes nothing. So it can't overwrite the live game's settings or bring back rows deleted since the backup, and running it twice is refused the second time. Everything comes back as it was, except that restored questions and settings show the restore as their last update, and the categories keep the ones the new project made. If the project's categories are numbered differently from the backup's, the restore stops without changing anything, so questions can't end up in the wrong category.
 
 ```bash
 deno task backup                          # back up now, unencrypted, to backups/ (ignored by git; needs SUPABASE_DB_URL)
@@ -82,7 +87,7 @@ deno task backup --local                  # a dry run on the starting questions
 
 ```bash
 pg_dump "<connection string>" --format=custom --no-owner --file backups/delve-full-$(date +%F).dump
-pg_restore --no-owner --dbname "<new connection string>" backups/delve-full-<date>.dump
+pg_restore --no-owner --dbname "<new project's connection string, never the live one>" backups/delve-full-<date>.dump
 ```
 
 ## Scheduled jobs

@@ -5,7 +5,8 @@
 //
 //   deno task backup-decrypt <file.json.age> <private key file>
 //
-// Then `deno task backup --restore backups/restore/<file>.json`, and delete the readable file.
+// Then `RESTORE_DB_URL='<scratch project>' deno task backup --restore backups/restore/<file>.json`,
+// and delete the readable file.
 //
 // It refuses, and writes nothing, if git doesn't ignore the folder, if the key file is inside this
 // checkout, if the file isn't age-encrypted or if a file of that name is already there. If
@@ -100,5 +101,5 @@ try {
 await Deno.rename(partial, out);
 
 console.log(`Decrypted to ${rel}. git ignores it, so it can't be committed or published.`);
-console.log(`Restore it with: deno task backup --restore ${rel}`);
+console.log(`Restore it into a fresh scratch project (never the live one) with: RESTORE_DB_URL='<scratch project address>' deno task backup --restore ${rel}`);
 console.log(`Then delete it:  rm ${rel}`);
