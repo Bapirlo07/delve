@@ -7,11 +7,12 @@
 // the type up on a second connection, which real Postgres serves and the in-memory database
 // can't. So engine code tested here returns such columns as text (status::text), which reads the
 // same everywhere, and the tests keep away from statements that take an enum as a parameter.
-import { assertEquals } from '@std/assert';
+import { assertEquals, assertRejects } from '@std/assert';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from 'npm:@electric-sql/pglite-socket@0.3.1';
 import postgres from 'npm:postgres@4.2.0';
 import { fromPostgresJs, postgresOptions } from '../engine/db.js';
+import { SNAPSHOT } from '../engine/backup.js';
 
 async function withDriver(fn, make = () => PGlite.create()) {
   const pg = await make();
@@ -243,4 +244,34 @@ Deno.test({
       ]);
     }, createTestDb);
   },
+});
+
+// The backup reads every table in one snapshot (engine/backup.js). Through the driver, on the one
+// connection tools/backup.mjs uses, the snapshot is read-only at repeatable read, and a read that
+// fails ends it, leaving the connection as it was.
+Deno.test({
+  name: 'the backup\'s snapshot works through the driver, and a failed read ends it',
+  sanitizeResources: false,
+  sanitizeOps: false,
+  fn: () => withDriver(async (db) => {
+    await db.query('create table t (id int)');
+    await db.query('insert into t values (1)');
+    const STATE = `select current_setting('transaction_isolation') as isolation, current_setting('transaction_read_only') as ro`;
+    const inside = await db.transaction(async tx => {
+      await tx.query(SNAPSHOT);
+      return { ...(await tx.query(STATE)).rows[0], n: (await tx.query('select count(*)::int as n from t')).rows[0].n };
+    });
+    assertEquals(inside, { isolation: 'repeatable read', ro: 'on', n: 1 });
+    await assertRejects(() => db.transaction(async tx => {
+      await tx.query(SNAPSHOT);
+      await tx.query('insert into t values (2)');
+    }), Error, 'read-only');
+    await assertRejects(() => db.transaction(async tx => {
+      await tx.query(SNAPSHOT);
+      await tx.query('select * from not_a_table');
+    }), Error, 'not_a_table');
+    assertEquals((await db.query(STATE)).rows[0], { isolation: 'read committed', ro: 'off' });
+    await db.query('insert into t values (3)');
+    assertEquals((await db.query('select id from t order by id')).rows.map(r => r.id), [1, 3]);
+  }),
 });
