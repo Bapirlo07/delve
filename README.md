@@ -33,6 +33,8 @@ Then open http://localhost:8000.
 
 The game loads the day's file and falls back to the built-in bank in `js/questions.js` if it's missing or the player is offline.
 
+With the question database ([docs/setup.md](docs/setup.md)), the scheduler writes the day files instead, and a day's file lists its prompts only until the day is over. The files reach `main` only through a pull request that the Action checks and merges itself, with the repository's own GitHub App ([docs/operations.md](docs/operations.md#publishing-the-daily-files)). Only `data/daily/<date>.json` files, with no answers before their day is over, are published. Without a database the run stops with an error, so the files made without one (answers in upcoming days, `data/pool.json`, `data/history.json`) are never published.
+
 ### Turning on the AI prompts
 
 1. Get a Gemini API key from Google AI Studio.

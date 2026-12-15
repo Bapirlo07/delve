@@ -47,7 +47,7 @@ The repository is public, and anyone signed in to GitHub can download a public r
 
 The public key is kept in the `BACKUP_AGE_RECIPIENT` **secret**, not a variable: GitHub prints the variables a step reads in the run's public log and masks only secrets, so a private key stored there by mistake would be public. If the secret holds a private key, the Action refuses it without printing any of it, and says so: on its own, as the whole file `age-keygen` writes (comment lines and all), with Windows line endings, in small letters, or an SSH or PEM private key. A private key must never be stored in GitHub, not even as a secret; if one was, delete the secret and make a new key pair. The check masks every word of the secret long enough to be part of a key before looking at any, and its messages never repeat one. The workflow's actions are pinned to the commits of their releases, not to tags or branches that could be moved to other code.
 
-**The safety checks.** The **Backup safety checks** Action (`.github/workflows/backup-checks.yml`) runs on every pull request, with read-only access and no secrets. It uses `pull_request`, so a fork's pull request gets neither. It runs the workflow rules (`tests/workflows.test.js`: no workflow can upload, commit, deploy or log a readable backup, and this check can't be weakened or skipped), the restore's refusals (`tests/restore-target.test.js`, `tests/backup.test.js`) and `deno task backup-drill`, which installs age and runs the real encryption, decryption and restore with throwaway keys on the seed questions (see [testing.md](testing.md)). A pull request runs its own copy of the workflow and tests, so the check catches mistakes; a pull request that changes them still needs reading. A check that main's ruleset requires applies to every update of `main`, the Daily questions job's direct push included, so requiring it means that job must be able to bypass it.
+**The safety checks.** The **Backup safety checks** Action (`.github/workflows/backup-checks.yml`) runs on every pull request, with read-only access and no secrets. It uses `pull_request`, so a fork's pull request gets neither. It runs the workflow rules (`tests/workflows.test.js`: no workflow can upload, commit, deploy or log a readable backup, no workflow can push to main, and this check can't be weakened or skipped), the day-file rules (`tests/daily-files.test.js`: no file for today or later carries answers) and the daily publisher's tests (`tests/daily-pr.test.js`), the restore's refusals (`tests/restore-target.test.js`, `tests/backup.test.js`) and `deno task backup-drill`, which installs age and runs the real encryption, decryption and restore with throwaway keys on the seed questions (see [testing.md](testing.md)). A pull request runs its own copy of the workflow and tests, so the check catches mistakes; a pull request that changes them still needs reading. The Daily questions job doesn't push to main: it merges its own pull request once this check has passed on it ([below](#publishing-the-daily-files)), so main's ruleset can require the check with no bypass for anyone.
 
 Setting up the key, once, on your own computer (install age first: `sudo pacman -S age`, `sudo apt install age` or `brew install age`):
 
@@ -94,7 +94,7 @@ pg_restore --no-owner --dbname "<new project's connection string, never the live
 
 | Action | When | What |
 |---|---|---|
-| Daily questions | every day | schedules and locks upcoming days, writes the daily files (or uses Wikidata and Gemini directly without a database) |
+| Daily questions | every day | schedules and locks upcoming days and writes the daily files, then publishes them through a pull request that it merges once it and the Backup safety checks have checked it ([below](#publishing-the-daily-files)). Without a database the original generator still runs, but the run then stops with an error and publishes nothing: that generator writes answers into upcoming days and other files under `data/` |
 | Rarity refresh | every night | in this order: brings stored answer forms and question text in line with the current normalisation (`refreshStoredForms`; a form that would now read like another answer's is left alone and listed in the run's log for an editor); cleans up old player data: answer text after 90 days, endless answers altogether after 90 days, Raid names a day after the Raid, Supabase Auth's sign-in log after 30 days (`engine/privacy.js`); clears old rate-limit counters; recomputes rarity from players' answers; and works out every question's related questions again (`refreshRelations`), for at most 15 minutes, leaving the rest for the next night. Each part runs even if another fails; any failure fails the run |
 | Wikidata import | every Monday | adds new Wikidata lists as questions waiting for review and refreshes the others; changes to live questions wait for review. Lists never tried go first, then the one tried longest ago; after 90 minutes it starts no new list, and those left go first the next time. A list that can't be imported, for example one that has lost a well-known answer, is skipped: the run shows a warning saying which and why, and the dashboard lists it under **Activity**. A list whose question was deleted is left out |
 | AI question batches | Wednesdays; every day at 04:30 UTC when the bank is falling behind the daily; hourly for batches queued from the dashboard | asks Gemini for new questions, which wait for review. The daily run only asks when the questions in play and those waiting can't cover 40 days of dailies (`ai.top_up_days`), and for no more than are missing (`engine/ai-generation.js`, `topUpBank`) |
@@ -102,3 +102,84 @@ pg_restore --no-owner --dbname "<new project's connection string, never the live
 | Question bank backup | every Sunday | the backup above |
 
 Each does nothing until its secrets are set, and can be started by hand from the **Actions** tab.
+
+### Publishing the daily files
+
+The **Daily questions** Action never pushes to `main`. No workflow can: each sets its own read-only permissions, and `tests/workflows.test.js` fails if any asks to write, pushes with git, or makes a token that can write outside the two steps below. The daily files reach `main` through one pull request, made and merged by the repository's own **daily app** (a GitHub App installed only on this repository, allowed only contents and pull requests). Its private key is a secret of the **daily-publish** environment, which GitHub lets only `main`'s workflow runs use. The Action runs five jobs, each on its own runner with only what it needs (`tools/daily-pr.mjs` does each step):
+
+| Job | Holds | Does |
+|---|---|---|
+| generate | `SUPABASE_DB_URL` (in the build step and the day boundary check), `GEMINI_API_KEY` (in the build step only); read-only token | builds the files exactly as before; checks, read-only, that the live database still starts the game's day at 00:00 UTC ([below](#the-day-boundary)); checks what changed under `data/`: only `data/daily/<day>.json`, added or updated, each valid, and no answers in today's or a later day's file; hands only those files on (a workflow artifact kept for one day; nothing in it that won't be public anyway) |
+| publish | in the daily-publish environment: the daily app's token (contents and pull requests, this repository only, revoked when the job ends); no database or Gemini secret; its own workflow token reads only (contents, and Actions for the environment's rules) | checks the files again, then checks the daily-publish environment still lets only `main` use the key, with no bypass, before the token exists; puts the files, and any still waiting in an open daily pull request (unless `main` has changed them since), in one commit on top of `main` on the `automation/daily-questions` branch; opens or updates its one pull request, or closes it when `main` already has everything. Runs only from `main`'s own workflow |
+| verify | read-only token | checks the exact commit itself: the pull request is the daily app's, from that branch, still at that commit, which is one commit on `main` changing only day files (plain files, every one valid); then waits up to 25 minutes for the **Backup safety checks** to pass on that commit ([how they're trusted](#how-the-checks-are-trusted)) |
+| merge | in the daily-publish environment again: the environment check, then the daily app's token | squash-merges the pull request only if its head is still that commit (GitHub refuses otherwise) |
+| pages | read-only token | checks the merge commit is on `main` and changes only day files, then waits up to 10 minutes for GitHub Pages to publish it |
+
+Any failed check stops the run there; GitHub emails the failure. Nothing is ever merged on a failure or a timeout.
+
+| What went wrong | What happens | What to do |
+|---|---|---|
+| Generation failed (database down, a day it couldn't fill) | nothing is handed on or published; an open daily pull request is left as it is | nothing: the next run tries again, or re-run it |
+| No database (`SUPABASE_DB_URL` unset) | the original generator runs as before, then the day boundary check stops the run: "No database … nothing is published" | set the secret ([setup.md](setup.md)); the daily files come only from the database |
+| The live day boundary isn't 00:00 UTC, or can't be read | the run stops after generation; nothing is published | see [the day boundary](#the-day-boundary) |
+| A file breaks the rules (answers before their day is over, a file outside `data/daily`, invalid JSON, anything not written exactly as the generator writes it) | the run stops before any token is made | find out why the generator wrote it |
+| The app isn't set up, or its key is wrong | the publish job stops; nothing is published | set it up (below) |
+| The daily-publish environment is missing, lets another branch or tag use it, or lets administrators bypass it | publish and merge stop before any token is made | fix the environment (step 5 below) |
+| The safety checks fail, or don't finish in 25 minutes | the pull request stays open, unmerged | read the check's log; the next run rebuilds the same pull request on `main` and tries again |
+| GitHub lists fewer files, runs or jobs than there are (its file list cut short, a count that doesn't add up) | the step stops; nothing is merged | re-run; if it keeps happening, the change is too big to check and should be made by hand |
+| Someone changed the daily branch or opened another daily pull request | publish and verify refuse it | close that pull request by hand; the next run starts the branch again from `main` |
+| The merge is refused (the branch moved, a conflict, the ruleset) | nothing is merged | the next run rebuilds and retries |
+| GitHub Pages fails, or doesn't publish in 10 minutes | `main` has the files; the run fails to say so | see the Pages build in the repository's **Actions** tab |
+| Two runs at once | they take turns (one concurrency group); the second finds the files on `main` already, or the same pull request at the same commit, and opens nothing new | nothing |
+
+A run is scheduled for 00:07 UTC, but GitHub starts scheduled runs late: in December 2026 they started between 06:56 and 14:36 UTC. Yesterday's answers reach the site only then, as before. Once a run starts, the files are on the site within about ten minutes: generation 2–4 minutes, the safety checks about 2, Pages under a minute. The game plays today's daily through the server, so the files matter only offline.
+
+#### How the checks are trusted
+
+Only one check lets the merge go on: the **Backup safety checks** job of the run of `.github/workflows/backup-checks.yml` that GitHub made for this pull request into `main`, from this repository, on exactly the commit the publish job made. Verify finds that workflow run first, then its one job of that name, then that job's own check, which must belong to the run's check suite. A check of the same name from anywhere else doesn't count: another workflow, a run by hand (`workflow_dispatch`), another pull request or base branch, a fork, or a check made through the API (it has no job behind it). If the latest such run didn't pass, nothing is merged, whatever else passed.
+
+The pull request can't change that check. Verify works out what the commit changes from the full file lists of the commit and its parent, not from GitHub's comparison (which lists at most 300 files and doesn't say when it stops), and the two must agree; a list GitHub cuts short stops it. If anything outside `data/daily/<day>.json` changes, or a day file isn't a plain file, nothing is merged. So the workflow, its tests and the tools they run are `main`'s own. The app can't change workflows either: it has no **Workflows** permission, so GitHub refuses any push of a file under `.github/workflows`. The merge names the checked commit, so GitHub refuses it if the branch has moved since.
+
+#### The day boundary
+
+The rules that let a day's file carry its answers count a day as over at 00:00 UTC. The scheduler and the server's answer check start the game's day at `reset_utc_hour` in the database's `scoring_config` row `daily`. The migration sets that to 0, and the dashboard can't change it, but SQL can. With any other hour, the publisher could let a day's answers out while players can still answer it. So each run reads the hour from the live database in a read-only transaction, the same way the scheduler reads it (`tools/check-day-boundary.mjs`), and stops unless it is 0.
+
+To look at it yourself, either:
+
+- open the dashboard's **Game settings**: it reads the live value and says "a new day at 00:00 UTC"; or
+- in the Supabase dashboard's **SQL Editor**, run this. It only reads, and the read-only transaction refuses any change:
+
+  ```sql
+  begin transaction read only;
+  select value->'reset_utc_hour' as reset_utc_hour from scoring_config where key = 'daily';
+  rollback;
+  ```
+
+  `0` (or no row, or no such field, which the scheduler reads as 0) is what the publisher expects.
+
+The run logs only narrow it down: the scheduler's first line names the day it takes as today, and the earliest run that used the database, at 06:56 UTC on 6 December 2026, took that date. So the hour was then 6 or less.
+
+**Setting up the daily app** (once, by the repository's owner):
+
+1. On GitHub, open your account's **Settings → Developer settings → GitHub Apps → New GitHub App**. Give it a name of your own, the repository's address as its homepage, and untick **Webhook → Active**.
+2. Under **Repository permissions** set **Contents** and **Pull requests** to **Read and write**, and leave everything else at **No access**, **Workflows** included (GitHub adds **Metadata: Read-only** itself). No organisation or account permissions, no events. Under **Where can this GitHub App be installed?** choose **Only on this account**. Create it, and note its **Client ID**.
+3. On the app's page, **Generate a private key**; your browser downloads a `.pem` file.
+4. **Install App** on your account, choosing **Only select repositories** and this repository alone.
+5. Create the environment before anything uses it. If a run names an environment that doesn't exist, GitHub makes it with no rules. In the repository, **Settings → Environments → New environment**, named exactly `daily-publish`:
+   - **Deployment branches and tags**: **Selected branches and tags**, then **Add deployment branch or tag rule**, ref type **Branch**, pattern `main`. Add no other rule, and no tag rule.
+   - Untick **Allow administrators to bypass configured protection rules**.
+   - Add no required reviewers or wait timer: the run is unattended, and would wait for them.
+   - **Environment secrets → Add environment secret**: `DAILY_APP_PRIVATE_KEY`, with the whole `.pem` file.
+   - **Environment variables → Add environment variable**: `DAILY_APP_CLIENT_ID`, with the Client ID. It isn't secret; a repository variable of that name works too.
+
+   Then delete the downloaded file. The app can make a new key at any time, and old ones can be deleted on its page. Don't also add `DAILY_APP_PRIVATE_KEY` under **Settings → Secrets and variables → Actions** (the repository's own secrets): those reach every workflow on every branch. If it is there, delete it. Each run of publish and merge checks the environment (`tools/daily-pr.mjs environment`) and stops before making a token unless it is set up exactly this way.
+6. Leave the app off every ruleset's bypass list. Leave **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** off; nothing here needs it.
+7. Run **Daily questions** by hand from the **Actions** tab, on `main`, and check:
+   - the day boundary step says 00:00 UTC;
+   - both environment checks pass;
+   - a pull request from the app's bot changes only `data/daily` files;
+   - the Backup safety checks pass on it;
+   - the merge succeeds, and the pages job finds the published build.
+
+   Each publish and merge job also shows a deployment to daily-publish in the repository's **Environments**; that is GitHub's record of the job using the environment, and deploys nothing.
+8. Then make `main`'s ruleset require it: **Require a pull request before merging** (no approvals needed), and **Require status checks to pass** with **Backup safety checks**, its source set to **GitHub Actions**. Leave nobody on the bypass list. From then on GitHub itself refuses any push to `main`, the app's included, and any merge before the check passes. Requiring branches to be up to date isn't needed for the daily pull request, which is rebuilt on `main` every run. With it on, a merge into `main` while the check runs makes that run's merge fail, and the next run retries.
