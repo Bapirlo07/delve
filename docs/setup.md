@@ -173,4 +173,4 @@ Each test starts a fresh in-memory Postgres (PGlite) and applies the real migrat
 
 ## Backups
 
-The **Question bank backup** Action saves the question bank every Sunday once `SUPABASE_DB_URL` is set. Player data needs a private `pg_dump`. Both, and how to restore, are in [operations.md](operations.md#backups).
+The **Question bank backup** Action saves the question bank every Sunday, encrypted, once `SUPABASE_DB_URL` is set and the `BACKUP_AGE_RECIPIENT` secret holds an age public key, and the Action is turned on. Until then it backs nothing up. Player data needs a private `pg_dump`. Both, and how to restore, are in [operations.md](operations.md#backups).

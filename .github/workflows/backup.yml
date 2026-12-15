@@ -1,9 +1,20 @@
 name: Question bank backup
 
-# Every Sunday: a JSON backup of the question bank (questions, answers, spellings, sources,
-# settings and past daily challenges; no player data), kept as a workflow artifact for 90 days.
-# Download it from the run's page; restore with `deno task backup --restore <file>`.
-# Does nothing until the SUPABASE_DB_URL secret is set.
+# Every Sunday: a backup of the question bank (questions, answers, spellings, sources, settings
+# and past daily challenges; no player data), kept as a workflow artifact for 90 days.
+#
+# This repository is public, so anyone signed in to GitHub can download its artifacts. The backup
+# is therefore encrypted on the runner with age before anything is uploaded, and only the
+# encrypted file leaves it: opening it needs the private key, which never comes near GitHub.
+# Restore: `deno task backup-decrypt` it into backups/restore/ (ignored by git), then
+# `deno task backup --restore <file>` (docs/operations.md, Backups).
+#
+# Needs two secrets: SUPABASE_DB_URL, and BACKUP_AGE_RECIPIENT, one or more age public keys
+# (age1…), the public halves of keys kept offline. The public key is kept as a secret, not a
+# variable, because GitHub prints the variables a step reads in the run's log and masks only
+# secrets: a private key pasted there by mistake would otherwise be public. Without
+# SUPABASE_DB_URL it does nothing; without valid public keys it stops, and fails, before backing
+# anything up. Nothing in it prints a key, and it must never use shell tracing (set -x).
 on:
   schedule:
     - cron: '30 5 * * 0'
@@ -21,25 +32,76 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Check the backup can be encrypted
+        id: check
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          RECIPIENTS: ${{ secrets.BACKUP_AGE_RECIPIENT }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "SUPABASE_DB_URL is not set; nothing to back up."
+            exit 0
+          fi
+          # Every word must be an age public key, and there must be at least one. Each word is
+          # masked before it is looked at, and no message repeats one.
+          export LC_ALL=C
+          set -f
+          ok=false
+          for k in $RECIPIENTS; do
+            echo "::add-mask::$k"
+            if [[ "$k" == AGE-SECRET-KEY-* ]]; then
+              echo "::error::The BACKUP_AGE_RECIPIENT secret holds a private key, so no backup was made. Delete that secret, make a new key pair and store only its public key (age1…). See docs/operations.md, Backups."
+              exit 1
+            fi
+            if [[ "$k" =~ ^age1[02-9ac-hj-np-z]{58}$ ]]; then ok=true; else ok=false; break; fi
+          done
+          if [ "$ok" != true ]; then
+            echo "::error::The BACKUP_AGE_RECIPIENT secret must hold age public keys (age1…), so no backup was made. See docs/operations.md, Backups."
+            exit 1
+          fi
+          printf '%s\n' $RECIPIENTS > "$RUNNER_TEMP/backup-recipients.txt"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
 
       - uses: denoland/setup-deno@v2
+        if: steps.check.outputs.ready == 'true'
         with:
           deno-version: v2.x
 
-      - name: Back up the question bank
+      - name: Install age
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          age --version
+
+      - name: Back up and encrypt the question bank
         id: backup
+        if: steps.check.outputs.ready == 'true'
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: |
-          deno task backup --out backups/delve-content.json
-          if [ -f backups/delve-content.json ]; then echo "made=true" >> "$GITHUB_OUTPUT"; fi
+          # The readable backup is written outside the workspace and removed once encrypted.
+          plain="$RUNNER_TEMP/delve-content.json"
+          trap 'rm -f "$plain"' EXIT
+          deno task backup --out "$plain"
+          mkdir -p encrypted-backup
+          out=encrypted-backup/delve-content.json.age
+          age --encrypt --recipients-file "$RUNNER_TEMP/backup-recipients.txt" --output "$out" "$plain"
+          if [ "$(head -c 21 "$out")" != "age-encryption.org/v1" ]; then
+            echo "::error::The backup didn't come out encrypted, so nothing was uploaded."
+            rm -f "$out"
+            exit 1
+          fi
+          echo "made=true" >> "$GITHUB_OUTPUT"
 
-      - name: Keep the backup
+      - name: Keep the encrypted backup
         if: steps.backup.outputs.made == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: delve-content-${{ github.run_id }}
-          path: backups/delve-content.json
+          path: encrypted-backup/delve-content.json.age
           retention-days: 90
           if-no-files-found: error

@@ -1,8 +1,9 @@
 # Testing
 
 ```bash
-deno task test     # every test, against a fresh in-memory Postgres per test
-deno task bench    # load test with timings (docs/operations.md)
+deno task test          # every test, against a fresh in-memory Postgres per test
+deno task bench         # load test with timings (docs/operations.md)
+deno task backup-drill  # the encrypted backup end to end, with real age (needs age installed)
 ```
 
 Tests run on PGlite: real Postgres compiled to WebAssembly, with every migration applied and a small stub for Supabase's `auth` schema. No database server, Docker or network is needed. Row-level security is tested by switching to Supabase's `anon` and `authenticated` roles.
@@ -76,6 +77,8 @@ Tests run on PGlite: real Postgres compiled to WebAssembly, with every migration
 - Rate limits (`tests/rate-limit.test.js`).
 - Delete my data and the nightly clean-up, endless answers included (`tests/privacy.test.js`, and through postgres.js in `tests/db-driver.test.js`); `deno task privacy-visual` tries the Settings flow in headless Chrome on a phone and a desktop, online and with no connection, and opens the privacy notice, saving screenshots to `test-results/privacy-visual/`.
 - Backups (`tests/backup.test.js`).
+- The workflows (`tests/workflows.test.js`, rules in `tests/helpers/workflow-policy.js`): no workflow can upload, commit, deploy or log a readable backup. Each step is read from the parsed YAML, and every path of an upload is checked. Only the backup step runs the backup tool; its workflow can't write to the repository; its one upload is the encrypted `.age` file, made only after the backup is encrypted and checked; the readable file stays outside the workspace and is touched by nothing but the backup and age; every action a workflow uses is on a reviewed list; nothing adds ignored files to git; `backups/` stays ignored; the key comes from a masked secret, every word of it masked, with no shell tracing. Deliberately broken copies (uploads written as `- id:` or `- if:` steps, extra paths, folders and globs, other upload and release actions, caches, Pages, commits, the log and the run summary, variables and tracing) must each be caught. No age private key may be in the repository.
+- The encrypted backup end to end (`tests/backup-encryption.test.js`, run with `deno task backup-drill`; the main suite skips it because it runs programs). With age installed and a temporary key pair, it runs the backup workflow's own steps on a backup of the seed: it encrypts it, checks that only ciphertext would be uploaded and that the log shows no key, decrypts it with `deno task backup-decrypt` into `backups/restore/`, restores it with `deno task backup --restore` into an empty in-memory database served over a socket, and compares every table and row with the original. It also checks that a missing or invalid key, a private key in the secret, missing age, failed encryption, a database failing midway, a wrong key, a damaged file, a key file inside the checkout and a restore folder git doesn't ignore all fail without leaving a readable file behind. The temporary keys are shredded afterwards.
 - Index use (`tests/performance.test.js`).
 - The example dataset (`tests/examples.test.js`).
 - Row-level security and the schema (`tests/schema.test.js`).
