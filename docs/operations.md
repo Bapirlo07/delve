@@ -41,23 +41,53 @@ What keeps it fast:
 
 ## Backups
 
-**Question bank (automatic).** The **Question bank backup** Action runs every Sunday and keeps a JSON file of the bank as a workflow artifact for 90 days. It covers categories, settings, questions, related-question links, sources, answers, spellings, past daily challenges and their usage history.
+**Question bank (automatic, encrypted).** The **Question bank backup** Action runs every Sunday and keeps an encrypted backup of the bank as a workflow artifact for 90 days. It covers categories, settings, questions, related-question links, sources, every answer with its tier, spellings, past daily challenges with their locked scoring, and their usage history. It leaves out player data, who created and approved each question, editors' notes, and challenges that haven't happened yet. It does include questions still waiting for review, and the day's own challenge. Every table is read from one snapshot of the database (a single read-only transaction), so a question saved while the backup runs, by the AI batches or an editor, is either in it with all its answers, spellings and links or left for the next week's; read table by table, a backup could hold answers whose question it lacks, and a restore would refuse it whole.
 
-It leaves out player data, who created and approved each question, editors' notes, and challenges that haven't happened yet (they would show upcoming prompts and answers). On a public repository, workflow artifacts can be downloaded by anyone signed in to GitHub. That's why the backup leaves both of those out. It does include questions still waiting for review.
+The repository is public, and anyone signed in to GitHub can download a public repository's workflow artifacts and read its run logs. So the backup is encrypted with [age](https://age-encryption.org) on the runner, and only the encrypted file (`delve-content.json.age`) is uploaded; the readable file is written outside the workspace and always removed. Opening the backup needs the private key, which is kept offline and never given to GitHub. Without a valid public key the Action backs nothing up and fails, so you notice.
+
+The public key is kept in the `BACKUP_AGE_RECIPIENT` **secret**, not a variable: GitHub prints the variables a step reads in the run's public log and masks only secrets, so a private key stored there by mistake would be public. If the secret holds a private key, the Action refuses it without printing any of it, and says so: on its own, as the whole file `age-keygen` writes (comment lines and all), with Windows line endings, in small letters, or an SSH or PEM private key. A private key must never be stored in GitHub, not even as a secret; if one was, delete the secret and make a new key pair. The check masks every word of the secret long enough to be part of a key before looking at any, and its messages never repeat one. The workflow's actions are pinned to the commits of their releases, not to tags or branches that could be moved to other code.
+
+**The safety checks.** The **Backup safety checks** Action (`.github/workflows/backup-checks.yml`) runs on every pull request, with read-only access and no secrets. It uses `pull_request`, so a fork's pull request gets neither. It runs the workflow rules (`tests/workflows.test.js`: no workflow can upload, commit, deploy or log a readable backup, and this check can't be weakened or skipped), the restore's refusals (`tests/restore-target.test.js`, `tests/backup.test.js`) and `deno task backup-drill`, which installs age and runs the real encryption, decryption and restore with throwaway keys on the seed questions (see [testing.md](testing.md)). A pull request runs its own copy of the workflow and tests, so the check catches mistakes; a pull request that changes them still needs reading. A check that main's ruleset requires applies to every update of `main`, the Daily questions job's direct push included, so requiring it means that job must be able to bypass it.
+
+Setting up the key, once, on your own computer (install age first: `sudo pacman -S age`, `sudo apt install age` or `brew install age`):
 
 ```bash
-deno task backup                          # back up now (needs SUPABASE_DB_URL)
-deno task backup --restore delve-content.json
+age-keygen -o ~/delve-backup-key.txt      # the private key: keep it outside every repository, and a copy offline
+age-keygen -y ~/delve-backup-key.txt | gh secret set BACKUP_AGE_RECIPIENT --repo <owner>/<repo>
+```
+
+The second line stores only the public key (`age1…`), so the private key is never copied by hand. Or paste the public key into the repository's **Settings › Secrets and variables › Actions › New repository secret**. The secret may hold several public keys, one per line or separated by spaces (a second key kept somewhere else, for example); any of their private keys opens the backup. Losing every private key means the backups can't be opened. A private key (`AGE-SECRET-KEY-1…`) never goes into a secret, a variable or a file in the repository; if one does, delete it there and make a new key pair.
+
+**Turning it on.** The Action is disabled on GitHub (December 2026: earlier versions uploaded the backup unencrypted, and those artifacts were deleted). It stays disabled after this version is merged, until you turn it on:
+
+1. Set the key as above.
+2. `gh workflow enable backup.yml --repo <owner>/<repo>`, then `gh workflow run backup.yml --repo <owner>/<repo>`.
+3. Check that first run before relying on it: its log shows no key, and the artifact decrypts and restores into a scratch project as below. If anything is wrong, `gh workflow disable backup.yml --repo <owner>/<repo>` and delete the run's artifact.
+
+**Restoring.** Decrypt only with `deno task backup-decrypt`, which writes the readable backup to `backups/restore/` and nowhere else. git ignores `backups/`, so nothing there can be committed, and GitHub Pages publishes only committed files (it builds from `main`). The task refuses to write where git wouldn't ignore it, refuses a key file kept inside the checkout, and keeps nothing if decryption fails. Never decrypt by hand into the repository folder.
+
+```bash
+gh run download <run-id> --repo <owner>/<repo> --name delve-content-<run-id> --dir backups/restore
+deno task backup-decrypt backups/restore/delve-content.json.age ~/delve-backup-key.txt
+npx supabase db push --db-url '<scratch project database address>'
+RESTORE_DB_URL='<scratch project database address>' deno task backup --restore backups/restore/delve-content.json
+rm backups/restore/delve-content.json
+```
+
+Restore only into a fresh scratch project, never the live one. Create a new Supabase project and copy its database address (**Connect** › connection string, with its password). The third line applies the migrations to it without linking this checkout to it, and the fourth restores into it. Give the address on each line as shown, not by exporting it, and start those lines with a space so the shell keeps the password out of its history (fish does this always, bash with `HISTCONTROL=ignorespace`, zsh with `setopt HIST_IGNORE_SPACE`).
+
+The restore never reads `SUPABASE_DB_URL`. It refuses to start without `RESTORE_DB_URL`, and refuses an address of the live project (the one in `js/config.js`) or the database `SUPABASE_DB_URL` names. Once connected, it refuses any database that holds more than the migrations put there: questions, challenges, players, answers, Raids, signed-up users and so on. It names only the tables in the way, and changes nothing. So it can't overwrite the live game's settings or bring back rows deleted since the backup, and running it twice is refused the second time. Everything comes back as it was, except that restored questions and settings show the restore as their last update, and the categories keep the ones the new project made. If the project's categories are numbered differently from the backup's, the restore stops without changing anything, so questions can't end up in the wrong category.
+
+```bash
+deno task backup                          # back up now, unencrypted, to backups/ (ignored by git; needs SUPABASE_DB_URL)
 deno task backup --local                  # a dry run on the starting questions
 ```
 
-To restore, create a fresh project, run `npx supabase db push`, then `deno task backup --restore <file>`. Restoring twice adds nothing; settings take the backed-up values. If the project's categories are numbered differently from the backup's, the restore stops without changing anything, so questions can't end up in the wrong category.
-
-**Everything else (by hand, kept private).** Player profiles, answers, statistics, Raids, review items and the admin log aren't in that backup. On a paid Supabase plan the daily backups cover them. On the free plan, take a full dump now and then and keep it somewhere private, never in the repository:
+**Everything else (by hand, kept private).** Player profiles, answers, statistics, Raids, review items and the admin log aren't in that backup. On a paid Supabase plan the daily backups cover them. On the free plan, take a full dump now and then. It is written to `backups/`, which git ignores; move it somewhere private and never commit it:
 
 ```bash
-pg_dump "<connection string>" --format=custom --no-owner --file delve-full-$(date +%F).dump
-pg_restore --no-owner --dbname "<new connection string>" delve-full-<date>.dump
+pg_dump "<connection string>" --format=custom --no-owner --file backups/delve-full-$(date +%F).dump
+pg_restore --no-owner --dbname "<new project's connection string, never the live one>" backups/delve-full-<date>.dump
 ```
 
 ## Scheduled jobs
