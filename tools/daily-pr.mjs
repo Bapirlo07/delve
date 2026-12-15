@@ -6,6 +6,9 @@
 //                            added or updated, every one valid, no answers before their day is
 //                            over) and copy those files to DIR for the publish job
 //   check --files DIR        before the publish job gets a token: the same checks, on what arrived
+//   environment              before either job that gets the daily app's token gets it: check the
+//                            daily-publish environment, which holds the app's key, lets only main
+//                            use it, with no bypass for administrators
 //   publish [--files DIR]    with the daily app's token: put the files (and any still waiting in
 //                            an open daily pull request) in one commit on top of main, on the
 //                            automation/daily-questions branch, and open or update its one pull
@@ -13,21 +16,28 @@
 //   verify --pr N --sha S    with the read-only workflow token: check that pull request N is the
 //                            daily app's, still at commit S, which is one commit on main changing
 //                            only valid day files (so the checks that ran on it are main's own),
-//                            and wait for the Backup safety checks to pass on exactly S
+//                            and wait for the Backup safety checks to pass on exactly S: the run of
+//                            main's workflow for pull request N into main, its job and that job's
+//                            own check
 //   merge --pr N --sha S     with the daily app's token: squash-merge N only if its head is still S
 //   confirm --pr N --merge-sha M
 //                            with the read-only token: check the merge commit changed only day
 //                            files and is on main, and wait for GitHub Pages to publish it
 //
+// What a commit changes is worked out from the full file lists of it and its parent, never from
+// GitHub's comparison alone, which lists at most 300 files and doesn't say when it stops; the two
+// must agree. A list GitHub cuts short, or that doesn't add up, stops the step.
+//
 // Every check fails closed: a problem stops the step with an error, and nothing after it runs.
 // The token is read from GH_TOKEN and never printed; messages name files and rules, not contents.
 
-import { changeProblems, dayFileProblems, DAY_FILE, fromGitHub, MAX_FILES, parsePorcelain, utcDay } from './daily-files.js';
+import { changeProblems, dayFileProblems, DAY_FILE, fromGitHub, MAX_FILES, parsePorcelain, plainFileProblems, utcDay } from './daily-files.js';
 
 export const BASE = 'main';
 export const BRANCH = 'automation/daily-questions';
 export const CHECK_NAME = 'Backup safety checks';
 export const CHECK_WORKFLOW = '.github/workflows/backup-checks.yml';
+export const ENVIRONMENT = 'daily-publish';
 
 // ---------------------------------------------------------------- GitHub's REST API
 export function github({ token, repo, api = 'https://api.github.com', fetch: send = fetch }) {
@@ -91,6 +101,48 @@ function fail(problems, what) {
   throw e;
 }
 
+// ---------------------------------------------------------------- what a commit changes
+// Every file in a commit (not folders), from its full tree. Fails if GitHub cuts the list short.
+async function filesOf(gh, commitSha) {
+  const commit = await gh.get(`/git/commits/${commitSha}`);
+  const tree = await gh.get(`/git/trees/${commit.tree.sha}?recursive=1`);
+  if (tree.truncated !== false || !Array.isArray(tree.tree)) {
+    fail(`the file list of ${commitSha.slice(0, 7)} was cut short`, 'GitHub didn\'t list every file, so the change can\'t be checked');
+  }
+  return new Map(tree.tree.filter(e => e.type !== 'tree').map(e => [e.path, { type: e.type, mode: e.mode, sha: e.sha }]));
+}
+
+// The changes from one file list to another: [{ status, path, type, mode, sha }], status A, M, D
+// or T (a file turned into a link, or another kind of thing).
+export function diffTrees(from, to) {
+  const out = [];
+  for (const path of new Set([...from.keys(), ...to.keys()])) {
+    const a = from.get(path), b = to.get(path);
+    if (!a) out.push({ status: 'A', path, ...b });
+    else if (!b) out.push({ status: 'D', path });
+    else if (a.type !== b.type || a.mode !== b.mode) out.push({ status: 'T', path, ...b });
+    else if (a.sha !== b.sha) out.push({ status: 'M', path, ...b });
+  }
+  return out.sort((x, y) => x.path.localeCompare(y.path));
+}
+
+// What commit `sha` changes, if it is exactly one commit on top of main (main may have moved on
+// since): its parent and its changes, from both full file lists, and problems if it isn't one
+// commit or GitHub's comparison doesn't agree with the file lists.
+export async function oneCommitOnMain(gh, sha) {
+  const cmp = await gh.get(`/compare/${BASE}...${sha}`);
+  const c = cmp.commits || [];
+  if (cmp.ahead_by !== 1 || c.length !== 1 || c[0].sha !== sha || c[0].parents?.length !== 1 || c[0].parents[0].sha !== cmp.merge_base_commit?.sha) {
+    return { problems: [`${sha.slice(0, 7)} is ${cmp.ahead_by} commits on top of main, not exactly one`], changes: [] };
+  }
+  const parent = c[0].parents[0].sha;
+  const changes = diffTrees(await filesOf(gh, parent), await filesOf(gh, sha));
+  const listed = (cmp.files || []).map(fromGitHub).map(f => `${f.status} ${f.path}`).sort().join('\n');
+  const actual = changes.map(f => `${f.status} ${f.path}`).sort().join('\n');
+  const problems = listed === actual ? [] : [`GitHub's comparison lists ${(cmp.files || []).length} changed files, but the commit's own file lists show ${changes.length}, or other ones`];
+  return { problems, parent, changes };
+}
+
 // ---------------------------------------------------------------- collect
 // changes: from `git status`; read(path) gives a file's text; write(path, text) copies it out.
 export async function collect({ changes, read, write, today, log = console.log }) {
@@ -135,24 +187,22 @@ export async function publish({ gh, files, today, appBot, log = console.log }) {
   // changed them since (then main's copy wins).
   const wanted = new Map(files.map(f => [f.path, f.text]));
   if (pr) {
-    const cmp = await gh.get(`/compare/${BASE}...${pr.head.sha}`);
-    const waiting = cmp.files || [];
-    const odd = changeProblems(waiting.map(fromGitHub));
-    if (cmp.ahead_by !== 1) odd.push(`#${pr.number} is ${cmp.ahead_by} commits on top of main, not one`);
+    const { problems: odd, parent, changes: waiting } = await oneCommitOnMain(gh, pr.head.sha);
+    odd.push(...changeProblems(waiting), ...plainFileProblems(waiting));
     if (odd.length) fail(odd, `The open daily pull request #${pr.number} has changes the daily job doesn't make; close it by hand`);
     for (const f of waiting) {
-      if (wanted.has(f.filename)) continue;
-      const atBase = await gh.get(`/contents/${filePath(f.filename)}?ref=${cmp.merge_base_commit.sha}`, { missing: true });
-      const onMain = await gh.get(`/contents/${filePath(f.filename)}?ref=${main}`, { missing: true });
+      if (wanted.has(f.path)) continue;
+      const atBase = await gh.get(`/contents/${filePath(f.path)}?ref=${parent}`, { missing: true });
+      const onMain = await gh.get(`/contents/${filePath(f.path)}?ref=${main}`, { missing: true });
       if ((atBase?.sha || null) !== (onMain?.sha || null)) {
-        log(`${f.filename}: main has changed it since #${pr.number} was made, so main's copy stays.`);
+        log(`${f.path}: main has changed it since #${pr.number} was made, so main's copy stays.`);
         continue;
       }
-      const text = await gh.get(`/contents/${filePath(f.filename)}?ref=${pr.head.sha}`, { raw: true });
-      const p = dayFileProblems(f.filename, text, today);
+      const text = await gh.get(`/contents/${filePath(f.path)}?ref=${pr.head.sha}`, { raw: true });
+      const p = await blobSha(text) === f.sha ? dayFileProblems(f.path, text, today) : [`${f.path}: its contents don't match the pull request's commit`];
       if (p.length) fail(p, `A file waiting in #${pr.number} can't be published`);
-      wanted.set(f.filename, text);
-      log(`${f.filename}: still waiting in #${pr.number}, kept.`);
+      wanted.set(f.path, text);
+      log(`${f.path}: still waiting in #${pr.number}, kept.`);
     }
   }
 
@@ -230,42 +280,63 @@ export async function verify({ gh, pr, sha, today, appBot, timeoutMs = 25 * 60_0
   if (p.head?.sha !== sha) wrong.push(`#${pr} is now at ${String(p.head?.sha).slice(0, 7)}, not ${sha.slice(0, 7)}`);
   if (wrong.length) fail(wrong, 'Not merging');
 
-  const cmp = await gh.get(`/compare/${BASE}...${sha}`);
-  const c = cmp.commits || [];
-  if (cmp.ahead_by !== 1 || c.length !== 1 || c[0].sha !== sha || c[0].parents?.length !== 1 || c[0].parents[0].sha !== cmp.merge_base_commit?.sha) {
-    fail(`${sha.slice(0, 7)} is ${cmp.ahead_by} commits on top of main`, 'Not merging: the daily update must be exactly one commit on main');
-  }
-  const files = cmp.files || [];
-  const problems = files.length ? changeProblems(files.map(fromGitHub)) : ['it changes nothing'];
+  const { problems: shape, changes } = await oneCommitOnMain(gh, sha);
+  if (shape.length) fail(shape, 'Not merging: the daily update must be exactly one commit on main, and its changes must add up');
+  const problems = changes.length ? [...changeProblems(changes), ...plainFileProblems(changes)] : ['it changes nothing'];
   if (problems.length) fail(problems, 'Not merging: the pull request changes more than day files');
-  for (const f of files) {
-    const text = await gh.get(`/contents/${filePath(f.filename)}?ref=${sha}`, { raw: true });
-    if (f.sha && await blobSha(text) !== f.sha) problems.push(`${f.filename}: its contents don't match the commit`);
-    problems.push(...dayFileProblems(f.filename, text, today));
+  for (const f of changes) {
+    const text = await gh.get(`/contents/${filePath(f.path)}?ref=${sha}`, { raw: true });
+    if (await blobSha(text) !== f.sha) problems.push(`${f.path}: its contents don't match the commit`);
+    problems.push(...dayFileProblems(f.path, text, today));
   }
   if (problems.length) fail(problems, 'Not merging: a day file breaks the rules');
   // Nothing outside data/daily changes, so the checks that run on this commit are main's own:
   // the pull request can't have changed the check, its tests or the tools they run.
-  log(`${sha.slice(0, 7)} is one commit on main changing only ${files.length} day file${files.length === 1 ? '' : 's'}; all pass.`);
+  log(`${sha.slice(0, 7)} is one commit on main changing only ${changes.length} day file${changes.length === 1 ? '' : 's'}; all pass.`);
 
   const start = now();
   for (;;) {
-    const runs = (await gh.get(`/commits/${sha}/check-runs?check_name=${enc(CHECK_NAME)}&filter=all&per_page=100`)).check_runs || [];
-    const wf = (await gh.get(`/actions/runs?head_sha=${sha}&event=pull_request&per_page=100`)).workflow_runs || [];
-    // Only the check from main's Backup safety checks workflow, run for this pull request.
-    const trusted = runs.filter(r => r.name === CHECK_NAME && r.app?.slug === 'github-actions' && r.head_sha === sha &&
-      wf.some(w => w.check_suite_id === r.check_suite?.id && w.path === CHECK_WORKFLOW && w.event === 'pull_request' && w.head_sha === sha));
-    const latest = trusted.sort((a, b) => b.id - a.id)[0];
-    if (latest?.status === 'completed') {
-      if (latest.conclusion === 'success') {
-        log(`The Backup safety checks passed on ${sha.slice(0, 7)}.`);
-        return true;
-      }
-      fail(`they ended "${latest.conclusion}"`, `Not merging: the Backup safety checks didn't pass on ${sha.slice(0, 7)}`);
+    const r = await safetyChecks(gh, pr, sha);
+    if (r.ok) {
+      log(`The Backup safety checks passed on ${sha.slice(0, 7)}.`);
+      return true;
     }
-    if (now() - start >= timeoutMs) fail(latest ? `still ${latest.status}` : 'none has started', `Not merging: the Backup safety checks didn't finish on ${sha.slice(0, 7)} in time`);
+    if (r.done) fail(r.why, `Not merging: the Backup safety checks didn't pass on ${sha.slice(0, 7)}`);
+    if (now() - start >= timeoutMs) fail(r.why, `Not merging: the Backup safety checks didn't finish on ${sha.slice(0, 7)} in time`);
     await sleep(everyMs);
   }
+}
+
+// The Backup safety checks on exactly `sha` for pull request `pr` into main: the latest run of
+// main's workflow file (.github/workflows/backup-checks.yml) for that pull request, from this
+// repository, then its one job of that name, then that job's own check. A check of the same name
+// from anything else doesn't count: another workflow, another pull request or base branch, a
+// fork, a run by hand, or a check made through the API (it has no job behind it).
+async function safetyChecks(gh, pr, sha) {
+  const page = await gh.get(`/actions/runs?head_sha=${sha}&event=pull_request&per_page=100`);
+  const all = page.workflow_runs || [];
+  if (page.total_count !== all.length) fail(`${page.total_count} runs, ${all.length} listed`, 'GitHub didn\'t list every workflow run on the commit, so the checks can\'t be confirmed');
+  const run = all
+    .filter(w => w.path === CHECK_WORKFLOW && w.event === 'pull_request' && w.head_sha === sha && w.head_repository?.full_name === gh.repo &&
+      (w.pull_requests || []).some(p => p.number === pr && p.base?.ref === BASE))
+    .sort((a, b) => b.id - a.id)[0];
+  if (!run) return { why: 'none has started' };
+  if (run.status !== 'completed') return { why: `still ${run.status}` };
+  if (run.conclusion !== 'success') return { done: true, why: `they ended "${run.conclusion}"` };
+  const jobs = await gh.get(`/actions/runs/${run.id}/jobs?filter=latest&per_page=100`);
+  const listed = jobs.jobs || [];
+  if (jobs.total_count !== listed.length) fail(`${jobs.total_count} jobs, ${listed.length} listed`, 'GitHub didn\'t list every job of the checks, so they can\'t be confirmed');
+  const named = listed.filter(j => j.name === CHECK_NAME);
+  const job = named[0];
+  if (named.length !== 1 || job.status !== 'completed' || job.conclusion !== 'success' || job.head_sha !== sha) {
+    return { done: true, why: `the run's "${CHECK_NAME}" job didn't pass (${named.length} found)` };
+  }
+  const check = await gh.get(`/check-runs/${job.id}`);
+  if (check.name !== CHECK_NAME || check.app?.slug !== 'github-actions' || check.head_sha !== sha || check.status !== 'completed' ||
+    check.conclusion !== 'success' || check.check_suite?.id !== run.check_suite_id) {
+    return { done: true, why: 'the job\'s check doesn\'t match the job' };
+  }
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------- merge
@@ -283,9 +354,10 @@ export async function confirm({ gh, pr, mergeSha, timeoutMs = 10 * 60_000, every
   if (!SHA.test(mergeSha)) fail(`"${String(mergeSha).slice(0, 50)}"`, 'Not a commit id');
   const p = await gh.get(`/pulls/${pr}`);
   if (!p.merged || p.merge_commit_sha !== mergeSha) fail(`#${pr} ${p.merged ? `was merged as ${String(p.merge_commit_sha).slice(0, 7)}` : 'isn\'t merged'}`, 'The merge isn\'t the one expected');
-  const c = await gh.get(`/commits/${mergeSha}`);
-  const problems = c.parents?.length === 1 ? changeProblems((c.files || []).map(fromGitHub)) : ['it isn\'t a single-parent commit'];
-  if (!(c.files || []).length) problems.push('it changes nothing');
+  const c = await gh.get(`/git/commits/${mergeSha}`);
+  if (c.parents?.length !== 1) fail('it isn\'t a single-parent commit', `The merge commit ${mergeSha.slice(0, 7)} isn't a squash merge`);
+  const changes = diffTrees(await filesOf(gh, c.parents[0].sha), await filesOf(gh, mergeSha));
+  const problems = changes.length ? [...changeProblems(changes), ...plainFileProblems(changes)] : ['it changes nothing'];
   if (problems.length) fail(problems, `The merge commit ${mergeSha.slice(0, 7)} changes more than day files`);
   const onMain = await gh.get(`/compare/${mergeSha}...${BASE}`);
   if (!['identical', 'ahead'].includes(onMain.status)) fail(`main is ${onMain.status} of it`, `The merge commit ${mergeSha.slice(0, 7)} isn't on main`);
@@ -313,6 +385,32 @@ export async function confirm({ gh, pr, mergeSha, timeoutMs = 10 * 60_000, every
     if (now() - start >= timeoutMs) fail(`no finished build includes ${mergeSha.slice(0, 7)}`, 'GitHub Pages didn\'t publish the merge in time');
     await sleep(everyMs);
   }
+}
+
+// ---------------------------------------------------------------- environment
+// The environment that holds the daily app's key must let only main's workflow runs use it, with
+// no bypass for administrators, so a workflow changed on another branch can't get the key. GitHub
+// makes an environment a job names if it doesn't exist, with no rules: that fails here.
+export async function checkEnvironment({ gh, name = ENVIRONMENT, log = console.log }) {
+  const env = await gh.get(`/environments/${enc(name)}`, { missing: true });
+  const problems = [];
+  if (!env) {
+    problems.push(`there is no ${name} environment`);
+  } else {
+    const policy = env.deployment_branch_policy;
+    if (!policy || policy.custom_branch_policies !== true || policy.protected_branches !== false) {
+      problems.push(`its deployment branches must be "Selected branches and tags", with only ${BASE}`);
+    } else {
+      const page = await gh.get(`/environments/${enc(name)}/deployment-branch-policies?per_page=100`);
+      const rules = (page.branch_policies || []).map(b => `${b.type || 'branch'} ${b.name}`);
+      if (page.total_count !== rules.length || rules.length !== 1 || rules[0] !== `branch ${BASE}`) {
+        problems.push(`its only deployment branch rule must be the branch ${BASE} (it has: ${rules.join(', ') || 'none'})`);
+      }
+    }
+    if (env.can_admins_bypass !== false) problems.push('administrators can bypass its rules ("Allow administrators to bypass configured protection rules" is on)');
+  }
+  if (problems.length) fail(problems, `The ${name} environment, which holds the daily app's key, isn't limited to ${BASE}; no token was made`);
+  log(`The ${name} environment lets only ${BASE} use the daily app's key.`);
 }
 
 // ---------------------------------------------------------------- the command line
@@ -386,6 +484,8 @@ async function main(args) {
     const files = await readFiles(dir);
     checkFiles(files, today);
     console.log(files.length ? `Checked again: ${files.map(f => f.path).join(', ')}` : 'No new day files; looking only for a daily pull request still open.');
+  } else if (cmd === 'environment') {
+    await checkEnvironment({ gh: connect() });
   } else if (cmd === 'publish') {
     const dir = opt('--files');
     const r = await publish({ gh: connect(), files: dir ? await readFiles(dir) : [], today, appBot: appBot() });
@@ -397,7 +497,7 @@ async function main(args) {
   } else if (cmd === 'confirm') {
     await confirm({ gh: connect(), pr: number(), mergeSha: opt('--merge-sha') });
   } else {
-    throw new Error('usage: daily-pr.mjs collect|check|publish|verify|merge|confirm …');
+    throw new Error('usage: daily-pr.mjs collect|check|environment|publish|verify|merge|confirm …');
   }
 }
 

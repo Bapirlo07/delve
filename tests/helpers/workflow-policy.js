@@ -16,8 +16,11 @@
 // - nothing pushes to the repository: every workflow sets its own permissions and none may write,
 //   and the only credential that can write, the daily app's token, is made only in the publish and
 //   merge steps of daily-questions.yml, which open and merge one pull request of day files;
-// - daily-questions.yml keeps the database and Gemini secrets in the step that builds the files,
-//   hands on only checked day files, and merges only after its own check and the safety checks.
+// - the app's key is a secret of the daily-publish environment (which only main may use), and only
+//   those two jobs name that environment, each checking first that it is still limited to main;
+// - daily-questions.yml keeps the database and Gemini secrets in the step that builds the files
+//   (and the database's in the read-only check of the day boundary after it), hands on only checked
+//   day files, and merges only after its own check and the safety checks.
 //
 // policyProblems() lists every rule a set of workflows breaks. Each step is read from the parsed
 // YAML, however it is written (`- id:`, `- if:`, `- name:` …), and every path of a step is checked.
@@ -43,6 +46,10 @@ const APP_TOKEN_WITH = {
   'permission-contents': 'write',
   'permission-pull-requests': 'write',
 };
+// The environment that holds the app's key; GitHub lets only main's runs use it.
+const APP_ENVIRONMENT = 'daily-publish';
+// What the token jobs' own workflow token may do: read, and read the environment's rules.
+const APP_JOB_PERMISSIONS = { contents: 'read', actions: 'read' };
 const DOWNLOAD = 'actions/download-artifact';
 const DAILY_UPLOAD = { name: 'daily-files', path: '${{ runner.temp }}/daily-files/', 'retention-days': 1, 'if-no-files-found': 'error', overwrite: true };
 // The generation step, exactly as it was before publishing went through pull requests.
@@ -59,6 +66,9 @@ const BUILD_ENV = {
   GEMINI_MODEL: '${{ vars.GEMINI_MODEL }}',
   REBUILD: "${{ inputs.rebuild && '--force' || '' }}",
 };
+// The read-only check, after the build, that the live database's day starts at 00:00 UTC.
+const BOUNDARY_RUN = 'deno run --allow-net --allow-read --allow-env tools/check-day-boundary.mjs';
+const BOUNDARY_ENV = { SUPABASE_DB_URL: '${{ secrets.SUPABASE_DB_URL }}' };
 const PUSH = /\bgit\b[^\n;&|]*\s(?:push|commit)\b/;
 
 // Actions that publish nothing: they fetch the code or install tools.
@@ -113,6 +123,9 @@ export function policyProblems(files, gitignore) {
     for (const [jobId, job] of Object.entries(wf.jobs)) {
       const where = `${name} › ${jobId}`;
       if (job?.uses) add(where, `calls another workflow (${job.uses}), which these checks can't see into`);
+      if (job?.environment !== undefined && !(isDaily && APP_TOKEN_JOBS.includes(jobId))) {
+        add(where, `uses an environment; only the publish and merge jobs of ${DAILY_WORKFLOW} may (${APP_ENVIRONMENT} holds the daily app's key)`);
+      }
       for (const scope of writesOf(job?.permissions)) add(where, `may write ${scope}; no workflow writes to the repository (the daily files go through the daily app's pull request)`);
       for (const [i, step] of (job?.steps || []).entries()) {
         const at = `${where} › ${label(step, i)}`;
@@ -193,7 +206,9 @@ function dailyProblems(wf, text, add) {
     if (!['SUPABASE_DB_URL', 'GEMINI_API_KEY', 'DAILY_APP_PRIVATE_KEY'].includes(m[1])) add(name, `reads ${m[0]}; it needs only the database and Gemini secrets and the daily app's key`);
   }
   const count = re => (code.match(re) || []).length;
-  if (count(/\bsecrets\.SUPABASE_DB_URL\b/g) !== 1 || count(/\bsecrets\.GEMINI_API_KEY\b/g) !== 1) add(name, 'reads the database or Gemini secret other than once each, in Build question files');
+  if (count(/\bsecrets\.SUPABASE_DB_URL\b/g) !== 2 || count(/\bsecrets\.GEMINI_API_KEY\b/g) !== 1) {
+    add(name, 'reads the database or Gemini secret other than in Build question files (and the database\'s in Check the day boundary)');
+  }
   if (count(/\bsecrets\.DAILY_APP_PRIVATE_KEY\b/g) !== APP_TOKEN_JOBS.length) add(name, 'reads the daily app\'s key other than in the publish and merge jobs\' token steps');
   if (count(/\bsteps\.app\.outputs\.token\b/g) !== 2) add(name, 'hands the daily app\'s token to steps other than the one that publishes and the one that merges');
 
@@ -219,8 +234,12 @@ function dailyProblems(wf, text, add) {
       }
       if (SENDS.test(run)) add(at, 'sends something off the runner or calls GitHub itself; only tools/daily-pr.mjs talks to GitHub');
       if (/\bdeno\s+run\b[^\n]*(?:\s-A\b|--allow-all\b)/.test(run)) add(at, 'runs with every permission; each step names what it may read, write and reach');
-      if (/\bsecrets\.(?:SUPABASE_DB_URL|GEMINI_API_KEY)\b/.test(stepText) && !(id === 'generate' && s.name === 'Build question files')) {
-        add(at, 'reads the database or Gemini secret outside Build question files');
+      const isBoundary = id === 'generate' && s.name === 'Check the day boundary' && String(s.run || '').trim() === BOUNDARY_RUN && same(s.env, BOUNDARY_ENV);
+      if (/\bsecrets\.GEMINI_API_KEY\b/.test(stepText) && !(id === 'generate' && s.name === 'Build question files')) {
+        add(at, 'reads the Gemini secret outside Build question files');
+      }
+      if (/\bsecrets\.SUPABASE_DB_URL\b/.test(stepText) && !(id === 'generate' && s.name === 'Build question files') && !isBoundary) {
+        add(at, 'reads the database secret outside Build question files and the read-only Check the day boundary');
       }
       if (/\bsecrets\.DAILY_APP_PRIVATE_KEY\b/.test(stepText) && !(isAction(s, APP_TOKEN) && APP_TOKEN_JOBS.includes(id))) {
         add(at, 'reads the daily app\'s key outside the token steps');
@@ -242,23 +261,42 @@ function dailyProblems(wf, text, add) {
   const b = steps('generate')[build] || {};
   if (build < 0 || String(b.run || '').trim() !== BUILD_RUN || !same(b.env, BUILD_ENV)) add(name, 'Build question files must stay exactly as it was (same secrets, same generators)');
   if (job('generate').permissions !== undefined || job('generate').needs !== undefined) add(name, 'generate must keep the workflow\'s read-only permissions and come first');
-  if (!(collect > build)) add(name, 'the new files must be checked (tools/daily-pr.mjs collect, id: collect) after they are built');
+  const boundary = find('generate', s => s.name === 'Check the day boundary');
+  const bs = steps('generate')[boundary] || {};
+  if (!(boundary > build) || String(bs.run || '').trim() !== BOUNDARY_RUN || !same(bs.env, BOUNDARY_ENV) || bs.if !== undefined) {
+    add(name, 'the live day boundary must be checked (tools/check-day-boundary.mjs), every run, after the files are built');
+  }
+  if (!(collect > boundary)) add(name, 'the new files must be checked (tools/daily-pr.mjs collect, id: collect) after they are built and the day boundary is checked');
   if (uploads.length !== 1 || !(uploads[0] > collect)) add(name, 'generate must hand on the files once, after checking them');
   const u = steps('generate')[uploads[0]] || {};
   if (u.if !== "steps.collect.outputs.changed == 'true'" || !same(u.with, DAILY_UPLOAD)) {
     add(name, `the hand-over must be only the checked day files (${DAILY_UPLOAD.path}), kept for one day, and only when some changed`);
   }
 
+  // publish and merge: the only jobs in the key's environment, with the read-only workflow token
+  // (and Actions read, for the environment's rules), each checking that environment before the
+  // token is made.
+  const isEnvironmentCheck = s => runs(s, 'environment') && s.env?.GH_TOKEN === '${{ github.token }}' && Object.keys(s.env).length === 1;
+  for (const id of APP_TOKEN_JOBS) {
+    if (job(id).environment !== APP_ENVIRONMENT) add(name, `${id} must run in the ${APP_ENVIRONMENT} environment, which holds the daily app's key and lets only main use it`);
+    if (!same(job(id).permissions, APP_JOB_PERMISSIONS)) add(name, `${id} keeps a read-only workflow token (contents and actions read); it writes only with the daily app's`);
+  }
+  for (const id of DAILY_JOBS) {
+    if (!APP_TOKEN_JOBS.includes(id) && job(id).environment !== undefined) add(name, `${id} must not use an environment; only publish and merge get the daily app's key`);
+  }
+
   // publish: only from main's own workflow; checks before the token exists, then publishes.
   const p = job('publish');
   if (!same(asList(p.needs), ['generate'])) add(name, 'publish must need generate');
   if (p.if !== "github.ref == 'refs/heads/main'") add(name, 'publish must run only from main (`if: github.ref == \'refs/heads/main\'`)');
-  if (p.permissions !== undefined) add(name, 'publish keeps the read-only token; it writes only with the daily app\'s');
   const check = find('publish', s => runs(s, 'check'));
   const token = find('publish', s => isAction(s, APP_TOKEN));
   const pub = find('publish', s => s.id === 'publish' && runs(s, 'publish'));
   const download = find('publish', s => isAction(s, DOWNLOAD));
-  if (!(download >= 0 && check > download && token > check && pub > token)) add(name, 'publish must fetch the files, check them again, then get the token, then publish');
+  const envCheck = find('publish', isEnvironmentCheck);
+  if (!(download >= 0 && check > download && envCheck > check && token > envCheck && pub > token)) {
+    add(name, 'publish must fetch the files, check them again, check the key\'s environment, then get the token, then publish');
+  }
 
   // verify: read-only; the exact commit publish made.
   const v = job('verify');
@@ -272,8 +310,11 @@ function dailyProblems(wf, text, add) {
   // merge: only after verify, only that commit.
   const m = job('merge');
   if (!asList(m.needs).includes('verify') || !asList(m.needs).includes('publish') || m.if !== undefined) add(name, 'merge must need verify (and publish), with no condition that could run it otherwise');
-  if (m.permissions !== undefined) add(name, 'merge keeps the read-only token; it merges only with the daily app\'s');
-  const ms = steps('merge')[find('merge', s => s.id === 'merge' && runs(s, 'merge'))];
+  const mergeAt = find('merge', s => s.id === 'merge' && runs(s, 'merge'));
+  const mergeEnv = find('merge', isEnvironmentCheck);
+  const mergeToken = find('merge', s => isAction(s, APP_TOKEN));
+  if (!(mergeEnv >= 0 && mergeToken > mergeEnv && mergeAt > mergeToken)) add(name, 'merge must check the key\'s environment, then get the token, then merge');
+  const ms = steps('merge')[mergeAt];
   if (!ms || !ms.run.includes('merge --pr "$PR" --sha "$SHA"') || ms.env?.SHA !== '${{ needs.publish.outputs.sha }}') add(name, 'merge must merge only the commit verify checked');
 
   // pages: read-only, after the merge.

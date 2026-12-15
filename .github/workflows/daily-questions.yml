@@ -4,16 +4,23 @@ name: Daily questions
 # main. Each part is its own job, on its own runner, holding only what it needs:
 #
 #   generate  the database and Gemini secrets, read-only: builds the files exactly as before, checks
-#             them (only day files, each valid, no answers before the day is over) and hands only
-#             those files to the publish job, kept for a day
-#   publish   no database or Gemini secrets: checks the files again, then, with a token from the
+#             that the live database still starts the game's day at 00:00 UTC (a read-only query;
+#             with no database it stops here, so the old generator's files are never published),
+#             checks the files (only day files, each valid, no answers before the day is over) and
+#             hands only those files to the publish job, kept for a day
+#   publish   no database or Gemini secrets: checks the files again, checks the daily-publish
+#             environment still lets only main use the app's key, then, with a token from the
 #             repository's own daily app (contents and pull requests, this repository only, revoked
 #             when the job ends), puts them in one commit on top of main on the
 #             automation/daily-questions branch and opens or updates its one pull request
 #   verify    read-only: checks that exact commit independently and waits for main's Backup safety
 #             checks to pass on it
-#   merge     the app's token again: squash-merges the pull request only if it is still at that commit
+#   merge     the environment check and the app's token again: squash-merges the pull request only
+#             if it is still at that commit
 #   pages     read-only: checks main has the merge and waits for GitHub Pages to publish it
+#
+# The app's key is a secret of the daily-publish environment, which only main may use (GitHub
+# refuses any other branch), and only the token steps of publish and merge read it.
 #
 # A failed check stops the run before anything after it, GitHub emails the failure, and the next
 # run picks up what is left. tools/daily-pr.mjs does every step; docs/operations.md has the setup.
@@ -71,6 +78,11 @@ jobs:
             node tools/generate-daily.mjs --days 2 $REBUILD
           fi
 
+      - name: Check the day boundary
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: deno run --allow-net --allow-read --allow-env tools/check-day-boundary.mjs
+
       - name: Check the new files
         id: collect
         run: deno run --allow-read --allow-run=git --allow-write="$RUNNER_TEMP/daily-files,$GITHUB_OUTPUT" --allow-env=GITHUB_OUTPUT tools/daily-pr.mjs collect --out "$RUNNER_TEMP/daily-files"
@@ -88,8 +100,12 @@ jobs:
   publish:
     needs: generate
     if: github.ref == 'refs/heads/main'
+    environment: daily-publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       pr: ${{ steps.publish.outputs.pr }}
       sha: ${{ steps.publish.outputs.sha }}
@@ -121,6 +137,11 @@ jobs:
             echo "::error::The daily app isn't set up (DAILY_APP_CLIENT_ID; see docs/operations.md). Nothing was published."
             exit 1
           fi
+
+      - name: Check the key's environment lets only main use it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: deno run --allow-read --allow-env=GH_TOKEN,GITHUB_REPOSITORY,GITHUB_API_URL --allow-net=api.github.com tools/daily-pr.mjs environment
 
       - name: Get a token from the daily app
         id: app
@@ -167,8 +188,12 @@ jobs:
 
   merge:
     needs: [publish, verify]
+    environment: daily-publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       merged: ${{ steps.merge.outputs.merged }}
     steps:
@@ -179,6 +204,11 @@ jobs:
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: v2.x
+
+      - name: Check the key's environment lets only main use it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: deno run --allow-read --allow-env=GH_TOKEN,GITHUB_REPOSITORY,GITHUB_API_URL --allow-net=api.github.com tools/daily-pr.mjs environment
 
       - name: Get a token from the daily app
         id: app

@@ -2,7 +2,9 @@
 // no file for today or a later day carries answers, and the rules in tools/daily-files.js, which
 // the daily job applies before it publishes and again before it merges, refuse what they should.
 import { assert, assertEquals, assertMatch, assertThrows } from '@std/assert';
-import { addDays, changeProblems, DAY_FILE, dayFileProblems, MAX_FILE_BYTES, MAX_FILES, parsePorcelain, utcDay } from '../tools/daily-files.js';
+import { addDays, changeProblems, DAY_FILE, dayFileProblems, MAX_FILE_BYTES, MAX_FILES, parsePorcelain, RESET_UTC_HOUR, utcDay } from '../tools/daily-files.js';
+import { dayBoundaryProblems } from '../tools/check-day-boundary.mjs';
+import { createTestDb } from './helpers/db.js';
 import { dayText } from './helpers/daily.js';
 
 const ROOT = new URL('../', import.meta.url);
@@ -46,6 +48,52 @@ Deno.test('a challenge day starts at 00:00 UTC, the day these rules use', async 
     if (/reset_utc_hour/.test(sql)) found.push([e.name, (sql.match(/"reset_utc_hour":\s*(\d+)/) || [])[1]]);
   }
   assertEquals(found, [['20261202000100_question_engine.sql', '0']]);
+  assertEquals(RESET_UTC_HOUR, 0);
+});
+
+Deno.test('the daily job reads the live day boundary read-only, and stops unless the day starts at 00:00 UTC', async () => {
+  const db = await createTestDb();
+  try {
+    const set = value => db.query(`update scoring_config set value = jsonb_set(value, '{reset_utc_hour}', $1::jsonb) where key = 'daily'`, [JSON.stringify(value)]);
+    assertEquals(await dayBoundaryProblems(db), { hour: 0, problems: [] }, 'as the migration sets it');
+    for (const hour of [1, 5, 23, '6']) {
+      await set(hour);
+      const r = await dayBoundaryProblems(db);
+      assertEquals(r.hour, Number(hour));
+      assertEquals(r.problems.length, 1);
+      assertMatch(r.problems[0], new RegExp(`starts the game's day at ${String(hour).padStart(2, '0')}:00 UTC`));
+    }
+    // Read as the scheduler and the server read it: what they would treat as 0 is 0.
+    for (const hour of [0, null, 'not a number', -3]) {
+      await set(hour);
+      assertEquals((await dayBoundaryProblems(db)).problems, [], JSON.stringify(hour));
+    }
+    await set(99);
+    assertEquals((await dayBoundaryProblems(db)).hour, 23, 'clamped as the scheduler clamps it');
+    await db.query(`delete from scoring_config where key = 'daily'`);
+    assertEquals((await dayBoundaryProblems(db)).problems, [], 'no row: the scheduler\'s default, 0');
+
+    // The check's transaction is read-only before it reads anything, so it can't change the
+    // database, even if it tried.
+    const seen = [];
+    const recording = { transaction: fn => db.transaction(tx => fn({ query: (sql, params) => (seen.push(sql.trim()), tx.query(sql, params)) })) };
+    await dayBoundaryProblems(recording);
+    assertEquals(seen[0], 'set transaction read only');
+    assert(seen.slice(1).every(q => /^(?:set local|select)\b/i.test(q)), seen.join(' | '));
+    const tries = db.transaction(async tx => {
+      await tx.query('set transaction read only');
+      await tx.query(`insert into scoring_config (key, value) values ('daily', '{}')`);
+    });
+    let refused = false;
+    try {
+      await tries;
+    } catch (e) {
+      refused = /read-only transaction/.test(String(e.message));
+    }
+    assert(refused, 'a write in a read-only transaction is refused');
+  } finally {
+    await db.close();
+  }
 });
 
 Deno.test('today\'s and later days may list prompts only; days that are over may carry answers', () => {
@@ -71,6 +119,42 @@ Deno.test('an answer in today\'s or a later day\'s file is refused, however it i
   refused(at(1), dayText(day(1), { edit: f => (f.answers = 'false') }), 'must say whether');
   // A day ends at 00:00 UTC: the same file is fine a day later.
   assertEquals(dayFileProblems(at(1), dayText(day(1), { answers: true }), day(2)), []);
+});
+
+Deno.test('answers can\'t hide in a field given twice, a nested field or another form of JSON', () => {
+  const clean = dayText(day(1));
+  const leaked = JSON.parse(dayText(day(1), { withT: true })).prompts;
+  assertEquals(JSON.parse(clean.replace('{"date"', `{"prompts":${JSON.stringify(leaked)},"date"`)).prompts, JSON.parse(clean).prompts, 'read as JSON, the first copy is gone');
+  // The file is served as it is, so the first copy would reach every player.
+  refused(at(1), clean.replace('{"date"', `{"prompts":${JSON.stringify(leaked)},"date"`), 'exactly as the generator writes it');
+  refused(at(1), clean.replace('{"date"', '{"answers":true,"date"'), 'exactly as the generator writes it');
+  refused(at(1), clean.replace('"q":', '"t":["a","b","c","d"],"q":'), 'lists answers');
+  refused(at(1), clean.replace('"q":', '"t":["a","b","c","d"],"t":null,"q":'), 'exactly as the generator writes it');
+  refused(at(1), clean.replace('"src":"database"}', '"src":"database","src":"database"}'), 'exactly as the generator writes it');
+  // Other spellings of the same JSON: spacing, escapes.
+  refused(at(1), JSON.stringify(JSON.parse(clean), null, 2) + '\n', 'exactly as the generator writes it');
+  refused(at(1), clean.replace('"src"', '"\\u0073rc"'), 'exactly as the generator writes it');
+  refused(at(1), clean.replace('{"date"', '{\n"date"'), 'exactly as the generator writes it');
+  refused(at(1), clean.replace('\n', '\r\n'), 'exactly as the generator writes it');
+  // Answers nested where a plain value belongs, or under a field the generator doesn't write.
+  refused(at(1), dayText(day(1), { edit: f => (f.prompts[0].q = { text: 'Name a fruit?', t: ['a', 'b', 'c', 'd'] }) }), 'question');
+  refused(at(1), dayText(day(1), { edit: f => (f.prompts[0].q = ['Name a fruit?', ['a', 'b', 'c', 'd']]) }), 'question');
+  refused(at(1), dayText(day(1), { edit: f => (f.prompts[0].id = { slug: 'fruit', t: ['a'] }) }), 'id');
+  refused(at(1), dayText(day(1), { edit: f => (f.prompts[0].id = 'Paris is the answer') }), 'id');
+  refused(at(1), dayText(day(1), { edit: f => (f.prompts[0].src = { from: 'database', t: ['a'] }) }), 'database');
+  refused(at(1), dayText(day(1), { edit: f => (f.prompts[0] = [f.prompts[0], { t: ['a', 'b', 'c', 'd'] }]) }), 'isn\'t an object');
+  refused(at(1), dayText(day(1), { edit: f => (f.prompts[0].answers = ['a']) }), 'fields');
+  refused(at(1), dayText(day(1), { extra: { meta: { t: ['a', 'b', 'c', 'd'] } } }), 'fields');
+  refused(at(1), dayText(day(1), { edit: f => (f.answers = { t: ['a'] }) }), 'must say whether');
+  refused(at(1), dayText(day(1), { edit: f => (f.date = { day: day(1), t: ['a'] }) }), 'another day');
+  refused(at(1), dayText(day(1), { edit: f => (f.generated = `${f.generated} answers: Paris`) }), 'generation time');
+  // A date JavaScript still reads, with words in it.
+  refused(at(1), dayText(day(1), { edit: f => (f.generated = 'Tue Dec 15 2026 00:00:00 GMT+0000 (the answer is Paris)') }), 'generation time');
+  refused(at(1), dayText(day(1), { edit: f => (f.generated = { at: f.generated, t: ['a'] }) }), 'generation time');
+  refused(at(1), dayText(day(1), { edit: f => (f.prompts[0].t = null) }), 'lists answers');
+  refused(at(1), dayText(day(1), { edit: f => (f.prompts[0].t = []) }), 'lists answers');
+  // A question's id may be its slug or its uuid.
+  assertEquals(dayFileProblems(at(1), dayText(day(1), { edit: f => (f.prompts[0].id = crypto.randomUUID()) }), TODAY), []);
 });
 
 Deno.test('a file that isn\'t one the generator writes is refused', () => {

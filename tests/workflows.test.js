@@ -40,10 +40,28 @@ function swapFirst(source, from, to) {
   assert(source.includes(from), `the case expects ${JSON.stringify(from)}`);
   return source.replace(from, () => to);
 }
+// Replaces only the last of several.
+function swapLast(source, from, to) {
+  const i = source.lastIndexOf(from);
+  assert(i >= 0 && source.indexOf(from) !== i, `the case expects more than one ${JSON.stringify(from)}`);
+  return source.slice(0, i) + to + source.slice(i + from.length);
+}
 const TOKEN_WITH = '          permission-contents: write\n          permission-pull-requests: write\n';
-const PUBLISH_JOB = '  publish:\n    needs: generate\n';
 const MERGE_JOB = '  merge:\n    needs: [publish, verify]\n';
 const VERIFY_RUN = '      - name: Check the commit and wait for the safety checks\n';
+const ENVIRONMENT = '    environment: daily-publish\n';
+const BOUNDARY_STEP = `      - name: Check the day boundary
+        env:
+          SUPABASE_DB_URL: \${{ secrets.SUPABASE_DB_URL }}
+        run: deno run --allow-net --allow-read --allow-env tools/check-day-boundary.mjs
+`;
+const APP_JOB_PERMISSIONS = '    permissions:\n      contents: read\n      actions: read\n';
+const ENV_STEP = `      - name: Check the key's environment lets only main use it
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: deno run --allow-read --allow-env=GH_TOKEN,GITHUB_REPOSITORY,GITHUB_API_URL --allow-net=api.github.com tools/daily-pr.mjs environment
+
+`;
 
 Deno.test('the workflows break none of the publishing rules', () => {
   assertEquals(policyProblems(files, gitignore), []);
@@ -251,7 +269,45 @@ jobs:
       - run: git -c user.name=bot commit -am update
 `), 'pushes'],
   ['the daily workflow allowed to write', () => changedDaily(t => swap(t, 'permissions:\n  contents: read\n\nconcurrency', 'permissions:\n  contents: write\n\nconcurrency')), 'may write'],
-  ['a daily job allowed to write', () => changedDaily(t => swap(t, PUBLISH_JOB, PUBLISH_JOB + '    permissions:\n      contents: write\n')), 'may write'],
+  ['a daily job allowed to write', () => changedDaily(t => swapFirst(t, APP_JOB_PERMISSIONS, '    permissions:\n      contents: write\n      actions: read\n')), 'may write'],
+  ['a token job allowed to write actions', () => changedDaily(t => swapLast(t, APP_JOB_PERMISSIONS, '    permissions:\n      contents: read\n      actions: write\n')), 'may write'],
+  ['a token job reading more than it needs', () => changedDaily(t => swapFirst(t, APP_JOB_PERMISSIONS, '    permissions:\n      contents: read\n      actions: read\n      pull-requests: read\n')), 'read-only workflow token'],
+  ['a token job taking the workflow\'s permissions', () => changedDaily(t => swapLast(t, APP_JOB_PERMISSIONS, '')), 'read-only workflow token'],
+  ['publish outside the key\'s environment', () => changedDaily(t => swapFirst(t, ENVIRONMENT, '')), 'publish must run in the daily-publish environment'],
+  ['merge outside the key\'s environment', () => changedDaily(t => swapLast(t, ENVIRONMENT, '')), 'merge must run in the daily-publish environment'],
+  ['the token jobs in another environment', () => changedDaily(t => swapEach(t, ENVIRONMENT, '    environment: production\n', 2)), 'daily-publish environment'],
+  ['the environment written another way', () => changedDaily(t => swapFirst(t, ENVIRONMENT, '    environment:\n      name: daily-publish\n')), 'daily-publish environment'],
+  ['verify in the key\'s environment', () => changedDaily(t => swap(t, '  verify:\n    needs: publish\n', '  verify:\n    needs: publish\n' + ENVIRONMENT)), 'verify must not use an environment'],
+  ['generate in the key\'s environment', () => changedDaily(t => swap(t, '  generate:\n', '  generate:\n' + ENVIRONMENT)), 'generate must not use an environment'],
+  ['another workflow in the key\'s environment', () => added('env.yml', `on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  env:
+    runs-on: ubuntu-latest
+    environment: daily-publish
+    steps:
+      - run: echo hi
+`), 'uses an environment'],
+  ['the day boundary not checked', () => changedDaily(t => swap(t, BOUNDARY_STEP + '\n', '')), 'day boundary must be checked'],
+  ['the day boundary checked only sometimes', () => changedDaily(t => swap(t, BOUNDARY_STEP, BOUNDARY_STEP.replace('        env:', "        if: inputs.rebuild\n        env:"))), 'every run'],
+  ['the day boundary checked after the files are checked', () => changedDaily(t => {
+    const hand = '      - name: Hand the files to the publish job\n';
+    return swap(swap(t, BOUNDARY_STEP + '\n', ''), hand, BOUNDARY_STEP + '\n' + hand);
+  }), 'after they are built and the day boundary is checked'],
+  ['the day boundary check running something else', () => changedDaily(t => swap(t, 'tools/check-day-boundary.mjs', 'tools/schedule-daily.mjs')), 'database secret outside'],
+  ['the day boundary check given the Gemini key', () => changedDaily(t => swap(t, BOUNDARY_STEP, BOUNDARY_STEP.replace('        run:', '          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}\n        run:'))), 'Gemini secret'],
+  ['the database secret given to the file check', () => changedDaily(t => swap(t, '        id: collect\n', '        id: collect\n        env:\n          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}\n')), 'database secret outside'],
+  ['publish without the environment check', () => changedDaily(t => swapFirst(t, ENV_STEP, '')), 'check the key\'s environment'],
+  ['merge without the environment check', () => changedDaily(t => swapLast(t, ENV_STEP, '')), 'check the key\'s environment'],
+  ['the environment checked after the token is made', () => changedDaily(t => {
+    // In merge: the token step first, then the environment check.
+    const a = t.lastIndexOf(ENV_STEP), b = t.indexOf('      - name: Merge the pull request');
+    assert(a >= 0 && b > a);
+    return t.slice(0, a) + t.slice(a + ENV_STEP.length, b) + ENV_STEP + t.slice(b);
+  }), 'merge must check the key\'s environment, then get the token'],
+  ['the environment checked with the app\'s token', () => changedDaily(t => swapFirst(t, ENV_STEP, ENV_STEP.replace('github.token', 'steps.app.outputs.token'))), 'check the key\'s environment'],
+  ['the environment check given a secret', () => changedDaily(t => swapFirst(t, ENV_STEP, ENV_STEP.replace('          GH_TOKEN', '          KEY: ${{ secrets.DAILY_APP_PRIVATE_KEY }}\n          GH_TOKEN'))), 'key'],
   ['another workflow allowed to write', () =>
     changed('ai-questions.yml', swap(text('ai-questions.yml'), 'permissions:\n  contents: read\n', 'permissions:\n  contents: write\n')), 'may write'],
   ['a workflow allowed every permission', () =>

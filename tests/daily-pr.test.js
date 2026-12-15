@@ -1,13 +1,16 @@
 // The daily publisher (tools/daily-pr.mjs) against a stand-in for GitHub (tests/helpers/
 // fake-github.js): a normal day, duplicate and repeated runs, stale pull requests, failed
-// generation, answers in a future day's file, unexpected files, failed or missing checks, merge
-// failures and GitHub Pages; and, in every case, nothing written to main except by a merge.
+// generation, answers in a future day's file, unexpected files (also past GitHub's 300-file
+// comparison limit, and links), file lists GitHub cuts short, failed, missing or forged checks,
+// the environment that holds the app's key, merge failures and GitHub Pages; and, in every case,
+// nothing written to main except by a merge.
 //
-// The last test runs the command line itself, end to end, the way the workflow does; it needs
+// The last test runs the command line itself, end to end, the way the workflow does (with the day
+// boundary check's stop when there is no database); it needs
 // --allow-run, --allow-write and --allow-net=127.0.0.1, so the usual runs skip it:
 //   deno test --allow-read --allow-env --allow-run --allow-write --allow-net=127.0.0.1 tests/daily-pr.test.js
 import { assert, assertEquals, assertNotEquals, assertRejects, assertThrows } from '@std/assert';
-import { BASE, BRANCH, checkFiles, collect, confirm, github, merge, publish, verify } from '../tools/daily-pr.mjs';
+import { BASE, BRANCH, checkEnvironment, checkFiles, collect, confirm, diffTrees, github, merge, publish, verify } from '../tools/daily-pr.mjs';
 import { addDays, utcDay } from '../tools/daily-files.js';
 import { dayText } from './helpers/daily.js';
 import { APP, FakeGitHub, REPO, TOKEN } from './helpers/fake-github.js';
@@ -225,7 +228,7 @@ Deno.test('unexpected files are refused: in what was generated, handed on, or fo
     await fake.pushToBranch(BRANCH, { [at(2)]: dayText(day(2)) });
     const pr = fake.openPull(BRANCH, APP);
     await assertRejects(() => check(gh, { pr, sha: fake.refs.get(BRANCH) }), Error, 'exactly one commit');
-    await assertRejects(() => run(gh), Error, 'not one');
+    await assertRejects(() => run(gh), Error, 'not exactly one');
   }
   // A day file deleted in the pull request.
   {
@@ -275,23 +278,156 @@ Deno.test('safety checks that never finish or never start stop the merge, and a 
   assert(await check(gh, r, clock(finish)));
 });
 
-Deno.test('a passing check from another workflow, another app or another commit doesn\'t count', async () => {
-  const { fake, gh } = await scene();
-  const first = await run(gh); // passes on this commit
-  fake.checks = 'none';
-  const r = await run(gh, [{ path: at(1), text: dayText(day(1), { edit: f => (f.prompts[0].q = 'Rebuilt?') }) }]);
-  const impostors = [
-    [{ slug: 'github-actions' }, '.github/workflows/other.yml', 'pull_request'],
-    [{ slug: 'someone-else' }, '.github/workflows/backup-checks.yml', 'pull_request'],
-    [{ slug: 'github-actions' }, '.github/workflows/backup-checks.yml', 'workflow_dispatch'],
+Deno.test('a passing check from another workflow, run, pull request, fork or app, or made through the API, doesn\'t count', async () => {
+  const forged = [
+    (fake, r) => fake.addRun({ sha: r.sha, pr: r.pr, path: '.github/workflows/other.yml' }),
+    (fake, r) => fake.addRun({ sha: r.sha, pr: r.pr, event: 'workflow_dispatch' }),
+    (fake, r) => fake.addRun({ sha: r.sha, pr: r.pr, repo: 'someone/delve' }),
+    (fake, r) => fake.addRun({ sha: r.sha, pr: r.pr + 1 }),
+    (fake, r) => fake.addRun({ sha: r.sha, pr: r.pr, base: 'other' }),
+    (fake, r) => fake.addRun({ sha: r.sha, pr: null }),
+    (fake, r) => fake.addCheckOnly({ sha: r.sha, suite: 1 }),
   ];
-  for (const [i, [app, path, event]] of impostors.entries()) {
-    fake.checkRuns.push({ id: 1000 + i, name: 'Backup safety checks', head_sha: r.sha, status: 'completed', conclusion: 'success', app, check_suite: { id: 2000 + i } });
-    fake.workflowRuns.push({ id: 3000 + i, path, event, head_sha: r.sha, check_suite_id: 2000 + i });
+  for (const forge of forged) {
+    const { fake, gh } = await scene();
+    fake.checks = 'none';
+    const r = await run(gh);
+    forge(fake, r);
+    await assertRejects(() => check(gh, r), Error, 'in time');
+    assertEquals(fake.mainMoves, []);
   }
-  assertNotEquals(first.sha, r.sha);
-  await assertRejects(() => check(gh, r), Error, 'in time');
-  assertEquals(fake.mainMoves, []);
+  // The real checks failed: a passing check of the same name next to them doesn't help, whether
+  // made through the API in the same check suite or by another workflow on the same commit.
+  for (const forge of [(fake, r, real) => fake.addCheckOnly({ sha: r.sha, suite: real.check_suite_id }), (fake, r) => fake.addRun({ sha: r.sha, pr: r.pr, path: '.github/workflows/other.yml' })]) {
+    const { fake, gh } = await scene();
+    fake.checks = 'failure';
+    const r = await run(gh);
+    forge(fake, r, fake.runs.at(-1));
+    await assertRejects(() => check(gh, r), Error, 'didn\'t pass');
+  }
+  // The real workflow, but its job under another name, or its job's check doesn't match the job.
+  {
+    const { fake, gh } = await scene();
+    fake.checks = 'none';
+    const r = await run(gh);
+    fake.addRun({ sha: r.sha, pr: r.pr, jobName: 'Something else' });
+    await assertRejects(() => check(gh, r), Error, 'didn\'t pass');
+  }
+  {
+    const { fake, gh } = await scene();
+    const r = await run(gh);
+    fake.runs.at(-1).jobs[0].check_suite = { id: 1 };
+    await assertRejects(() => check(gh, r), Error, 'doesn\'t match the job');
+  }
+  // A newer run of the real checks decides: a re-run that failed after one that passed.
+  {
+    const { fake, gh } = await scene();
+    const r = await run(gh);
+    fake.addRun({ sha: r.sha, pr: r.pr, conclusion: 'failure' });
+    await assertRejects(() => check(gh, r), Error, 'didn\'t pass');
+  }
+  // Runs of other events, if GitHub's filter let them through, still don't count.
+  {
+    const { fake, gh } = await scene();
+    fake.checks = 'none';
+    fake.filterEvents = false;
+    const r = await run(gh);
+    fake.addRun({ sha: r.sha, pr: r.pr, event: 'workflow_dispatch' });
+    fake.addRun({ sha: r.sha, pr: r.pr, event: 'push' });
+    await assertRejects(() => check(gh, r), Error, 'in time');
+  }
+  // GitHub lists fewer runs than it counts: the checks can't be confirmed.
+  {
+    const { fake, gh } = await scene();
+    const r = await run(gh);
+    fake.addRun({ sha: r.sha, pr: r.pr, path: '.github/workflows/other.yml' });
+    fake.hideRuns = true;
+    await assertRejects(() => check(gh, r), Error, 'didn\'t list every workflow run');
+  }
+});
+
+Deno.test('what a commit changes comes from its full file lists: a change GitHub\'s comparison leaves out still stops it', async () => {
+  // GitHub's comparison lists at most 300 files without saying so. Here it lists two: the day
+  // files, and not the change to the game that sorts after them.
+  for (const files of [{ [at(1)]: dayText(day(1)), [at(2)]: dayText(day(2)), 'js/game.js': 'leak();\n' }, { [at(1)]: dayText(day(1)), [at(2)]: dayText(day(2)), 'data/daily/zz.txt': 'x' }]) {
+    const { fake, gh } = await scene();
+    fake.compareFileLimit = 2;
+    const sha = await fake.pushToBranch(BRANCH, files);
+    const pr = fake.openPull(BRANCH, APP);
+    await assertRejects(() => check(gh, { pr, sha }), Error, 'add up');
+    await assertRejects(() => run(gh), Error, 'changes the daily job doesn\'t make');
+    fake.compareFileLimit = 300;
+    await assertRejects(() => check(gh, { pr, sha }), Error, 'more than day files');
+    assertEquals(fake.mainMoves, []);
+  }
+  // A comparison that lists fewer files than there are, even only day files, doesn't add up.
+  {
+    const { fake, gh } = await scene();
+    const r = await run(gh);
+    fake.compareFileLimit = 1;
+    await assertRejects(() => check(gh, r), Error, 'comparison lists 1 changed files, but the commit\'s own file lists show 2');
+    await assertRejects(() => run(gh), Error, 'comparison lists 1 changed files');
+  }
+  // GitHub cutting a commit's own file list short stops every step that reads it.
+  {
+    const { fake, gh } = await scene();
+    const r = await run(gh);
+    await check(gh, r);
+    const merged = await mergeIt(gh, r);
+    const next = await run(gh, [{ path: at(2), text: dayText(day(2)) }]);
+    fake.truncateTrees = true;
+    await assertRejects(() => pages(gh, r, merged), Error, 'didn\'t list every file');
+    await assertRejects(() => check(gh, next), Error, 'didn\'t list every file');
+    await assertRejects(() => run(gh, [{ path: at(3), text: dayText(day(3)) }]), Error, 'didn\'t list every file');
+  }
+  // A day file that is a link, or turned into one, isn't a plain file.
+  for (const mode of ['120000', '100755']) {
+    const { fake, gh } = await scene();
+    const sha = await fake.pushToBranch(BRANCH, { [at(1)]: { text: dayText(day(1)), mode } });
+    const pr = fake.openPull(BRANCH, APP);
+    await assertRejects(() => check(gh, { pr, sha }), Error, 'isn\'t a plain file');
+    await assertRejects(() => run(gh, [{ path: at(-1), text: dayText(day(-1), { answers: true }) }]), Error, 'isn\'t a plain file');
+  }
+  {
+    const { fake, gh } = await scene();
+    const sha = await fake.pushToBranch(BRANCH, { [at(0)]: { text: dayText(day(0)), mode: '120000' } });
+    const pr = fake.openPull(BRANCH, APP);
+    await assertRejects(() => check(gh, { pr, sha }), Error, 'changes more than day files');
+  }
+  // GitHub serving a file's text other than the commit's: the text that would be checked isn't
+  // what would be merged, so it stops.
+  {
+    const { fake, gh } = await scene();
+    const r = await run(gh);
+    fake.rawText = (path, text) => path === at(1) ? dayText(day(1), { edit: f => (f.prompts[0].q = 'Something else?') }) : text;
+    await assertRejects(() => check(gh, r), Error, 'contents don\'t match the commit');
+    await assertRejects(() => run(gh, [todaysFiles()[0]]), Error, 'contents don\'t match the pull request\'s commit');
+    assertEquals(fake.mainMoves, []);
+  }
+  // The changes between two file lists.
+  const f = (sha, mode = '100644', type = 'blob') => ({ sha, mode, type });
+  assertEquals(diffTrees(new Map([['a', f('1')], ['b', f('2')], ['c', f('3')], ['d', f('4')]]), new Map([['a', f('1')], ['b', f('9')], ['c', f('3', '120000')], ['e', f('5')]])).map(c => `${c.status} ${c.path}`),
+    ['M b', 'T c', 'D d', 'A e']);
+});
+
+Deno.test('the environment holding the app\'s key must let only main use it, with no bypass', async () => {
+  const env = async change => {
+    const { fake, gh } = await scene();
+    change(fake);
+    return checkEnvironment({ gh, log: quiet });
+  };
+  await env(() => {});
+  await assertRejects(() => env(f => (f.environment = null)), Error, 'there is no daily-publish environment');
+  await assertRejects(() => env(f => (f.environment.can_admins_bypass = true)), Error, 'bypass');
+  await assertRejects(() => env(f => delete f.environment.can_admins_bypass), Error, 'bypass');
+  await assertRejects(() => env(f => (f.environment.deployment_branch_policy = null)), Error, 'Selected branches');
+  await assertRejects(() => env(f => (f.environment.deployment_branch_policy = { protected_branches: true, custom_branch_policies: false })), Error, 'Selected branches');
+  for (const policies of [[], [{ name: 'main', type: 'tag' }], [{ name: '*', type: 'branch' }], [{ name: 'main', type: 'branch' }, { name: 'automation/*', type: 'branch' }]]) {
+    await assertRejects(() => env(f => (f.environment.policies = policies)), Error, 'only deployment branch rule');
+  }
+  const { fake, gh } = await scene();
+  await checkEnvironment({ gh, log: quiet });
+  assertEquals(fake.writes, [], 'checking writes nothing');
 });
 
 Deno.test('merge failures: the pull request moved, a conflict, or GitHub\'s rules say no; nothing is merged', async () => {
@@ -461,6 +597,15 @@ Deno.test({
       assert(!(await cmd(['check', '--files', `${tmp}/odd`])).ok);
       assert((await cmd(['check', '--files', `${tmp}/none`])).ok, 'no files at all is a run with nothing new');
 
+      // With no database the job stops at the day boundary check, before anything is collected:
+      // the old generator's files are never published.
+      const noDb = await new Deno.Command(Deno.execPath(), {
+        args: ['run', '--allow-net', '--allow-read', '--allow-env', new URL('tools/check-day-boundary.mjs', ROOT).pathname],
+        cwd: ROOT.pathname, env: KEEP, clearEnv: true, stdout: 'piped', stderr: 'piped',
+      }).output();
+      const said = new TextDecoder().decode(noDb.stdout) + new TextDecoder().decode(noDb.stderr);
+      assert(!noDb.success && said.includes('::error::No database'), said);
+
       // The GitHub steps, against the stand-in served on this machine.
       const { fake } = await scene();
       const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, async req => {
@@ -469,6 +614,11 @@ Deno.test({
       });
       try {
         const env = { GH_TOKEN: TOKEN, APP_SLUG: APP.replace('[bot]', ''), GITHUB_REPOSITORY: REPO, GITHUB_API_URL: `http://127.0.0.1:${server.addr.port}` };
+        assert((await cmd(['environment'], { env })).ok);
+        fake.environment.can_admins_bypass = true;
+        const open = await cmd(['environment'], { env });
+        assert(!open.ok && open.text.includes('::error::'), open.text);
+        fake.environment.can_admins_bypass = false;
         const p = await cmd(['publish', '--files', out], { env });
         assert(p.ok, p.text);
         assertEquals(p.outputs.pr, '1');
