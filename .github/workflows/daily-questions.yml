@@ -1,5 +1,23 @@
 name: Daily questions
 
+# Makes the game's daily files and publishes them through a pull request; nothing here pushes to
+# main. Each part is its own job, on its own runner, holding only what it needs:
+#
+#   generate  the database and Gemini secrets, read-only: builds the files exactly as before, checks
+#             them (only day files, each valid, no answers before the day is over) and hands only
+#             those files to the publish job, kept for a day
+#   publish   no database or Gemini secrets: checks the files again, then, with a token from the
+#             repository's own daily app (contents and pull requests, this repository only, revoked
+#             when the job ends), puts them in one commit on top of main on the
+#             automation/daily-questions branch and opens or updates its one pull request
+#   verify    read-only: checks that exact commit independently and waits for main's Backup safety
+#             checks to pass on it
+#   merge     the app's token again: squash-merges the pull request only if it is still at that commit
+#   pages     read-only: checks main has the merge and waits for GitHub Pages to publish it
+#
+# A failed check stops the run before anything after it, GitHub emails the failure, and the next
+# run picks up what is left. tools/daily-pr.mjs does every step; docs/operations.md has the setup.
+
 on:
   schedule:
     - cron: '7 0 * * *'
@@ -11,7 +29,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: daily-questions
@@ -21,14 +39,18 @@ jobs:
   generate:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      changed: ${{ steps.collect.outputs.changed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
 
-      - uses: denoland/setup-deno@v2
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: v2.x
 
@@ -49,14 +71,152 @@ jobs:
             node tools/generate-daily.mjs --days 2 $REBUILD
           fi
 
-      - name: Commit new questions
+      - name: Check the new files
+        id: collect
+        run: deno run --allow-read --allow-run=git --allow-write="$RUNNER_TEMP/daily-files,$GITHUB_OUTPUT" --allow-env=GITHUB_OUTPUT tools/daily-pr.mjs collect --out "$RUNNER_TEMP/daily-files"
+
+      - name: Hand the files to the publish job
+        if: steps.collect.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: daily-files
+          path: ${{ runner.temp }}/daily-files/
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: generate
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      pr: ${{ steps.publish.outputs.pr }}
+      sha: ${{ steps.publish.outputs.sha }}
+      app: ${{ steps.app.outputs.app-slug }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Fetch the new files
+        if: needs.generate.outputs.changed == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: daily-files
+          path: ${{ runner.temp }}/daily-files
+
+      - name: Check the files again
+        run: deno run --allow-read tools/daily-pr.mjs check --files "$RUNNER_TEMP/daily-files"
+
+      - name: Check the daily app is set up
+        env:
+          CLIENT_ID: ${{ vars.DAILY_APP_CLIENT_ID }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data
-          if git diff --cached --quiet; then
-            echo "No new question files."
-          else
-            git commit -m "Daily questions for $(date -u +%F)"
-            git push
+          if [ -z "$CLIENT_ID" ]; then
+            echo "::error::The daily app isn't set up (DAILY_APP_CLIENT_ID; see docs/operations.md). Nothing was published."
+            exit 1
           fi
+
+      - name: Get a token from the daily app
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DAILY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DAILY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or update the daily pull request
+        id: publish
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: deno run --allow-read --allow-write="$GITHUB_OUTPUT" --allow-env=GH_TOKEN,APP_SLUG,GITHUB_REPOSITORY,GITHUB_API_URL,GITHUB_OUTPUT --allow-net=api.github.com tools/daily-pr.mjs publish --files "$RUNNER_TEMP/daily-files"
+
+  verify:
+    needs: publish
+    if: needs.publish.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Check the commit and wait for the safety checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_SLUG: ${{ needs.publish.outputs.app }}
+          PR: ${{ needs.publish.outputs.pr }}
+          SHA: ${{ needs.publish.outputs.sha }}
+        run: deno run --allow-read --allow-env=GH_TOKEN,APP_SLUG,GITHUB_REPOSITORY,GITHUB_API_URL --allow-net=api.github.com tools/daily-pr.mjs verify --pr "$PR" --sha "$SHA"
+
+  merge:
+    needs: [publish, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Get a token from the daily app
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DAILY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DAILY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Merge the pull request at the checked commit
+        id: merge
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ needs.publish.outputs.pr }}
+          SHA: ${{ needs.publish.outputs.sha }}
+        run: deno run --allow-read --allow-write="$GITHUB_OUTPUT" --allow-env=GH_TOKEN,GITHUB_REPOSITORY,GITHUB_API_URL,GITHUB_OUTPUT --allow-net=api.github.com tools/daily-pr.mjs merge --pr "$PR" --sha "$SHA"
+
+  pages:
+    needs: [publish, merge]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+      pages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Check main has the merge and GitHub Pages published it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.publish.outputs.pr }}
+          MERGED: ${{ needs.merge.outputs.merged }}
+        run: deno run --allow-read --allow-env=GH_TOKEN,GITHUB_REPOSITORY,GITHUB_API_URL --allow-net=api.github.com tools/daily-pr.mjs confirm --pr "$PR" --merge-sha "$MERGED"

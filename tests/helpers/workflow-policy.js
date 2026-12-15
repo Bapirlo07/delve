@@ -12,7 +12,12 @@
 //   never traces its shell;
 // - no workflow restores a backup, or runs pull requests' code with `pull_request_target`;
 // - the safety checks run on every pull request (they are required before merging into main),
-//   read-only and without secrets, and nothing in them can be skipped or have its failure ignored.
+//   read-only and without secrets, and nothing in them can be skipped or have its failure ignored;
+// - nothing pushes to the repository: every workflow sets its own permissions and none may write,
+//   and the only credential that can write, the daily app's token, is made only in the publish and
+//   merge steps of daily-questions.yml, which open and merge one pull request of day files;
+// - daily-questions.yml keeps the database and Gemini secrets in the step that builds the files,
+//   hands on only checked day files, and merges only after its own check and the safety checks.
 //
 // policyProblems() lists every rule a set of workflows breaks. Each step is read from the parsed
 // YAML, however it is written (`- id:`, `- if:`, `- name:` …), and every path of a step is checked.
@@ -25,8 +30,36 @@ export const CHECKS_WORKFLOW = 'backup-checks.yml';
 // The name main's ruleset requires to pass: renaming the job would leave it waiting for ever.
 export const CHECK_NAME = 'Backup safety checks';
 // What the checks must run, each in full.
-const CHECK_TESTS = ['tests/workflows.test.js', 'tests/restore-target.test.js', 'tests/backup.test.js'];
+const CHECK_TESTS = ['tests/workflows.test.js', 'tests/restore-target.test.js', 'tests/backup.test.js', 'tests/daily-files.test.js', 'tests/daily-pr.test.js'];
 const DRILL = 'deno task backup-drill';
+export const DAILY_WORKFLOW = 'daily-questions.yml';
+const DAILY_JOBS = ['generate', 'publish', 'verify', 'merge', 'pages'];
+// Makes the daily app's token: only in these jobs of the daily workflow, asking for exactly this.
+const APP_TOKEN = 'actions/create-github-app-token';
+const APP_TOKEN_JOBS = ['publish', 'merge'];
+const APP_TOKEN_WITH = {
+  'client-id': '${{ vars.DAILY_APP_CLIENT_ID }}',
+  'private-key': '${{ secrets.DAILY_APP_PRIVATE_KEY }}',
+  'permission-contents': 'write',
+  'permission-pull-requests': 'write',
+};
+const DOWNLOAD = 'actions/download-artifact';
+const DAILY_UPLOAD = { name: 'daily-files', path: '${{ runner.temp }}/daily-files/', 'retention-days': 1, 'if-no-files-found': 'error', overwrite: true };
+// The generation step, exactly as it was before publishing went through pull requests.
+const BUILD_RUN = [
+  'if [ -n "$SUPABASE_DB_URL" ]; then',
+  '  deno task schedule-daily $REBUILD',
+  'else',
+  '  node tools/generate-daily.mjs --days 2 $REBUILD',
+  'fi',
+].join('\n');
+const BUILD_ENV = {
+  SUPABASE_DB_URL: '${{ secrets.SUPABASE_DB_URL }}',
+  GEMINI_API_KEY: '${{ secrets.GEMINI_API_KEY }}',
+  GEMINI_MODEL: '${{ vars.GEMINI_MODEL }}',
+  REBUILD: "${{ inputs.rebuild && '--force' || '' }}",
+};
+const PUSH = /\bgit\b[^\n;&|]*\s(?:push|commit)\b/;
 
 // Actions that publish nothing: they fetch the code or install tools.
 const SAFE_ACTIONS = new Set(['actions/checkout', 'denoland/setup-deno', 'actions/setup-node']);
@@ -67,22 +100,37 @@ export function policyProblems(files, gitignore) {
     }
     const isBackup = name === BACKUP_WORKFLOW;
     const isChecks = name === CHECKS_WORKFLOW;
+    const isDaily = name === DAILY_WORKFLOW;
     const on = wf.on ?? wf[true];
     if (triggersOf(on).includes('pull_request_target')) {
       add(name, 'runs on pull_request_target, which gives pull requests\' code the secrets and write access');
     }
     if (/\bRESTORE_DB_URL\b/.test(text)) add(name, 'restores a backup (RESTORE_DB_URL); restores are only done by hand, into a scratch project');
+    // Nothing pushes: the token GitHub gives a workflow can't write, and only the daily app's can.
+    if (wf.permissions === undefined) add(name, 'must set its own `permissions` (read-only), not take the repository default');
+    for (const scope of writesOf(wf.permissions)) add(name, `may write ${scope}; no workflow writes to the repository (the daily files go through the daily app's pull request)`);
+    if (!isDaily && /\b(?:DAILY_APP_PRIVATE_KEY|DAILY_APP_CLIENT_ID)\b/.test(text)) add(name, 'uses the daily app; only daily-questions.yml may');
     for (const [jobId, job] of Object.entries(wf.jobs)) {
       const where = `${name} › ${jobId}`;
       if (job?.uses) add(where, `calls another workflow (${job.uses}), which these checks can't see into`);
+      for (const scope of writesOf(job?.permissions)) add(where, `may write ${scope}; no workflow writes to the repository (the daily files go through the daily app's pull request)`);
       for (const [i, step] of (job?.steps || []).entries()) {
         const at = `${where} › ${label(step, i)}`;
         if (step.uses) {
           const action = String(step.uses).split('@')[0];
+          if (action === 'actions/checkout' && step.with && ('token' in step.with || 'ssh-key' in step.with)) {
+            add(at, 'checks out with its own credentials, which could push');
+          }
           if (SAFE_ACTIONS.has(action)) {
             // publishes nothing
           } else if (CACHE.test(action)) {
             if (isBackup) add(at, `keeps files between runs (${action}); the backup workflow must keep nothing`);
+          } else if (action === APP_TOKEN) {
+            if (!isDaily || !APP_TOKEN_JOBS.includes(jobId)) add(at, `makes a token that can write (${action}); only the publish and merge jobs of ${DAILY_WORKFLOW} may`);
+          } else if (action === DOWNLOAD) {
+            if (!isDaily || jobId !== 'publish') add(at, `downloads an artifact; only the publish job of ${DAILY_WORKFLOW} may, for the day files`);
+          } else if (action === UPLOAD && isDaily && jobId === 'generate') {
+            // only the day files, checked in dailyProblems()
           } else if (action === UPLOAD) {
             if (!isBackup) add(at, `uploads an artifact; only ${BACKUP_WORKFLOW} may upload, and only its encrypted backup`);
             const paths = pathsOf(step);
@@ -99,6 +147,7 @@ export function policyProblems(files, gitignore) {
           add(at, 'runs the backup tool; only the backup step of backup.yml may (and the checks, the drill)');
         }
         if (WIDE_GIT_ADD.test(run)) add(at, 'adds files to git by force, all at once, or from backups/');
+        if (PUSH.test(run)) add(at, 'commits or pushes with git; nothing may push (the daily files go through a pull request)');
         if (isBackup) {
           if (SENDS.test(run)) add(at, 'sends something off the runner; the backup workflow may only upload its encrypted file');
           if (TRACING.test(run) || (step.shell && TRACING.test(String(step.shell)))) add(at, 'traces or dumps the shell, which could print a key');
@@ -109,9 +158,11 @@ export function policyProblems(files, gitignore) {
     }
     if (isBackup) backupProblems(wf, text, add);
     if (isChecks) checksProblems(wf, text, add);
+    if (isDaily) dailyProblems(wf, text, add);
   }
 
   if (!files.some(f => f.name === BACKUP_WORKFLOW)) problems.push(`${BACKUP_WORKFLOW} is missing`);
+  if (!files.some(f => f.name === DAILY_WORKFLOW)) problems.push(`${DAILY_WORKFLOW} is missing; it publishes the game's daily files`);
   if (!files.some(f => f.name === CHECKS_WORKFLOW)) problems.push(`${CHECKS_WORKFLOW} is missing; main requires its check before merging`);
   const ignore = gitignore.split('\n').map(l => l.trim());
   if (!ignore.includes('backups/')) problems.push('.gitignore: backups/ must be ignored (hand-made and decrypted backups go there)');
@@ -120,6 +171,117 @@ export function policyProblems(files, gitignore) {
 }
 
 const triggersOf = on => typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on || {});
+// What a `permissions` value lets the workflow's token write.
+const writesOf = p => typeof p === 'string' ? (/write/.test(p) ? [p] : []) : Object.entries(p || {}).filter(([, v]) => v !== 'read' && v !== 'none').map(([k]) => k);
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const asList = v => Array.isArray(v) ? v : v === undefined ? [] : [v];
+
+// The daily workflow's own shape. Generation keeps its secrets and can't write; only checked day
+// files reach the publish job, which has no database or Gemini secrets; the app's token exists only
+// for the steps that open and merge the pull request; and nothing merges until the commit has been
+// checked independently and the safety checks have passed on it.
+function dailyProblems(wf, text, add) {
+  const name = DAILY_WORKFLOW;
+  const code = text.split('\n').filter(l => !/^\s*#/.test(l)).join('\n');
+  for (const t of triggersOf(wf.on ?? wf[true])) {
+    if (!['schedule', 'workflow_dispatch'].includes(t)) add(name, `runs on ${t}; it runs on its schedule or by hand only`);
+  }
+  if (!same(wf.permissions, { contents: 'read' })) add(name, 'needs exactly `permissions: contents: read`; the daily app makes the only changes');
+  if (wf.env || wf.defaults) add(name, 'sets workflow-wide env or defaults');
+  if (!same(Object.keys(wf.jobs), DAILY_JOBS)) add(name, `must have exactly the jobs ${DAILY_JOBS.join(', ')}`);
+  for (const m of code.matchAll(/\bsecrets\b(?:\.([A-Za-z_]\w*))?/g)) {
+    if (!['SUPABASE_DB_URL', 'GEMINI_API_KEY', 'DAILY_APP_PRIVATE_KEY'].includes(m[1])) add(name, `reads ${m[0]}; it needs only the database and Gemini secrets and the daily app's key`);
+  }
+  const count = re => (code.match(re) || []).length;
+  if (count(/\bsecrets\.SUPABASE_DB_URL\b/g) !== 1 || count(/\bsecrets\.GEMINI_API_KEY\b/g) !== 1) add(name, 'reads the database or Gemini secret other than once each, in Build question files');
+  if (count(/\bsecrets\.DAILY_APP_PRIVATE_KEY\b/g) !== APP_TOKEN_JOBS.length) add(name, 'reads the daily app\'s key other than in the publish and merge jobs\' token steps');
+  if (count(/\bsteps\.app\.outputs\.token\b/g) !== 2) add(name, 'hands the daily app\'s token to steps other than the one that publishes and the one that merges');
+
+  const job = id => (wf.jobs[id] && typeof wf.jobs[id] === 'object' ? wf.jobs[id] : {});
+  const steps = id => job(id).steps || [];
+  const find = (id, test) => steps(id).findIndex(test);
+  const runs = (s, tool) => typeof s.run === 'string' && s.run.includes(`tools/daily-pr.mjs ${tool}`);
+  const isAction = (s, action) => String(s.uses || '').split('@')[0] === action;
+
+  for (const [id, j] of Object.entries(wf.jobs)) {
+    const where = `${name} › ${id}`;
+    if (j?.['continue-on-error'] !== undefined) add(where, 'has continue-on-error, so a failure would let the run go on');
+    if (j?.env || j?.defaults || j?.container || j?.services || j?.strategy) add(where, 'sets job env, defaults, a container, services or a matrix');
+    for (const [i, s] of (j?.steps || []).entries()) {
+      const at = `${where} › ${label(s, i)}`;
+      const run = typeof s.run === 'string' ? s.run : '';
+      const stepText = JSON.stringify(s);
+      if (s.uses && !/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/.test(String(s.uses))) add(at, `uses ${s.uses}; actions here are pinned to a full commit`);
+      if (s['continue-on-error'] !== undefined) add(at, 'has continue-on-error, so a failure would pass');
+      if (s.shell) add(at, 'sets its own shell; the default stops at the first failure');
+      if (isAction(s, 'actions/checkout') && !same(s.with, { 'persist-credentials': false })) {
+        add(at, 'must check out only this commit with `persist-credentials: false`, leaving no token on the runner');
+      }
+      if (SENDS.test(run)) add(at, 'sends something off the runner or calls GitHub itself; only tools/daily-pr.mjs talks to GitHub');
+      if (/\bdeno\s+run\b[^\n]*(?:\s-A\b|--allow-all\b)/.test(run)) add(at, 'runs with every permission; each step names what it may read, write and reach');
+      if (/\bsecrets\.(?:SUPABASE_DB_URL|GEMINI_API_KEY)\b/.test(stepText) && !(id === 'generate' && s.name === 'Build question files')) {
+        add(at, 'reads the database or Gemini secret outside Build question files');
+      }
+      if (/\bsecrets\.DAILY_APP_PRIVATE_KEY\b/.test(stepText) && !(isAction(s, APP_TOKEN) && APP_TOKEN_JOBS.includes(id))) {
+        add(at, 'reads the daily app\'s key outside the token steps');
+      }
+      if (isAction(s, APP_TOKEN) && !same(s.with, APP_TOKEN_WITH)) {
+        add(at, 'must ask the daily app for exactly contents and pull requests, for this repository only, revoked when the job ends');
+      }
+      if (/\bsteps\.app\.outputs\.token\b/.test(stepText)) {
+        const allowed = (id === 'publish' && runs(s, 'publish')) || (id === 'merge' && runs(s, 'merge'));
+        if (!allowed || s.env?.GH_TOKEN !== '${{ steps.app.outputs.token }}') add(at, 'gets the daily app\'s token; only the publish and merge steps may');
+      }
+    }
+  }
+
+  // generate: the files exactly as before, then checked, then handed on (and nothing else).
+  const build = find('generate', s => s.name === 'Build question files');
+  const collect = find('generate', s => s.id === 'collect' && runs(s, 'collect'));
+  const uploads = steps('generate').flatMap((s, i) => isAction(s, UPLOAD) ? [i] : []);
+  const b = steps('generate')[build] || {};
+  if (build < 0 || String(b.run || '').trim() !== BUILD_RUN || !same(b.env, BUILD_ENV)) add(name, 'Build question files must stay exactly as it was (same secrets, same generators)');
+  if (job('generate').permissions !== undefined || job('generate').needs !== undefined) add(name, 'generate must keep the workflow\'s read-only permissions and come first');
+  if (!(collect > build)) add(name, 'the new files must be checked (tools/daily-pr.mjs collect, id: collect) after they are built');
+  if (uploads.length !== 1 || !(uploads[0] > collect)) add(name, 'generate must hand on the files once, after checking them');
+  const u = steps('generate')[uploads[0]] || {};
+  if (u.if !== "steps.collect.outputs.changed == 'true'" || !same(u.with, DAILY_UPLOAD)) {
+    add(name, `the hand-over must be only the checked day files (${DAILY_UPLOAD.path}), kept for one day, and only when some changed`);
+  }
+
+  // publish: only from main's own workflow; checks before the token exists, then publishes.
+  const p = job('publish');
+  if (!same(asList(p.needs), ['generate'])) add(name, 'publish must need generate');
+  if (p.if !== "github.ref == 'refs/heads/main'") add(name, 'publish must run only from main (`if: github.ref == \'refs/heads/main\'`)');
+  if (p.permissions !== undefined) add(name, 'publish keeps the read-only token; it writes only with the daily app\'s');
+  const check = find('publish', s => runs(s, 'check'));
+  const token = find('publish', s => isAction(s, APP_TOKEN));
+  const pub = find('publish', s => s.id === 'publish' && runs(s, 'publish'));
+  const download = find('publish', s => isAction(s, DOWNLOAD));
+  if (!(download >= 0 && check > download && token > check && pub > token)) add(name, 'publish must fetch the files, check them again, then get the token, then publish');
+
+  // verify: read-only; the exact commit publish made.
+  const v = job('verify');
+  if (!same(asList(v.needs), ['publish']) || v.if !== "needs.publish.outputs.pr != ''") add(name, 'verify must need publish and run whenever there is a pull request');
+  if (!same(v.permissions, { contents: 'read', 'pull-requests': 'read', checks: 'read', actions: 'read' })) add(name, 'verify reads only (contents, pull requests, checks, actions)');
+  const vs = steps('verify')[find('verify', s => runs(s, 'verify'))];
+  if (!vs || !vs.run.includes('verify --pr "$PR" --sha "$SHA"') || vs.env?.SHA !== '${{ needs.publish.outputs.sha }}' || vs.env?.GH_TOKEN !== '${{ github.token }}') {
+    add(name, 'verify must check the commit publish made, with the read-only token');
+  }
+
+  // merge: only after verify, only that commit.
+  const m = job('merge');
+  if (!asList(m.needs).includes('verify') || !asList(m.needs).includes('publish') || m.if !== undefined) add(name, 'merge must need verify (and publish), with no condition that could run it otherwise');
+  if (m.permissions !== undefined) add(name, 'merge keeps the read-only token; it merges only with the daily app\'s');
+  const ms = steps('merge')[find('merge', s => s.id === 'merge' && runs(s, 'merge'))];
+  if (!ms || !ms.run.includes('merge --pr "$PR" --sha "$SHA"') || ms.env?.SHA !== '${{ needs.publish.outputs.sha }}') add(name, 'merge must merge only the commit verify checked');
+
+  // pages: read-only, after the merge.
+  const g = job('pages');
+  if (!asList(g.needs).includes('merge') || g.if !== undefined) add(name, 'pages must need merge');
+  if (!same(g.permissions, { contents: 'read', 'pull-requests': 'read', pages: 'read' })) add(name, 'pages reads only (contents, pull requests, pages)');
+  if (find('pages', s => runs(s, 'confirm')) < 0) add(name, 'pages must check GitHub Pages published the merge (tools/daily-pr.mjs confirm)');
+}
 
 // The safety checks' own shape: on every pull request, read-only, no secrets, every test run in
 // full, and no way for a failure to pass. Main's ruleset requires the job by its name.

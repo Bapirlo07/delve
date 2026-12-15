@@ -1,8 +1,9 @@
 // The GitHub Actions workflows, checked against tests/helpers/workflow-policy.js. The repository
-// is public, so nothing a workflow uploads, commits, logs or deploys may be a readable backup.
+// is public, so nothing a workflow uploads, commits, logs or deploys may be a readable backup, and
+// no workflow may push to main: the daily files go through the daily app's checked pull request.
 // The real workflows must pass, and deliberately broken copies of them must each be caught.
 import { assert, assertEquals } from '@std/assert';
-import { BACKUP_WORKFLOW, CHECKS_WORKFLOW, policyProblems } from './helpers/workflow-policy.js';
+import { BACKUP_WORKFLOW, CHECKS_WORKFLOW, DAILY_WORKFLOW, policyProblems } from './helpers/workflow-policy.js';
 
 const ROOT = new URL('../', import.meta.url);
 const DIR = new URL('.github/workflows/', ROOT);
@@ -28,6 +29,21 @@ const changed = (name, newText) => files.filter(f => f.name !== name).concat({ n
 const changedBackup = fn => changed(BACKUP_WORKFLOW, fn(text(BACKUP_WORKFLOW)));
 const added = (name, newText) => files.concat({ name, text: newText });
 const changedChecks = fn => changed(CHECKS_WORKFLOW, fn(text(CHECKS_WORKFLOW)));
+const changedDaily = fn => changed(DAILY_WORKFLOW, fn(text(DAILY_WORKFLOW)));
+// Replaces text that must be there exactly `times` times, everywhere.
+function swapEach(source, from, to, times) {
+  assertEquals(source.split(from).length, times + 1, `the case expects ${times} of ${JSON.stringify(from)}`);
+  return source.split(from).join(to);
+}
+// Replaces only the first of several.
+function swapFirst(source, from, to) {
+  assert(source.includes(from), `the case expects ${JSON.stringify(from)}`);
+  return source.replace(from, () => to);
+}
+const TOKEN_WITH = '          permission-contents: write\n          permission-pull-requests: write\n';
+const PUBLISH_JOB = '  publish:\n    needs: generate\n';
+const MERGE_JOB = '  merge:\n    needs: [publish, verify]\n';
+const VERIFY_RUN = '      - name: Check the commit and wait for the safety checks\n';
 
 Deno.test('the workflows break none of the publishing rules', () => {
   assertEquals(policyProblems(files, gitignore), []);
@@ -141,10 +157,24 @@ jobs:
           git commit -m bank
           git push
 `), 'backup tool'],
-  ['force-adding ignored files in a workflow that commits', () =>
-    changed('daily-questions.yml', swap(text('daily-questions.yml'), 'git add data', 'git add -f backups data')), 'git'],
-  ['adding everything in a workflow that commits', () =>
-    changed('daily-questions.yml', swap(text('daily-questions.yml'), 'git add data', 'git add -A')), 'git'],
+  ['force-adding ignored files in a workflow that commits', () => added('commit.yml', `on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  commit:
+    runs-on: ubuntu-latest
+    steps:
+      - run: git add -f backups data
+`), 'git'],
+  ['adding everything in a workflow that commits', () => added('commit.yml', `on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  commit:
+    runs-on: ubuntu-latest
+    steps:
+      - run: git add -A
+`), 'git'],
   ['a job that may write, inside the backup workflow', () =>
     changedBackup(t => swap(t, '    runs-on: ubuntu-latest\n    timeout-minutes: 15\n', '    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    permissions:\n      contents: write\n')), 'job permissions'],
   ['running on pushes', () => changedBackup(t => swap(t, 'on:\n  schedule:\n', 'on:\n  push:\n  schedule:\n')), 'runs on push'],
@@ -205,6 +235,100 @@ jobs:
         env:
           RESTORE_DB_URL: \${{ secrets.SUPABASE_DB_URL }}
 `), 'RESTORE_DB_URL'],
+
+  // Nothing pushes to main: no workflow can write, and only the daily app's token can.
+  ['pushing to main again from the daily workflow', () => changedDaily(t => t + `
+      - name: Push
+        run: git push origin HEAD:main
+`), 'pushes'],
+  ['a commit from another workflow', () => added('commit.yml', `on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  commit:
+    runs-on: ubuntu-latest
+    steps:
+      - run: git -c user.name=bot commit -am update
+`), 'pushes'],
+  ['the daily workflow allowed to write', () => changedDaily(t => swap(t, 'permissions:\n  contents: read\n\nconcurrency', 'permissions:\n  contents: write\n\nconcurrency')), 'may write'],
+  ['a daily job allowed to write', () => changedDaily(t => swap(t, PUBLISH_JOB, PUBLISH_JOB + '    permissions:\n      contents: write\n')), 'may write'],
+  ['another workflow allowed to write', () =>
+    changed('ai-questions.yml', swap(text('ai-questions.yml'), 'permissions:\n  contents: read\n', 'permissions:\n  contents: write\n')), 'may write'],
+  ['a workflow allowed every permission', () =>
+    changed('rarity-refresh.yml', swap(text('rarity-refresh.yml'), 'permissions:\n  contents: read\n', 'permissions: write-all\n')), 'may write'],
+  ['a workflow taking the repository\'s default permissions', () =>
+    changed('question-checker.yml', swap(text('question-checker.yml'), 'permissions:\n  contents: read\n', '')), 'own `permissions`'],
+  ['a checkout with its own credentials', () =>
+    changed('rarity-refresh.yml', swap(text('rarity-refresh.yml'), '      - uses: actions/checkout@v4\n', '      - uses: actions/checkout@v4\n        with:\n          token: ${{ secrets.GEMINI_API_KEY }}\n')), 'own credentials'],
+  ['the daily app\'s token made in another workflow', () => added('app.yml', `on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: \${{ vars.DAILY_APP_CLIENT_ID }}
+          private-key: \${{ secrets.DAILY_APP_PRIVATE_KEY }}
+`), 'makes a token that can write'],
+  ['the daily app\'s key in the generate job', () => changedDaily(t => swap(t, '      - name: Check the new files\n',
+    '      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc\n        with:\n          client-id: ${{ vars.DAILY_APP_CLIENT_ID }}\n          private-key: ${{ secrets.DAILY_APP_PRIVATE_KEY }}\n\n      - name: Check the new files\n')), 'only the publish and merge jobs'],
+  ['the app token asking for everything the app may do', () => changedDaily(t => swapEach(t, TOKEN_WITH, '', 2)), 'exactly contents and pull requests'],
+  ['the app token for other repositories too', () => changedDaily(t => swapEach(t, TOKEN_WITH, TOKEN_WITH + '          owner: Bapirlo07\n', 2)), 'exactly contents and pull requests'],
+  ['the app token kept after its job', () => changedDaily(t => swapEach(t, TOKEN_WITH, TOKEN_WITH + '          skip-token-revoke: true\n', 2)), 'exactly contents and pull requests'],
+  ['the app token given to the build step', () => changedDaily(t => swap(t, "          REBUILD: ${{ inputs.rebuild && '--force' || '' }}\n",
+    "          REBUILD: ${{ inputs.rebuild && '--force' || '' }}\n          GH_TOKEN: ${{ steps.app.outputs.token }}\n")), 'token'],
+  ['the app token pinned only by its tag', () => changedDaily(t => swapEach(t, 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc', 'actions/create-github-app-token@v3', 2)), 'pinned'],
+  ['a daily checkout leaving its token on the runner', () => changedDaily(t => swapFirst(t, '        with:\n          persist-credentials: false\n', '')), 'persist-credentials'],
+
+  // The daily workflow's secrets stay where they are.
+  ['the database secret in the publish job', () => changedDaily(t => swap(t, "          APP_SLUG: ${{ steps.app.outputs.app-slug }}\n",
+    "          APP_SLUG: ${{ steps.app.outputs.app-slug }}\n          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}\n")), 'database or Gemini secret'],
+  ['the Gemini secret in the merge job', () => changedDaily(t => swap(t, MERGE_JOB, MERGE_JOB + '    env:\n      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}\n')), 'Gemini secret'],
+  ['every secret handed to a step', () => changedDaily(t => swap(t, '          APP_SLUG: ${{ needs.publish.outputs.app }}\n',
+    '          APP_SLUG: ${{ needs.publish.outputs.app }}\n          ALL: ${{ toJSON(secrets) }}\n')), 'reads secrets'],
+  ['another secret in the daily workflow', () => changedDaily(t => swap(t, '          APP_SLUG: ${{ needs.publish.outputs.app }}\n',
+    '          APP_SLUG: ${{ needs.publish.outputs.app }}\n          OTHER: ${{ secrets.OTHER_TOKEN }}\n')), 'secrets.OTHER_TOKEN'],
+  ['the daily app used from another workflow', () =>
+    changed('rarity-refresh.yml', swap(text('rarity-refresh.yml'), 'permissions:\n  contents: read\n', 'permissions:\n  contents: read\nenv:\n  APP: ${{ vars.DAILY_APP_CLIENT_ID }}\n')), 'uses the daily app'],
+
+  // Generation unchanged, and only checked day files handed on.
+  ['the generation step changed', () => changedDaily(t => swap(t, 'node tools/generate-daily.mjs --days 2 $REBUILD', 'node tools/generate-daily.mjs --days 9 $REBUILD')), 'exactly as it was'],
+  ['the new files not checked', () => changedDaily(t => swap(t, 'tools/daily-pr.mjs collect --out', 'tools/daily-pr.mjs check --files')), 'checked'],
+  ['handing on more than the day files', () => changedDaily(t => swap(t, '          path: ${{ runner.temp }}/daily-files/\n', '          path: .\n')), 'hand-over'],
+  ['keeping the hand-over for 90 days', () => changedDaily(t => swap(t, '          retention-days: 1\n', '          retention-days: 90\n')), 'hand-over'],
+  ['handing on files whether or not they changed', () => changedDaily(t => swap(t, "        if: steps.collect.outputs.changed == 'true'\n", '')), 'hand-over'],
+  ['an artifact downloaded in another workflow', () => added('fetch.yml', `on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+`), 'downloads an artifact'],
+
+  // Nothing merges unless the exact commit was checked and the safety checks passed on it.
+  ['publishing from any branch', () => changedDaily(t => swap(t, "    if: github.ref == 'refs/heads/main'\n", '')), 'only from main'],
+  ['getting the token without checking the files again', () => changedDaily(t => swap(t, '      - name: Check the files again\n        run: deno run --allow-read tools/daily-pr.mjs check --files "$RUNNER_TEMP/daily-files"\n', '')), 'check them again'],
+  ['merging without waiting for verify', () => changedDaily(t => swap(t, MERGE_JOB, '  merge:\n    needs: [publish]\n')), 'merge must need verify'],
+  ['merging even when verify failed', () => changedDaily(t => swap(t, MERGE_JOB, MERGE_JOB + '    if: always()\n')), 'merge must need verify'],
+  ['merging whatever the branch now holds', () => changedDaily(t => swap(t, '          SHA: ${{ needs.publish.outputs.sha }}\n        run: deno run --allow-read --allow-write="$GITHUB_OUTPUT" --allow-env=GH_TOKEN,GITHUB_REPOSITORY',
+    '          SHA: ${{ github.sha }}\n        run: deno run --allow-read --allow-write="$GITHUB_OUTPUT" --allow-env=GH_TOKEN,GITHUB_REPOSITORY')), 'merge only the commit'],
+  ['verify skipped', () => changedDaily(t => swap(t, "    if: needs.publish.outputs.pr != ''\n", '    if: false\n')), 'verify must need publish'],
+  ['verify allowed to write checks', () => changedDaily(t => swap(t, '      checks: read\n', '      checks: write\n')), 'may write'],
+  ['verify with the app\'s token', () => changedDaily(t => swap(t, '          GH_TOKEN: ${{ github.token }}\n          APP_SLUG', '          GH_TOKEN: ${{ steps.app.outputs.token }}\n          APP_SLUG')), 'token'],
+  ['a daily step whose failure is ignored', () => changedDaily(t => swap(t, VERIFY_RUN, VERIFY_RUN + '        continue-on-error: true\n')), 'continue-on-error'],
+  ['a daily job whose failure is ignored', () => changedDaily(t => swap(t, MERGE_JOB, MERGE_JOB + '    continue-on-error: true\n')), 'continue-on-error'],
+  ['merging with the GitHub command line', () => changedDaily(t => t + `
+      - name: Merge
+        run: gh pr merge 1 --squash
+`), 'sends something'],
+  ['a daily step with every permission', () => changedDaily(t => swap(t, 'run: deno run --allow-read tools/daily-pr.mjs check', 'run: deno run -A tools/daily-pr.mjs check')), 'every permission'],
+  ['the daily workflow on pull requests', () => changedDaily(t => swap(t, 'on:\n  schedule:\n', 'on:\n  pull_request:\n  schedule:\n')), 'runs on pull_request'],
+  ['the Pages check left out', () => changedDaily(t => swap(t, 'tools/daily-pr.mjs confirm', 'tools/daily-pr.mjs check')), 'GitHub Pages'],
+  ['the daily workflow missing', () => files.filter(f => f.name !== DAILY_WORKFLOW), 'is missing'],
 ];
 
 for (const [what, make, word] of CASES) {

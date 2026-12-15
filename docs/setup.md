@@ -158,6 +158,8 @@ The Action is started on the `main` branch, told that the dashboard started it (
 | `GEMINI_MODEL` | GitHub Actions variables (optional) | No | Pins a Gemini model. Without it, the newest stable Flash model is used. |
 | `GITHUB_DISPATCH_TOKEN` | Supabase function secrets (optional) | **Yes** | Lets the dashboard's Run now start the Question checker Action (step 8). A fine-grained token for this repository with **Actions: Read and write** and nothing else. |
 | `GITHUB_REPO` | Supabase function secrets (optional) | No | The repository whose Action Run now starts, as `owner/name`. |
+| `DAILY_APP_PRIVATE_KEY` | GitHub Actions secrets | **Yes** | The daily app's private key: lets the Daily questions Action open and merge its pull request of day files ([operations.md](operations.md#publishing-the-daily-files)). |
+| `DAILY_APP_CLIENT_ID` | GitHub Actions variables | No | The daily app's Client ID. |
 
 Set server secrets with `npx supabase secrets set NAME=value`, or in the dashboard under **Edge Functions → Secrets**. GitHub secrets go in the repository under **Settings → Secrets and variables → Actions**.
 
