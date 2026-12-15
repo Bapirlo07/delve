@@ -291,6 +291,14 @@ drill('the key check fails, and shows no key, when the key is missing, invalid o
   try {
     const key = await keyPair(s);
     const recipients = `${s.temp}/backup-recipients.txt`;
+    // The whole file age-keygen writes: two comment lines, then the private key.
+    const keyFile = await Deno.readTextFile(key.file);
+    assert(keyFile.startsWith('# created: ') && keyFile.includes(`# public key: ${key.pub}\n`) && keyFile.includes(key.secret));
+    const crlf = t => t.replaceAll('\n', '\r\n');
+    // Not a real key: the shape of one, to show any PEM or SSH private key is refused too. (Its
+    // markers are put together here, so secret scanners don't take this file for a key.)
+    const marker = end => `-----${end} OPENSSH ${'PRIVATE'} KEY-----`;
+    const sshPrivate = `${marker('BEGIN')}\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n${marker('END')}\n`;
 
     // Without the database secret it stops quietly, and nothing runs after it.
     const none = await runStep(s, 'check', { SUPABASE_DB_URL: '', RECIPIENTS: key.pub });
@@ -298,30 +306,75 @@ drill('the key check fails, and shows no key, when the key is missing, invalid o
     assertEquals(none.outputs.ready, undefined);
     assertFalse(await exists(recipients));
 
-    const cases = {
-      'no secret': '',
-      'only spaces': '   \n  ',
-      'a word': 'hello',
-      'a short key': 'age1qqqqqqqq',
-      'a key in capitals': key.pub.toUpperCase(),
-      'a key and a word': `${key.pub} extra`,
-      'a glob': '*',
-      'an SSH key': 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM1WpnEswJLPzvXJDiswowy48U+G+G1kmgwUE2eaRHZG',
-      'the private key': key.secret,
-      'a public and a private key': `${key.pub}\n${key.secret}`,
-    };
-    for (const [what, value] of Object.entries(cases)) {
+    const PRIVATE = 'private';
+    const INVALID = 'invalid';
+    const cases = [
+      ['no secret', '', INVALID],
+      ['only spaces', '   \n  ', INVALID],
+      ['only Windows line endings', '\r\n\r\n', INVALID],
+      ['a word', 'hello', INVALID],
+      ['a short key', 'age1qqqqqqqq', INVALID],
+      ['a key in capitals', key.pub.toUpperCase(), INVALID],
+      ['a key and a word', `${key.pub} extra`, INVALID],
+      ['a key in quotes', `"${key.pub}"`, INVALID],
+      ['a key with a non-breaking space', `${key.pub} `, INVALID],
+      ['a glob', '*', INVALID],
+      ['an SSH public key', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM1WpnEswJLPzvXJDiswowy48U+G+G1kmgwUE2eaRHZG', INVALID],
+      ['only the comment lines of a key file', keyFile.split('\n').filter(l => l.startsWith('#')).join('\n'), INVALID],
+      ['the private key', key.secret, PRIVATE],
+      ['the private key in small letters', key.secret.toLowerCase(), PRIVATE],
+      ['the private key with a Windows line ending', `${key.secret}\r\n`, PRIVATE],
+      ['a public and a private key', `${key.pub}\n${key.secret}`, PRIVATE],
+      ['a public and a private key on Windows lines', crlf(`${key.pub}\n${key.secret}\n`), PRIVATE],
+      ['the whole key file', keyFile, PRIVATE],
+      ['the whole key file with Windows line endings', crlf(keyFile), PRIVATE],
+      ['a public key, then the whole key file', `${key.pub}\n${keyFile}`, PRIVATE],
+      ['an SSH private key', sshPrivate, PRIVATE],
+    ];
+    // The words of age-keygen's comment lines, which the messages may share ("public key").
+    const FORMAT = new Set(['#', 'created:', 'public', 'key:']);
+    for (const [what, value, kind] of cases) {
       const r = await runStep(s, 'check', { ...DB, RECIPIENTS: value });
       assertEquals(r.code, 1, `${what}: ${r.log}`);
       assertEquals(r.outputs.ready, undefined, what);
       assertFalse(await exists(recipients), `${what}: a recipients file was written`);
-      assert(r.log.includes('::error::'), what);
       const log = shown(r.log);
-      for (const word of value.split(/\s+/).filter(w => w.length > 3)) assertFalse(log.includes(word), `${what}: the log shows ${word}`);
-      if (value.includes('AGE-SECRET-KEY-')) {
-        assert(log.includes('holds a private key'), what);
-        assert(r.log.includes(`::add-mask::${key.secret}`), `${what}: the private key wasn't masked first`);
+      assertEquals(log.split('\n').filter(l => l.startsWith('::error::')).length, 1, `${what}: ${log}`);
+      // No word of the secret shows, nor any part of a private key in it.
+      for (const word of value.split(/\s+/).filter(w => w.length > 3 && !FORMAT.has(w))) assertFalse(log.includes(word), `${what}: the log shows ${word}`);
+      const secrets = value.split(/\s+/).filter(w => /^age-secret-key-/i.test(w));
+      for (const secret of secrets) {
+        for (let i = 0; i + 12 <= secret.length; i += 6) assertFalse(log.includes(secret.slice(i, i + 12)), `${what}: the log shows part of the private key`);
       }
+      // Every word long enough to be part of a key was masked before anything was looked at.
+      const masks = r.log.split('\n').filter(l => l.startsWith('::add-mask::')).map(l => l.slice('::add-mask::'.length));
+      // (Split as bash splits words: on spaces, tabs and new lines, with \r made a space.)
+      assertEquals(masks, value.replaceAll('\r', ' ').split(/[ \t\n]+/).filter(w => w.length >= 8), `${what}: masks`);
+      if (kind === PRIVATE) {
+        assert(log.includes('holds a private key') && log.includes('must never be stored in GitHub'), `${what}: ${log}`);
+      } else {
+        assert(log.includes('must hold age public keys') && !log.includes('private key'), `${what}: ${log}`);
+      }
+    }
+
+    // Public keys pass however they are laid out, Windows line endings included, and are written
+    // one to a line, exactly.
+    const other = await keyPair(s, 'second');
+    const good = [
+      ['one key', key.pub, [key.pub]],
+      ['one key and a Windows line ending', `${key.pub}\r\n`, [key.pub]],
+      ['two keys on Windows lines', crlf(`${key.pub}\n${other.pub}\n`), [key.pub, other.pub]],
+      ['two keys on one line', `${key.pub} ${other.pub}`, [key.pub, other.pub]],
+      ['two keys between tabs and blank lines', `\n\t${key.pub}\n\n${other.pub}\t\n`, [key.pub, other.pub]],
+    ];
+    for (const [what, value, keys] of good) {
+      await Deno.remove(recipients).catch(() => {});
+      const r = await runStep(s, 'check', { ...DB, RECIPIENTS: value });
+      assertEquals(r.code, 0, `${what}: ${r.log}`);
+      assertEquals(r.outputs.ready, 'true', what);
+      assertEquals(await Deno.readTextFile(recipients), keys.map(k => `${k}\n`).join(''), what);
+      assertEquals(r.log.split('\n').filter(l => l.startsWith('::add-mask::')).map(l => l.slice(12)), keys, `${what}: masks`);
+      for (const k of keys) assertFalse(shown(r.log).includes(k), `${what}: the log shows a key`);
     }
   } finally {
     await cleanUp(s);

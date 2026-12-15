@@ -6,10 +6,11 @@
 //   repository, Pages or releases;
 // - the only thing any workflow uploads is that workflow's one encrypted .age file;
 // - every action a workflow uses is on a reviewed list, so nothing else can upload, deploy,
-//   release or commit without this check being changed on purpose;
+//   release or commit without this check being changed on purpose, and the backup workflow and
+//   the safety checks pin each of theirs to a commit, with its version beside it;
 // - nothing adds ignored files to git, and backups/ stays ignored;
-// - the backup workflow reads its key from a secret (masked in logs), masks every word of it, and
-//   never traces its shell;
+// - the backup workflow reads its key from a secret (masked in logs), masks every word of it that
+//   could be part of a key, refuses a private key anywhere in it, and never traces its shell;
 // - no workflow restores a backup, or runs pull requests' code with `pull_request_target`;
 // - the safety checks run on every pull request (they are required before merging into main),
 //   read-only and without secrets, and nothing in them can be skipped or have its failure ignored.
@@ -44,6 +45,15 @@ const TRACING =
   /\bset\s+-[a-zA-Z]*x|\bbash\s+-[a-zA-Z]*x|\bxtrace\b|\bprintenv\b|\bdeclare\s+-p\b|\bexport\s+-p\b|^\s*env\s*$|\b(?:cat|head|tail|less|more|xxd|od)\b[^\n]*backup-recipients/m;
 // `git add` that could pick up ignored, unexpected or backup files.
 const WIDE_GIT_ADD = /\bgit\s+add\b[^\n;&|]*?(?:\s-[a-zA-Z]*[fA]\b|\s--force\b|\s--all\b|\s\.(?=\s|$)|\s\*|backups|\.age\b|delve-content)/m;
+
+// An action pinned to a full commit, and how a pinned one names its release beside it.
+const PINNED = /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/;
+function versionComments(name, text, add) {
+  for (const line of text.split('\n')) {
+    const m = /^\s*(?:-\s+)?uses:\s*([\w.\/-]+)@([0-9a-f]{40})(.*)$/.exec(line);
+    if (m && !/^\s+#\s+v\d+\.\d+\.\d+\s*$/.test(m[3])) add(name, `pins ${m[1]} without its version beside it (# vX.Y.Z)`);
+  }
+}
 
 const label = (step, i) => `step ${i + 1}${step.id ? ` (${step.id})` : step.name ? ` (${step.name})` : ''}`;
 const pathsOf = step => String(step.with?.path ?? '').split('\n').map(p => p.trim()).filter(Boolean);
@@ -153,7 +163,7 @@ function checksProblems(wf, text, add) {
   const runs = steps.map(s => String(s.run || '').trim());
   for (const [i, s] of steps.entries()) {
     const at = label(s, i);
-    if (s.uses && !/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/.test(String(s.uses))) add(name, `${at} uses ${s.uses}; actions here are pinned to a full commit`);
+    if (s.uses && !PINNED.test(String(s.uses))) add(name, `${at} uses ${s.uses}; actions here are pinned to a full commit`);
     if (s.if !== undefined) add(name, `${at} has a condition, so it could be skipped`);
     if (s['continue-on-error'] !== undefined) add(name, `${at} has continue-on-error, so a failure would pass`);
     if (s.shell) add(name, `${at} sets its own shell; the default stops at the first failure`);
@@ -162,6 +172,7 @@ function checksProblems(wf, text, add) {
     if (/--(?:filter|ignore|no-run|permit-no-files)\b/.test(runs[i])) add(name, `${at} filters or skips tests`);
     if (SENDS.test(runs[i])) add(name, `${at} sends something off the runner`);
   }
+  versionComments(name, text, add);
   const checkout = steps.find(s => String(s.uses || '').split('@')[0] === 'actions/checkout');
   if (checkout?.with?.['persist-credentials'] !== false) add(name, 'checkout must set `persist-credentials: false`, leaving no token on the runner');
   for (const file of CHECK_TESTS) {
@@ -193,6 +204,12 @@ function backupProblems(wf, text, add) {
   if (job.env || job.defaults || job.container || job.services) add(name, 'sets job-wide env, defaults, a container or services');
 
   const steps = job.steps || [];
+  // Its actions run beside the database address and the readable backup, so each is pinned to a
+  // commit: a tag or a branch (setup-deno's v2 is one) can be moved to other code.
+  for (const [i, s] of steps.entries()) {
+    if (s.uses && !PINNED.test(String(s.uses))) add(name, `${label(s, i)} uses ${s.uses}; actions here are pinned to a full commit`);
+  }
+  versionComments(name, text, add);
   const check = steps.findIndex(s => s.id === 'check');
   const backup = steps.findIndex(s => s.id === 'backup');
   const uploads = steps.flatMap((s, i) => String(s.uses || '').split('@')[0] === UPLOAD ? [i] : []);
@@ -206,10 +223,39 @@ function backupProblems(wf, text, add) {
   const cr = String(c.run || '');
   if (c.env?.RECIPIENTS !== '${{ secrets.BACKUP_AGE_RECIPIENT }}') add(name, 'the check must read the key from the BACKUP_AGE_RECIPIENT secret');
   if (!cr.includes('^age1[02-9ac-hj-np-z]{58}$')) add(name, 'the check must accept only age public keys');
-  if (!/\n\s*ok=false\n\s*for k in \$RECIPIENTS; do\n\s*echo "::add-mask::\$k"\n[\s\S]*?\n\s*done\n\s*if \[ "\$ok" != true \]; then\n[^\n]*\n\s*exit 1\n/.test(cr)) {
-    add(name, 'the check must mask every word first, and fail unless there is at least one key and every word is a key');
+  // The check's own lines, in this order (null: a message line). Windows line endings become
+  // spaces; every word that could be part of a key is masked; a private key anywhere in the secret
+  // refuses it; every word must be a public key; only then are the keys written down.
+  const lines = cr.split('\n').map(l => l.trim());
+  const find = (seq, from = 0) => {
+    for (let i = from; i + seq.length <= lines.length; i++) if (seq.every((l, j) => l === null || lines[i + j] === l)) return i;
+    return -1;
+  };
+  const SPACED = `words="\${RECIPIENTS//$'\\r'/ }"`;
+  const MASK = ['for k in $words; do', 'if [ "${#k}" -ge 8 ]; then echo "::add-mask::$k"; fi', 'done'];
+  const REFUSE = ['case "${words^^}" in', '*AGE-SECRET-KEY-*|*"PRIVATE KEY"*)', null, 'exit 1', ';;', 'esac'];
+  const EVERY = ['ok=false', 'for k in $words; do', 'if [[ "$k" =~ ^age1[02-9ac-hj-np-z]{58}$ ]]; then ok=true; else ok=false; break; fi',
+    'done', 'if [ "$ok" != true ]; then', null, 'exit 1', 'fi'];
+  const WRITE = `printf '%s\\n' $words > "$RUNNER_TEMP/backup-recipients.txt"`;
+  const spaced = find([SPACED]);
+  const masked = find(MASK, spaced + 1);
+  const refused = find(REFUSE, masked + 1);
+  const every = find(EVERY, refused + 1);
+  const written = find([WRITE], every + 1);
+  // A message that shows nothing of the secret: fixed text, no variables.
+  const fixedMessage = i => /^echo "::error::[^$`\\]*"$/.test(lines[i] ?? '');
+  if (spaced < 0) add(name, 'the check must treat Windows line endings (\\r) in the secret as spaces');
+  if (spaced < 0 || masked < 0) add(name, 'the check must mask every word that could be part of a key, before looking at any');
+  if (masked < 0 || refused < 0 || !fixedMessage(refused + 2) || !lines[refused + 2].includes('must never be stored in GitHub')) {
+    add(name, 'the check must refuse a private key anywhere in the secret, in any letters, once every word is masked, saying it must never be stored in GitHub');
   }
-  if (!/"\$k" == AGE-SECRET-KEY-\* \]\]; then\n[^\n]*\n\s*exit 1\n/.test(cr)) add(name, 'the check must refuse a private key');
+  if (refused < 0 || every < 0 || !fixedMessage(every + 5)) add(name, 'the check must fail unless there is at least one key and every word is a key');
+  if (every < 0 || written < 0) add(name, 'the check must write the keys down only once every word is checked');
+  // Only those lines touch the secret, and no message shows any of it.
+  const KEY_LINES = new Set([SPACED, MASK[0], MASK[1], REFUSE[0], EVERY[2], WRITE]);
+  for (const l of lines) {
+    if (/\$\{?(?:RECIPIENTS|words|k)\b|\$\{#k\}/.test(l) && !KEY_LINES.has(l)) add(name, `the check uses the key outside the lines that may: ${l}`);
+  }
   if (!cr.includes('echo "ready=true" >> "$GITHUB_OUTPUT"')) add(name, 'the check must say when the job may go on');
   for (const [i, s] of steps.entries()) {
     if (i > check && i < upload && s.if !== "steps.check.outputs.ready == 'true'") add(name, `${label(s, i)} runs without a key to encrypt to`);

@@ -33,6 +33,9 @@ Deno.test('the workflows break none of the publishing rules', () => {
   assertEquals(policyProblems(files, gitignore), []);
 });
 
+// The key check's masking (backup.yml).
+const MASK_LINE = '            if [ "${#k}" -ge 8 ]; then echo "::add-mask::$k"; fi\n';
+const MASK_LOOP = '          for k in $words; do\n' + MASK_LINE + '          done\n';
 const UPLOAD_PATH = '          path: encrypted-backup/delve-content.json.age\n';
 const AGE_LINE = '          age --encrypt --recipients-file "$RUNNER_TEMP/backup-recipients.txt" --output "$out" "$plain"\n';
 const MKDIR = '          mkdir -p encrypted-backup\n';
@@ -165,11 +168,34 @@ jobs:
   ['shell tracing in the check', () => changedBackup(t => swap(t, '          export LC_ALL=C\n', '          export LC_ALL=C\n          set -x\n')), 'traces'],
   ['a tracing shell', () => changedBackup(t => swap(t, '        id: check\n', '        id: check\n        shell: bash -x {0}\n')), 'shell'],
   ['printing the keys', () => changedBackup(t => swap(t, MKDIR, MKDIR + '          cat "$RUNNER_TEMP/backup-recipients.txt"\n')), 'traces'],
-  ['not masking each key', () => changedBackup(t => swap(t, '            echo "::add-mask::$k"\n', '')), 'mask'],
-  ['accepting a private key', () =>
-    changedBackup(t => t.replace(/(AGE-SECRET-KEY-\* \]\]; then\n[^\n]*\n)\s*exit 1\n/, '$1              true\n')), 'private key'],
+  ['not masking each key', () => changedBackup(t => swap(t, MASK_LINE, '')), 'mask'],
+  ['masking only after looking for a private key', () =>
+    changedBackup(t => swap(swap(t, MASK_LOOP, ''), '          # Every word must be an age public key', MASK_LOOP + '          # Every word must be an age public key')), 'mask'],
+  ['accepting a private key', () => changedBackup(t => swap(t, '              exit 1\n              ;;\n', '              true\n              ;;\n')), 'private key'],
+  ['looking for a private key only in capitals', () => changedBackup(t => swap(t, 'case "${words^^}" in', 'case "$words" in')), 'private key'],
+  ['looking for a private key only at the start of the secret', () =>
+    changedBackup(t => swap(t, '            *AGE-SECRET-KEY-*|*"PRIVATE KEY"*)\n', '            AGE-SECRET-KEY-*)\n')), 'private key'],
+  ['a private-key message that shows the secret', () =>
+    changedBackup(t => swap(t, 'so no backup was made. A private key must never', 'so no backup was made ($words). A private key must never')), 'private key'],
+  ['a private-key message that no longer says to keep it out of GitHub', () =>
+    changedBackup(t => swap(t, ' A private key must never be stored in GitHub, not even as a secret.', '')), 'never be stored in GitHub'],
+  ['Windows line endings left in the keys', () => changedBackup(t => swap(t, `words="\${RECIPIENTS//$'\\r'/ }"`, 'words="$RECIPIENTS"')), 'Windows'],
   ['a check that lets everything through', () =>
-    changedBackup(t => swap(t, '          ok=false\n          for k in $RECIPIENTS; do\n', '          ok=true\n          for k in $RECIPIENTS; do\n')), 'every word'],
+    changedBackup(t => swap(t, '          ok=false\n          for k in $words; do\n', '          ok=true\n          for k in $words; do\n')), 'every word'],
+  ['keys written from the raw secret', () =>
+    changedBackup(t => swap(t, `printf '%s\\n' $words >`, `printf '%s\\n' $RECIPIENTS >`)), 'keys down'],
+  ['printing a word of the key', () =>
+    changedBackup(t => swap(t, `          printf '%s\\n' $words >`, `          echo "checked $k"\n          printf '%s\\n' $words >`)), 'outside the lines'],
+
+  // Every action of the backup workflow, and of the checks, pinned to a commit with its version.
+  ['an action of the backup workflow on a moving tag', () =>
+    changedBackup(t => t.replace(/actions\/upload-artifact@[0-9a-f]{40}/, 'actions/upload-artifact@v4')), 'pinned'],
+  ['setup-deno on its moving branch in the backup workflow', () =>
+    changedBackup(t => t.replace(/denoland\/setup-deno@[0-9a-f]{40}/, 'denoland/setup-deno@v2')), 'pinned'],
+  ['an action of the backup workflow on a short commit', () =>
+    changedBackup(t => t.replace(/actions\/checkout@([0-9a-f]{12})[0-9a-f]{28}/, 'actions/checkout@$1')), 'pinned'],
+  ['a pinned action in the backup workflow without its version', () => changedBackup(t => swap(t, ' # v4.6.2\n', '\n')), 'version beside it'],
+  ['a pinned action in the checks without its version', () => changedChecks(t => swap(t, ' # v4.4.0\n', '\n')), 'version beside it'],
   ['backing up without a key', () =>
     changedBackup(t => swap(t, "      - name: Install age\n        if: steps.check.outputs.ready == 'true'\n", '      - name: Install age\n')), 'without a key'],
 

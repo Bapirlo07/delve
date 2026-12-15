@@ -15,6 +15,9 @@ name: Question bank backup
 # secrets: a private key pasted there by mistake would otherwise be public. Without
 # SUPABASE_DB_URL it does nothing; without valid public keys it stops, and fails, before backing
 # anything up. Nothing in it prints a key, and it must never use shell tracing (set -x).
+# The actions are pinned to the commits of their releases (v4.4.0, v2.0.5, v4.6.2): a tag or
+# branch can be moved to other code, and these steps run beside the database address and the
+# readable backup.
 on:
   schedule:
     - cron: '30 5 * * 0'
@@ -42,30 +45,40 @@ jobs:
             echo "SUPABASE_DB_URL is not set; nothing to back up."
             exit 0
           fi
-          # Every word must be an age public key, and there must be at least one. Each word is
-          # masked before it is looked at, and no message repeats one.
+          # Nothing here prints the secret or any part of it, and no message repeats a word of it.
+          # Windows line endings count as spaces. Every word long enough to be part of a key (8
+          # characters or more) is masked before anything is looked at; shorter ones are left, so
+          # the messages below stay readable.
           export LC_ALL=C
           set -f
-          ok=false
-          for k in $RECIPIENTS; do
-            echo "::add-mask::$k"
-            if [[ "$k" == AGE-SECRET-KEY-* ]]; then
-              echo "::error::The BACKUP_AGE_RECIPIENT secret holds a private key, so no backup was made. Delete that secret, make a new key pair and store only its public key (age1…). See docs/operations.md, Backups."
+          words="${RECIPIENTS//$'\r'/ }"
+          for k in $words; do
+            if [ "${#k}" -ge 8 ]; then echo "::add-mask::$k"; fi
+          done
+          # A private key anywhere in it refuses the whole secret: on its own, in the whole file
+          # age-keygen writes (comments and all), in small letters, or an SSH or PEM private key.
+          case "${words^^}" in
+            *AGE-SECRET-KEY-*|*"PRIVATE KEY"*)
+              echo "::error::The BACKUP_AGE_RECIPIENT secret holds a private key, so no backup was made. A private key must never be stored in GitHub, not even as a secret. Delete that secret now, make a new key pair on your own computer and store only its public key (age1…). See docs/operations.md, Backups."
               exit 1
-            fi
+              ;;
+          esac
+          # Every word must be an age public key, and there must be at least one.
+          ok=false
+          for k in $words; do
             if [[ "$k" =~ ^age1[02-9ac-hj-np-z]{58}$ ]]; then ok=true; else ok=false; break; fi
           done
           if [ "$ok" != true ]; then
             echo "::error::The BACKUP_AGE_RECIPIENT secret must hold age public keys (age1…), so no backup was made. See docs/operations.md, Backups."
             exit 1
           fi
-          printf '%s\n' $RECIPIENTS > "$RUNNER_TEMP/backup-recipients.txt"
+          printf '%s\n' $words > "$RUNNER_TEMP/backup-recipients.txt"
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.check.outputs.ready == 'true'
 
-      - uses: denoland/setup-deno@v2
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         if: steps.check.outputs.ready == 'true'
         with:
           deno-version: v2.x
@@ -99,7 +112,7 @@ jobs:
 
       - name: Keep the encrypted backup
         if: steps.backup.outputs.made == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: delve-content-${{ github.run_id }}
           path: encrypted-backup/delve-content.json.age

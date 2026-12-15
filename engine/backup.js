@@ -36,9 +36,21 @@ const TABLES = [
 // Identity columns whose sequences must move past restored ids.
 const IDENTITY = ['categories', 'question_sources', 'accepted_answers', 'answer_aliases', 'daily_challenges', 'question_usage'];
 
+// Every table is read in one read-only transaction at `repeatable read`, so all of them come from
+// the same moment. A question saved while the backup runs (by the AI batches or an editor) is
+// then either in it with all its answers, spellings, sources and links, or left for the next
+// backup. Read one by one, the tables could come from different moments, and a restore would
+// refuse answers whose question the backup doesn't have. db.transaction always ends the
+// transaction: it commits after the last read, or rolls back if any read fails.
+export const SNAPSHOT = 'set transaction isolation level repeatable read, read only';
+
 export async function createBackup(db) {
-  const tables = {};
-  for (const [name, sql] of TABLES) tables[name] = (await db.query(sql)).rows;
+  const tables = await db.transaction(async tx => {
+    await tx.query(SNAPSHOT);
+    const read = {};
+    for (const [name, sql] of TABLES) read[name] = (await tx.query(sql)).rows;
+    return read;
+  });
   tables.questions = tables.questions.map(q => ({ ...q, created_by: null, approved_by: null, notes: null }));
   // Which Raid a question was played in points at Raid rooms, which are player data and aren't
   // backed up; the use itself (the question, the day) is kept for the cooldowns.
