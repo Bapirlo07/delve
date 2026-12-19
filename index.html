@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;700&family=Silkscreen&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=26">
+  <link rel="stylesheet" href="css/style.css?v=27">
 </head>
 <body>
   <div class="app home" id="app">
@@ -105,6 +105,7 @@
           <ol class="res-list" id="resList"></ol>
         </div>
         <div class="tally" id="resTally"></div>
+        <button class="link res-rarest" type="button" id="btnRarest" hidden>Yesterday's rarest answers</button>
         <div class="menu menu-row">
           <button class="btn btn-main" id="btnShare">Share result</button>
           <button class="btn" id="btnAgain">Endless delve</button>
@@ -171,6 +172,14 @@
     <form method="dialog" class="how-skip"><button class="link" id="howSkip">Skip</button></form>
   </dialog>
 
+  <!-- Yesterday's rarest answers: a daily delve that is over, from the server (js/game.js). -->
+  <dialog id="dlgRarest" class="rarest-dlg" aria-labelledby="rarestTitle">
+    <h2 id="rarestTitle">Yesterday's rarest answers</h2>
+    <p class="muted rarest-sub" id="rarestSub"></p>
+    <div class="rarest-body" id="rarestBody" aria-live="polite" aria-busy="false"></div>
+    <form method="dialog"><button class="btn btn-main">Done</button></form>
+  </dialog>
+
   <dialog id="dlgSettings">
     <h2>Settings</h2>
     <label class="check"><input type="checkbox" id="optSound"> <span>Sound effects</span></label>
@@ -214,9 +223,9 @@
   <script src="js/scene.js?v=8"></script>
   <script src="js/viewport.js?v=2"></script>
   <script src="js/config.js"></script>
-  <script src="js/online.js?v=6"></script>
+  <script src="js/online.js?v=7"></script>
   <script src="js/campfire.js?v=2"></script>
-  <script src="js/game.js?v=16"></script>
+  <script src="js/game.js?v=17"></script>
   <script src="js/raid.js?v=6"></script>
 </body>
 </html>

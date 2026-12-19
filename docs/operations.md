@@ -39,6 +39,21 @@ What keeps it fast:
 | Secrets | `GEMINI_API_KEY`, `SUPABASE_DB_URL` and the service-role key live only in GitHub Actions secrets and Supabase function secrets. The site has only the public URL and anon key; row-level security and the functions decide what that key can do. Gemini errors are redacted before they reach the public Action logs. The optional `GITHUB_DISPATCH_TOKEN` (Run now, [setup.md](setup.md) step 8) lives only in Supabase function secrets, can only start, cancel and re-run this repository's Actions, and is sent nowhere but GitHub; when GitHub refuses it, the dashboard shows a fixed message, never GitHub's reply. |
 | Fairness | AI never judges a live answer; generated questions wait for an admin. A misspelling counts only as a close spelling of exactly one answer, by fixed rules ([architecture.md](architecture.md), Answer validation), and each one is saved for an admin to confirm or stop. Scoring is locked per day and per Raid round. |
 
+## Rolling back a server function
+
+Server functions have no switches for going back to earlier behaviour: deploy the earlier version of the function instead. A separate worktree leaves your own checkout as it is:
+
+```bash
+git log --oneline -5 -- engine/daily-api.js supabase/functions/daily   # find the last good commit
+git worktree add /tmp/delve-rollback <commit>
+cd /tmp/delve-rollback && npx supabase@latest functions deploy daily --use-api --no-verify-jwt
+cd - && git worktree remove /tmp/delve-rollback
+```
+
+The same works for `raid` and `admin`. Check the migrations first: an earlier function must still work with the tables as they are now, or the migrations that came with the change must be undone by hand. To return, deploy the current version again from your checkout.
+
+For example, the daily's rarest answers are held until the day is over (`engine/daily-api.js`). Deploying the version before that change makes `submit` send three of the day's rarest answers with every answer again; it needs no change to the database. Games that already have "Yesterday's rarest answers" then show the answers in the reveal again, and the dialog says they couldn't be fetched, because the earlier function has no `rarest` action.
+
 ## Backups
 
 **Question bank (automatic, encrypted).** The **Question bank backup** Action runs every Sunday and keeps an encrypted backup of the bank as a workflow artifact for 90 days. It covers categories, settings, questions, related-question links, sources, every answer with its tier, spellings, past daily challenges with their locked scoring, and their usage history. It leaves out player data, who created and approved each question, editors' notes, and challenges that haven't happened yet. It does include questions still waiting for review, and the day's own challenge. Every table is read from one snapshot of the database (a single read-only transaction), so a question saved while the backup runs, by the AI batches or an editor, is either in it with all its answers, spellings and links or left for the next week's; read table by table, a backup could hold answers whose question it lacks, and a restore would refuse it whole.

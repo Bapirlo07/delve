@@ -654,6 +654,7 @@
     ui.input.blur();
     let hit = null;
     let finds = null;
+    let later = false;
     let lost = false;
     if (p.server) {
       // The server checks and scores the answer; the game only shows what it says. If it can't
@@ -669,7 +670,7 @@
       if (r.error) {
         if (endless && mayMend(r.error)) bankLost(me);
         if (raw || !endless) lost = true; else finds = [];
-      } else ({ hit, finds } = r);
+      } else ({ hit, finds, later } = r);
     } else {
       hit = raw ? judge(p, raw) : null;
     }
@@ -678,7 +679,7 @@
     run.results.push({ q: p.q, answer: raw || '', display: hit ? hit.display : (raw || ''), tier, pts });
     if (run.kind === 'endless') noteEndless(run, run.depth + pts);
 
-    renderReveal(p, hit, raw, finds, lost, pts);
+    renderReveal(p, hit, raw, finds, lost, pts, later);
 
     if (pts) {
       ui.input.classList.add('good');
@@ -789,6 +790,8 @@
       return {
         hit: ok ? { display: r.result.display, tier: r.result.tier, pts: r.result.points } : null,
         finds: Array.isArray(r.finds) ? r.finds.map(f => ({ d: String(f.answer), tier: Math.min(3, Math.max(0, f.tier | 0)) })) : [],
+        // A daily prompt's rarest answers are kept until the day is over (engine/daily-api.js).
+        later: r.findsLater === true,
       };
     } catch (e) {
       return { error: e };
@@ -827,7 +830,8 @@
   }
 
   // pts: the steps the answer earned, as the server scored it (or the tier's, checked here).
-  function renderReveal(p, hit, raw, serverFinds = null, lost = false, pts = 0) {
+  // later: the server keeps this prompt's rarest answers until the day is over.
+  function renderReveal(p, hit, raw, serverFinds = null, lost = false, pts = 0, later = false) {
     ui.play.classList.add('showing-reveal');
     let head;
     if (lost) {
@@ -847,7 +851,59 @@
     }
     const finds = serverFinds || rarest(p, hit ? hit.display : '');
     const cards = finds.map((f, i) => `<div class="card" style="--i:${i}">${Pix.icon(TIERS[f.tier].id)}<span>${esc(f.d)}</span></div>`).join('');
-    ui.reveal.innerHTML = finds.length ? `${head}<p class="rare-h">${hit ? 'Rarest answers' : 'Answers that would have counted'}</p><div class="cards">${cards}</div>` : head;
+    ui.reveal.innerHTML = finds.length ? `${head}<p class="rare-h">${hit ? 'Rarest answers' : 'Answers that would have counted'}</p><div class="cards">${cards}</div>`
+      : later ? `${head}<p class="rare-later">The rarest answers are revealed tomorrow, once today's delve is over.</p>` : head;
+  }
+
+  // ---------- yesterday's rarest answers ----------
+  // The server sends a day's rarest answers only once that day is over, so the reveal during a
+  // daily delve doesn't show them: they are here the day after, with the player's own answers.
+  let rarestAsk = 0;
+  const longDay = day => new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, { day: 'numeric', month: 'long', timeZone: 'UTC' });
+  function rarestPrompt(p, played) {
+    const cards = (p.finds || []).map((f, i) => {
+      const T = TIERS[Math.min(3, Math.max(0, f.tier | 0))];
+      return `<div class="card${f.mine ? ' mine' : ''}" style="--i:${i}">${Pix.icon(T.id)}<span>${esc(f.answer)}</span>${f.mine ? '<small>Yours</small>' : ''}</div>`;
+    }).join('');
+    const y = p.yours;
+    let you = '';
+    if (played) {
+      you = !y ? '<p class="rarest-you muted">You didn\'t answer this one.</p>'
+        : y.outcome === 'correct' && Number.isInteger(y.tier) && TIERS[y.tier]
+          ? `<p class="rarest-you">You: <b class="t-${TIERS[y.tier].id}">${esc(y.display)}</b> · ${TIERS[y.tier].name}</p>`
+          : `<p class="rarest-you muted">You: ${y.display ? `${esc(y.display)} · not on the list` : 'no answer in time'}</p>`;
+    }
+    return `<li><p class="rarest-q">${esc(p.text)}</p>${cards ? `<div class="cards">${cards}</div>` : '<p class="muted">No rare answers that day.</p>'}${you}</li>`;
+  }
+  async function openRarest() {
+    const dlg = $('#dlgRarest');
+    const body = $('#rarestBody');
+    const ask = ++rarestAsk;
+    $('#rarestSub').textContent = '';
+    body.innerHTML = '<p class="muted">Opening yesterday\'s vault…</p>';
+    body.setAttribute('aria-busy', 'true');
+    if (!dlg.open) dlg.showModal();
+    const O = window.DelveOnline;
+    let day = null;
+    let err = null;
+    try {
+      if (!O || !O.available()) throw Object.assign(new Error('offline'), { code: 'network' });
+      day = await O.rarest();
+    } catch (e) {
+      err = e;
+    }
+    if (ask !== rarestAsk || !dlg.open) return;
+    body.setAttribute('aria-busy', 'false');
+    if (err || !day || !Array.isArray(day.prompts)) {
+      const code = err && err.code;
+      body.innerHTML = `<p class="muted">${code === 'not_found' ? 'There was no daily delve yesterday.'
+        : code === 'network' ? 'Yesterday\'s rarest answers need a connection. Try again when you\'re online.'
+        : 'Yesterday\'s rarest answers couldn\'t be fetched just now. Try again in a moment.'}</p>`;
+      return;
+    }
+    const played = day.prompts.some(p => p.yours);
+    $('#rarestSub').textContent = `Delve #${day.number} · ${longDay(day.day)}${played ? '' : ' · You didn\'t delve that day'}`;
+    body.innerHTML = `<ol class="rarest-list">${day.prompts.map(p => rarestPrompt(p, played)).join('')}</ol>`;
   }
 
   // early: an endless delve ended by the player, perhaps in the middle of a prompt or of the
@@ -932,6 +988,8 @@
     $('#resDepth').setAttribute('aria-label', `${rec.depth} steps`);
     // Playing again: an endless delve after the daily (which is once a day), another after an endless one.
     $('#btnAgain').textContent = kind === 'endless' ? 'Delve again' : 'Endless delve';
+    // Yesterday's rarest answers come from the server, so only when the game plays online.
+    $('#btnRarest').hidden = !(kind === 'daily' && window.DelveOnline && window.DelveOnline.enabled);
 
     $('#resTally').innerHTML = TIERS.map((t, i) => {
       const n = rec.results.filter(r => r.tier === i).length;
@@ -987,6 +1045,7 @@
   $('#btnEndless').addEventListener('click', () => { Sfx.click(); startRun('endless'); });
   $('#btnAgain').addEventListener('click', () => { Sfx.click(); startRun('endless'); });
   $('#btnHome').addEventListener('click', () => { Sfx.click(); goHome(); });
+  $('#btnRarest').addEventListener('click', () => { Sfx.click(); openRarest(); });
   $('#btnRaid').addEventListener('click', () => { Sfx.click(); Sfx.unlock(); window.DelveRaid.open(); });
   $('#btnHow').addEventListener('click', () => { Sfx.click(); openHow(); });
   $('#btnSettings').addEventListener('click', () => {

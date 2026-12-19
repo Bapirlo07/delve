@@ -144,6 +144,9 @@
     available: () => enabled && navigator.onLine !== false,
     today: () => call('daily', { action: 'today' }, 6000),
     submit: ({ challengeId, questionId, answer }) => call('daily', { action: 'submit', challengeId, questionId, answer }, 8000),
+    // A daily delve that is over (yesterday's, unless an earlier day is named): each prompt's rarest
+    // answers and this player's own. The server decides which days are over, by its own clock.
+    rarest: ({ day } = {}) => call('daily', day ? { action: 'rarest', day } : { action: 'rarest' }, 6000),
     forget,
     // An endless delve from the server's question bank: a batch of prompts (text only), and each
     // answer checked there. holding: the questions the run has and hasn't asked yet; seen: what

@@ -94,3 +94,34 @@ Deno.test('offline, the worker answers every request, with the cached copy when 
   const online = worker();
   assertEquals(await (await online('https://delve.test/data/pool.json')).text(), 'fresh /data/pool.json');
 });
+
+Deno.test('the reveal says the rarest answers come tomorrow, and the record never keeps any', async () => {
+  const game = await read('js/game.js');
+  // The server's flag goes through to the reveal, which then shows the line instead of the cards.
+  assert(/later: r\.findsLater === true/.test(game), 'serverJudge passes the server\'s findsLater on');
+  assert(/renderReveal\(p, hit, raw, finds, lost, pts, later\)/.test(game));
+  assert(/class="rare-later">The rarest answers are revealed tomorrow/.test(game));
+  assert(/\.rare-later \{/.test(css));
+  // An empty list from the server (an older reply, or a newer game) shows the verdict alone: the
+  // list is used as it came, never replaced by the game's own guesses.
+  assert(/const finds = serverFinds \|\| rarest\(/.test(game));
+  // What a run keeps, and shows again on its results, is the player's own answers only.
+  const pushed = game.match(/run\.results\.push\(\{[^}]*\}\)/)[0];
+  assert(!/finds|rare/.test(pushed), `a run's record keeps rarest answers: ${pushed}`);
+});
+
+Deno.test('yesterday\'s rarest answers: a dialog filled from the server when asked for', async () => {
+  const game = await read('js/game.js');
+  const online = await read('js/online.js');
+  assert(/<dialog id="dlgRarest"[^>]*aria-labelledby="rarestTitle"/.test(index));
+  assert(/<h2 id="rarestTitle">Yesterday's rarest answers<\/h2>/.test(index));
+  assert(/<button class="link res-rarest" type="button" id="btnRarest" hidden>/.test(index), 'the link starts hidden');
+  // Shown open only: a display rule on the closed dialog would put it on the page.
+  assert(/\.rarest-dlg\[open\] \{ display: flex;/.test(css));
+  assert(!/\.rarest-dlg \{[^}]*display:/.test(css));
+  assert(/rarest: \(\{ day \} = \{\}\) => call\('daily', day \? \{ action: 'rarest', day \} : \{ action: 'rarest' \}/.test(online));
+  // Answers from the server go in as text.
+  const fn = game.slice(game.indexOf('function rarestPrompt'), game.indexOf('async function openRarest'));
+  assert(/esc\(f\.answer\)/.test(fn) && /esc\(p\.text\)/.test(fn) && /esc\(y\.display\)/.test(fn));
+  assert(!/\$\{f\.answer\}|\$\{p\.text\}|\$\{y\.display\}/.test(fn));
+});
