@@ -81,7 +81,7 @@ Raid mode needs players to be signed in, but not to register. In **Authenticatio
 npx supabase@latest functions deploy raid --use-api --no-verify-jwt
 ```
 
-`--use-api` has Supabase bundle the function itself, which lets it include the shared code in `engine/` from outside `supabase/functions`. (Bundling with Docker, the older default, can't.) `--no-verify-jwt` turns off Supabase's own token check in front of the function: each function checks the player's sign-in itself, with Supabase Auth (`supabase/functions/_shared/serve.ts`), and refuses anyone not signed in. The raid, daily and admin functions are all deployed this way. Supabase gives the function its URL, keys and database connection itself. To accept requests only from the game, set `ALLOWED_ORIGINS` to its address (for example `https://<your-username>.github.io`). The game's Raid screens will call this function once they are connected to your project.
+`--use-api` has Supabase bundle the function itself, which lets it include the shared code in `engine/` from outside `supabase/functions`. (Bundling with Docker, the older default, can't.) `--no-verify-jwt` turns off Supabase's own token check in front of the function: each function checks the player's sign-in itself, with Supabase Auth (`supabase/functions/_shared/serve.ts`), and refuses anyone not signed in. The raid, daily and admin functions are all deployed this way. Supabase gives the function its URL, keys and database connection itself. To accept requests only from the game, set `ALLOWED_ORIGINS` to its address (for example `https://<your-username>.github.io`). The game's Raid screens call this function in the project named in `js/config.js` (step 7).
 
 ## 5b. Play the daily and endless delves through the server
 

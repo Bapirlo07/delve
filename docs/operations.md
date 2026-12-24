@@ -58,7 +58,7 @@ age-keygen -y ~/delve-backup-key.txt | gh secret set BACKUP_AGE_RECIPIENT --repo
 
 The second line stores only the public key (`age1…`), so the private key is never copied by hand. Or paste the public key into the repository's **Settings › Secrets and variables › Actions › New repository secret**. The secret may hold several public keys, one per line or separated by spaces (a second key kept somewhere else, for example); any of their private keys opens the backup. Losing every private key means the backups can't be opened. A private key (`AGE-SECRET-KEY-1…`) never goes into a secret, a variable or a file in the repository; if one does, delete it there and make a new key pair.
 
-**Turning it on.** The Action is disabled on GitHub (December 2026: earlier versions uploaded the backup unencrypted, and those artifacts were deleted). It stays disabled after this version is merged, until you turn it on:
+**Turning it on.** The Action is on. It was turned back on on 15 December 2026, once backups were encrypted (earlier versions uploaded them unencrypted, and those artifacts were deleted), and its scheduled run on 20 December succeeded. To turn it on in another copy of the repository, or again after disabling it:
 
 1. Set the key as above.
 2. `gh workflow enable backup.yml --repo <owner>/<repo>`, then `gh workflow run backup.yml --repo <owner>/<repo>`.
