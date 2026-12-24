@@ -357,12 +357,12 @@ Deno.test('relations are worked out again for every question', async () => {
   const dwarfs = await approved(db, { text: 'Name a dwarf planet in our solar system', category: 'science', answers: DWARFS });
   // Stored before the rules could tell them apart.
   await db.query(`update question_relations set kind = 'duplicate' where source = 'rules'`);
-  assertEquals(await refreshRelations(db), { questions: 2, failed: 0, left: 0 });
+  assertEquals(await refreshRelations(db), { questions: 2, failed: 0, left: 0, failures: [] });
   const { rows } = await db.query(`select question_id, related_id, kind from question_relations where source = 'rules'`);
   assertEquals(rows.length, 1);
   assertEquals([new Set([rows[0].question_id, rows[0].related_id]), rows[0].kind], [new Set([planets, dwarfs]), 'variant']);
   // Out of time, it stops and says how many are left for the next run.
-  assertEquals(await refreshRelations(db, { until: Date.now() - 1 }), { questions: 0, failed: 0, left: 2 });
+  assertEquals(await refreshRelations(db, { until: Date.now() - 1 }), { questions: 0, failed: 0, left: 2, failures: [] });
 });
 
 // ---------------------------------------------------------------- repetition
