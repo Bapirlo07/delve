@@ -10,8 +10,13 @@
 //                          "Actions: Read and write" permission
 //   GITHUB_REPO            the repository, as owner/name
 
+// Optional secrets for signing in (docs/setup.md, step 9):
+//   ADMIN_SESSION_HOURS    how long a sign-in lasts, 1 to 168 hours (12 without it)
+//   ADMIN_LOGIN_EMAIL      which admin the password page signs in, when there is more than one
+
 import { serveJson } from '../_shared/serve.ts';
 import { handleAdmin } from '../../../engine/admin-api.js';
+import { callerAddress, createAuth, handleSignIn, sessionHours, signedInAt } from '../../../engine/admin-login.js';
 import { createWorkflowStarter } from '../../../engine/github.js';
 
 // Read on each request, so secrets set later are used without deploying again. The workflow is
@@ -23,5 +28,16 @@ const startChecker = () => {
   return start && (() => start({ from_dashboard: 'true' }));
 };
 
-// Dataset imports carry up to 500 questions, so this function accepts larger requests.
-serveJson('admin', (db, user, body) => handleAdmin(db, user, body, { startChecker: startChecker() }), { maxBody: 5_000_000 });
+const auth = createAuth({ url: Deno.env.get('SUPABASE_URL'), key: Deno.env.get('SUPABASE_ANON_KEY') });
+
+serveJson('admin', (db, user, body, token) => handleAdmin(db, user, body, {
+  startChecker: startChecker(),
+  session: { signedInAt: signedInAt(token), hours: sessionHours(Deno.env.get('ADMIN_SESSION_HOURS')), end: () => auth.endSession(token) },
+}), {
+  // Dataset imports carry up to 500 questions, so this function accepts larger requests.
+  maxBody: 5_000_000,
+  // The one thing it does for someone not signed in yet.
+  open: {
+    signIn: (db, body, req) => handleSignIn(db, { password: body.password, address: callerAddress(req.headers) }, { auth, email: Deno.env.get('ADMIN_LOGIN_EMAIL') }),
+  },
+});

@@ -16,7 +16,11 @@ import { fromPostgresJs, postgresOptions, withStatementTimeout } from '../../../
 // The small database interface the engine uses (engine/db.js).
 type Q = { query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> };
 type Db = Q & { transaction: <T>(fn: (tx: Q) => Promise<T>) => Promise<T>; close?: () => Promise<void> };
-type Handler = (db: Db, userId: string, body: unknown) => Promise<{ status: number; body: unknown }>;
+type Answer = { status: number; body: unknown };
+type Handler = (db: Db, userId: string, body: unknown, token: string) => Promise<Answer>;
+// An action anyone may ask for without being signed in (only the admin function has one: signing in).
+type OpenHandler = (db: Db, body: Record<string, unknown>, req: Request) => Promise<Answer>;
+const OPEN_MAX_BODY = 4096;
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -57,27 +61,48 @@ async function userOf(req: Request): Promise<string | null> {
   return typeof user?.id === 'string' ? user.id : null;
 }
 
-export function serveJson(name: string, handler: Handler, { maxBody = 4096 } = {}) {
+// The request's text, or null once it's longer than max (without reading the rest).
+async function readUpTo(req: Request, max: number): Promise<string | null> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of req.body ?? []) {
+    size += chunk.length;
+    if (size > max) return null;
+    chunks.push(chunk);
+  }
+  return await new Blob(chunks as BlobPart[]).text();
+}
+
+export function serveJson(name: string, handler: Handler, { maxBody = 4096, open = {} }: { maxBody?: number; open?: Record<string, OpenHandler> } = {}) {
   const json = (req: Request, status: number, body: unknown, extra: Record<string, string> = {}) =>
     new Response(JSON.stringify(body), { status, headers: { ...cors(req), 'Content-Type': 'application/json', ...extra } });
 
   Deno.serve(async req => {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(req) });
     if (req.method !== 'POST') return json(req, 405, { error: { code: 'method', message: 'Use POST' } });
-    const user = await userOf(req).catch(() => null);
-    if (!user) return json(req, 401, { error: { code: 'signed_out', message: 'Sign in first' } });
-    const text = await req.text();
-    if (text.length > maxBody) return json(req, 413, { error: { code: 'too_large', message: 'Request too large' } });
+    const signedOut = () => json(req, 401, { error: { code: 'signed_out', message: 'Sign in first' } });
+    // Without a sign-in only the open actions are answered, and only a small request is read.
+    const authorization = req.headers.get('Authorization');
+    const isOpen = !authorization && Object.keys(open).length > 0;
+    const user = isOpen ? null : await userOf(req).catch(() => null);
+    if (!user && !isOpen) return signedOut();
+    const text = isOpen ? await readUpTo(req, OPEN_MAX_BODY) : await req.text();
+    if (text === null || text.length > maxBody) return json(req, 413, { error: { code: 'too_large', message: 'Request too large' } });
     let body: unknown;
     try {
       body = JSON.parse(text);
     } catch {
       return json(req, 400, { error: { code: 'bad_json', message: 'Send JSON' } });
     }
+    const asked = (body as { action?: unknown })?.action;
+    const openHandler = isOpen && typeof asked === 'string' && Object.hasOwn(open, asked) ? open[asked] : null;
+    if (!user && !openHandler) return signedOut();
     const started = Date.now();
-    const action = typeof (body as { action?: unknown })?.action === 'string' ? String((body as { action: string }).action).slice(0, 40) : null;
+    const action = typeof asked === 'string' ? asked.slice(0, 40) : null;
     try {
-      const r = await handler(database(), user, body);
+      const r = openHandler
+        ? await openHandler(database(), body as Record<string, unknown>, req)
+        : await handler(database(), user as string, body, (authorization ?? '').slice('Bearer '.length));
       const ms = Date.now() - started;
       const code = (r.body as { error?: { code?: string } })?.error?.code ?? null;
       if (r.status >= 500 || r.status === 429 || ms > SLOW_MS) logLine({ fn: name, action, status: r.status, code, ms });

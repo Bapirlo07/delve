@@ -8,8 +8,8 @@
 //                                  and Wikipedia (made-up verdicts and page views, nothing fetched),
 //                                  and make Run now run it here a few seconds later, the way a
 //                                  GitHub token makes it start live
-//   deno task admin-dev --signin   start signed out and sign in like the real page: any email, then
-//                                  the code 123456 (loads the Supabase library from its CDN)
+//   deno task admin-dev --signin   start signed out and sign in like the real page, with the password
+//                                  "local preview password", or any email and the code 123456
 //   deno task admin-dev --quiet-game  skip the game activity it adds by default (scheduled days,
 //                                  a few daily plays, a Raid lobby), so every approved question stays
 //                                  approved
@@ -18,7 +18,9 @@
 // starts it too.
 
 import { createLocalDb, makeUser } from './local-db.js';
+import { createLocalAuth } from './local-auth.js';
 import { handleAdmin } from '../engine/admin-api.js';
+import { callerAddress, createAuth, handleSignIn, sessionHours, signedInAt } from '../engine/admin-login.js';
 import { submitAnswer } from '../engine/validate.js';
 import { processCheckerRuns, runChecker } from '../engine/checker.js';
 import { SIMILAR_SCHEMA } from '../engine/repeats.js';
@@ -29,7 +31,7 @@ import { createRoom, joinRoom } from '../engine/raid.js';
 const ROOT = new URL('../', import.meta.url);
 const TYPES = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', webmanifest: 'application/manifest+json' };
 // Only the files the dashboard needs.
-const SERVED = /^\/(admin\.html|admin\.webmanifest|js\/(admin|config)\.js|css\/admin\.css|icons\/[\w.-]+\.(svg|png))$/;
+const SERVED = /^\/(admin\.html|admin\.webmanifest|admin\/(login\/)?index\.html|js\/admin(-\w+)?\.js|js\/vendor\/[\w.-]+\.js|css\/admin(-\w+)?\.css|icons\/[\w.-]+\.(svg|png))$/;
 
 // Some of the game going on, for the Daily schedule and Players & Raids pages: today and the next
 // days scheduled (today and tomorrow locked, as the daily job leaves them), a few players' daily
@@ -102,9 +104,11 @@ export const demoCheckerDeps = () => ({
 
 // Starts the dashboard's server. Returns the database (so tools can set things up or look things
 // up), the signed-in user's id, the page's address and a way to stop.
-// signin: start signed out, with stand-ins for Supabase Auth's email sign-in, so the sign-in screen
-// works as it does live; every email gets the code SIGNIN_CODE.
+// signin: start signed out, with a stand-in for Supabase Auth (tools/local-auth.js), so the sign-in
+// page works as it does live: the admin's password is SIGNIN_PASSWORD, and every email gets the
+// code SIGNIN_CODE.
 export const SIGNIN_CODE = '123456';
+export const SIGNIN_PASSWORD = 'local preview password';
 export async function startAdmin({ port = 8787, editor = false, checker = false, signin = false, quiet = false } = {}) {
   const db = await createLocalDb();
   await db.exec(await Deno.readTextFile(new URL('supabase/seed.sql', ROOT)));
@@ -144,44 +148,37 @@ export async function startAdmin({ port = 8787, editor = false, checker = false,
   // through DNS tricks) are refused.
   const HOSTS = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const config = `window.DELVE_CONFIG = { supabaseUrl: 'http://127.0.0.1:${port}', supabaseAnonKey: 'local'${signin ? '' : ', dev: true'} };\n`;
-  // Sign-in mode's sessions: access and refresh tokens handed out by the stand-in verify step.
-  const tokens = new Set();
-  const refreshTokens = new Set();
-  const session = email => {
-    const access = crypto.randomUUID();
-    const refresh = crypto.randomUUID();
-    tokens.add(access);
-    refreshTokens.add(refresh);
-    return { access_token: access, refresh_token: refresh, token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600,
-      user: { id: user, aud: 'authenticated', role: 'authenticated', email } };
-  };
+  const EMAIL = 'local@example.com';
+  await db.query('update auth.users set email = $2 where id = $1', [user, EMAIL]);
+  const local = createLocalAuth({ user, email: EMAIL, password: SIGNIN_PASSWORD, code: SIGNIN_CODE });
+  const auth = createAuth({ url: `http://127.0.0.1:${port}`, key: 'local', fetch: (url, init) => local.handle(new Request(url, init)) });
 
   const server = Deno.serve({
     hostname: '127.0.0.1', port,
-    onListen: () => quiet || console.log(`Admin dashboard: http://127.0.0.1:${port}/admin.html (${signin ? `sign in with any email and the code ${SIGNIN_CODE}, as` : 'signed in as'} ${editor ? 'an editor' : 'an admin'})`),
+    onListen: () => quiet || console.log(`Admin dashboard: http://127.0.0.1:${port}/admin.html (${signin ? `sign in with the password "${SIGNIN_PASSWORD}", or any email and the code ${SIGNIN_CODE}, as` : 'signed in as'} ${editor ? 'an editor' : 'an admin'})`),
   }, async req => {
     const url = new URL(req.url);
     if (!HOSTS.has(req.headers.get('host') || '')) return new Response('Forbidden', { status: 403 });
     const origin = req.headers.get('origin');
     if (origin && !HOSTS.has(origin.replace(/^https?:\/\//, ''))) return new Response('Forbidden', { status: 403 });
-    if (signin && req.method === 'POST' && url.pathname.startsWith('/auth/v1/')) {
-      const body = await req.json().catch(() => ({}));
-      if (url.pathname === '/auth/v1/otp') return Response.json({});
-      if (url.pathname === '/auth/v1/verify') {
-        if (body.type === 'email' && body.email && body.token === SIGNIN_CODE) return Response.json(session(body.email));
-        return Response.json({ code: 403, error_code: 'otp_expired', msg: 'Token has expired or is invalid' }, { status: 403 });
-      }
-      if (url.pathname === '/auth/v1/token' && refreshTokens.has(body.refresh_token)) return Response.json(session('local@example.com'));
-      if (url.pathname === '/auth/v1/logout') return new Response(null, { status: 204 });
-      return Response.json({ code: 400, msg: 'Not available here' }, { status: 400 });
-    }
+    if (signin && url.pathname.startsWith('/auth/v1/')) return local.handle(req);
     if (url.pathname === '/functions/v1/admin' && req.method === 'POST') {
-      // In sign-in mode only a signed-in page gets in, like the real admin function.
-      if (signin && !tokens.has((req.headers.get('authorization') || '').replace(/^Bearer /, ''))) {
-        return Response.json({ error: { code: 'signed_out', message: 'Sign in first' } }, { status: 401 });
-      }
       try {
-        const r = await handleAdmin(db, user, await req.json(), deps);
+        const body = await req.json();
+        if (!signin) {
+          const r = await handleAdmin(db, user, body, deps);
+          return Response.json(r.body, { status: r.status });
+        }
+        // In sign-in mode only a signed-in page gets in, like the real admin function.
+        const token = (req.headers.get('authorization') || '').replace(/^Bearer /, '');
+        const caller = local.userOf(token);
+        if (!token && body.action === 'signIn') {
+          const r = await handleSignIn(db, { password: body.password, address: callerAddress(req.headers) }, { auth });
+          return Response.json(r.body, { status: r.status });
+        }
+        if (!caller) return Response.json({ error: { code: 'signed_out', message: 'Sign in first' } }, { status: 401 });
+        const session = { signedInAt: signedInAt(token), hours: sessionHours(Deno.env.get('ADMIN_SESSION_HOURS')), end: () => auth.endSession(token) };
+        const r = await handleAdmin(db, caller, body, { ...deps, session });
         return Response.json(r.body, { status: r.status });
       } catch (e) {
         console.error(e);
@@ -189,7 +186,7 @@ export async function startAdmin({ port = 8787, editor = false, checker = false,
       }
     }
     if (url.pathname === '/js/config.js') return new Response(config, { headers: { 'Content-Type': 'text/javascript' } });
-    const path = url.pathname === '/' ? '/admin.html' : url.pathname;
+    const path = url.pathname === '/' ? '/admin.html' : url.pathname.replace(/\/$/, '/index.html');
     if (!SERVED.test(path)) return new Response('Not found', { status: 404 });
     try {
       const body = await Deno.readFile(new URL('.' + path, ROOT));
@@ -198,7 +195,7 @@ export async function startAdmin({ port = 8787, editor = false, checker = false,
       return new Response('Not found', { status: 404 });
     }
   });
-  return { db, user, url: `http://127.0.0.1:${port}/admin.html`, stop: () => server.shutdown() };
+  return { db, user, auth: local, url: `http://127.0.0.1:${port}/admin.html`, stop: () => server.shutdown() };
 }
 
 if (import.meta.main) {

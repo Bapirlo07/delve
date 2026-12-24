@@ -88,6 +88,8 @@ deno task backup      # back up the question bank
 index.html            the game
 privacy.html          privacy notice: what's kept, for how long, how to delete it
 admin.html            admin dashboard (js/admin.js, css/admin.css)
+admin/login/          its sign-in page (js/admin-login.js, css/admin-login.css)
+js/vendor/            supabase-js, unchanged, for the admin pages
 css/style.css         styles
 js/scene.js           pixel dungeon renderer and lighting
 js/heroes.js          the five heroes and the players' colours, shared by the dungeon and the Raid

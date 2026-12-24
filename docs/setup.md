@@ -115,7 +115,7 @@ Only admins and editors can manage questions. Players can never change their own
 
 3. In **Authentication → URL Configuration**, add the dashboard's address (for example `https://<your-username>.github.io/delve/admin.html`) to **Redirect URLs**, so sign-in links can return to it.
 4. In **Authentication → Email Templates → Magic Link**, add the one-time code to the email, for example `<p>Or type this code: {{ .Token }}</p>` under the link. The dashboard installed on a phone's home screen signs in with the code, because there the link opens the browser instead of the app.
-5. Open `admin.html` on the site, enter the email of the account you made an admin in step 6, and follow the link you're sent (or type the code from it).
+5. Open `admin.html` on the site. It leads to the sign-in page, `admin/login/`. For the first sign-in choose **Use an email link instead**, enter the email of the account you made an admin in step 6, and follow the link you're sent (or type the code from it). Then set a password (step 9), and that is all you need from then on.
 
 To try the dashboard without a Supabase project:
 
@@ -123,7 +123,7 @@ To try the dashboard without a Supabase project:
 deno task admin-dev
 ```
 
-Then open http://127.0.0.1:8787/admin.html. It uses an in-memory copy of the starting questions and you're signed in as an admin (`deno task admin-dev --editor` for an editor). Nothing is saved. `deno task admin-dev --signin` starts at the sign-in page instead, with any email and the code `123456`. It also schedules today and the next few days, with a few daily plays and a Raid lobby, so the Daily schedule and Players & Raids pages have something to show (`--quiet-game` leaves that out). `deno task admin-dev --checker` also runs the question checker, with stand-ins for the AI and Wikipedia, so its verdicts, the suggestions to tick and **Run now** can be tried.
+Then open http://127.0.0.1:8787/admin.html. It uses an in-memory copy of the starting questions and you're signed in as an admin (`deno task admin-dev --editor` for an editor). Nothing is saved. `deno task admin-dev --signin` starts at the sign-in page instead: the password is `local preview password`, or use any email and the code `123456`. It also schedules today and the next few days, with a few daily plays and a Raid lobby, so the Daily schedule and Players & Raids pages have something to show (`--quiet-game` leaves that out). `deno task admin-dev --checker` also runs the question checker, with stand-ins for the AI and Wikipedia, so its verdicts, the suggestions to tick and **Run now** can be tried.
 
 ## 8. Run now for the question checker (optional)
 
@@ -145,6 +145,25 @@ Then open http://127.0.0.1:8787/admin.html. It uses an in-memory copy of the sta
 
 The Action is started on the `main` branch, told that the dashboard started it (its `from_dashboard` input), so it does the run you asked for and no other. If GitHub refuses (the token expired, it lacks the Actions permission, the repository's name is mistyped), the Checker page says which, and the run waits for the hourly look as it would without a token. The token is only ever sent to GitHub: never to the page, the database or a log.
 
+## 9. Set or change the admin password
+
+The password belongs to your admin account in Supabase Auth, which keeps only a hash of it. It is never in this repository, in the site's files or in a setting.
+
+1. Sign in to the dashboard, with the emailed link if you have no password yet or forgot it.
+2. Choose **Password** at the top, type a new one twice (at least 14 characters, used nowhere else; a password manager can make one) and **Save password**. Every other device is signed out.
+
+Type it only there and on the sign-in page: not in the SQL Editor, a terminal, a chat or a file, which may all keep a copy.
+
+The password page signs in the one account with the `admin` role. If you make a second admin, say which one it is for with `ADMIN_LOGIN_EMAIL` below; other admins, and editors, sign in with the emailed link. A sign-in lasts 12 hours. To change that, set `ADMIN_SESSION_HOURS`, from 1 to 168:
+
+```bash
+npx supabase@latest secrets set ADMIN_SESSION_HOURS=8
+```
+
+In Supabase, under **Authentication**, it's worth raising the minimum password length to 14 as well (**Sign In / Providers → Email**), and leaving the **Rate Limits** at their defaults or lower.
+
+**Updating a dashboard from before the password page:** deploy the admin function first (step 7), then publish the site. There is no migration to run. In between, the old page keeps working.
+
 ## Environment variables
 
 | Name | Where it lives | Secret? | Used for |
@@ -154,6 +173,8 @@ The Action is started on the `main` branch, told that the dashboard started it (
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase function secrets, GitHub Actions secrets | **Yes** | Server functions and background jobs. Bypasses row-level security, so it must never reach the browser. |
 | `SUPABASE_DB_URL` | GitHub Actions secrets, your shell | **Yes** | Direct database connection for the Wikidata import. Use the connection string from **Project Settings → Database** (session pooler). |
 | `ALLOWED_ORIGINS` | Supabase function secrets (optional) | No | Sites allowed to call the Raid function, comma-separated. Defaults to any. |
+| `ADMIN_SESSION_HOURS` | Supabase function secrets (optional) | No | How long an admin or editor stays signed in to the dashboard, 1 to 168 hours. 12 without it. |
+| `ADMIN_LOGIN_EMAIL` | Supabase function secrets (optional) | Keep private | Which admin the password page signs in, when there is more than one. |
 | `GEMINI_API_KEY` | GitHub Actions secrets, Supabase function secrets | **Yes** | AI question batches |
 | `GEMINI_MODEL` | GitHub Actions variables (optional) | No | Pins a Gemini model. Without it, the newest stable Flash model is used. |
 | `GITHUB_DISPATCH_TOKEN` | Supabase function secrets (optional) | **Yes** | Lets the dashboard's Run now start the Question checker Action (step 8). A fine-grained token for this repository with **Actions: Read and write** and nothing else. |

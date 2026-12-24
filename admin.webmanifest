@@ -4,7 +4,7 @@
   "short_name": "Delve admin",
   "description": "Review and manage Delve's questions.",
   "start_url": "admin.html",
-  "scope": "admin.html",
+  "scope": "admin",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#0d0a12",
