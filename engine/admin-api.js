@@ -14,7 +14,9 @@
 // Answers are { status, body }; errors are { error: { code, message } } with a 4xx status.
 //
 // deps (optional) is what the function itself brings: startChecker, which starts the Question
-// checker Action on GitHub (engine/github.js), when the function has a token for it.
+// checker Action on GitHub (engine/github.js), when the function has a token for it; and session,
+// the sign-in behind the request: { signedInAt, hours, end }. A sign-in older than its hours is
+// refused and ended, however often the page has renewed its tokens.
 
 import {
   QuestionBankError, STATUSES, listQuestions, getQuestion, createQuestion, updateQuestion, setStatus,
@@ -64,7 +66,7 @@ const position = v => {
 
 // Each action: the role it needs and what it does. `actor` is the signed-in user's id.
 const ACTIONS = {
-  me: ['editor', (db, b, ctx) => ({ id: ctx.actor, role: ctx.role, name: ctx.name })],
+  me: ['editor', (db, b, ctx) => ({ id: ctx.actor, role: ctx.role, name: ctx.name, sessionEndsAt: ctx.sessionEndsAt })],
   overview: ['editor', db => overview(db)],
   categories: ['editor', async db => (await db.query('select slug, name from categories order by name')).rows],
 
@@ -162,9 +164,18 @@ const ACTIONS = {
 };
 
 const STATUS = {
-  forbidden: 403, admin_only: 403, signed_out: 401, not_found: 404, already_live: 409, not_waiting: 409,
+  forbidden: 403, admin_only: 403, signed_out: 401, session_expired: 401, not_found: 404, already_live: 409, not_waiting: 409,
   invalid_transition: 409, status_changed: 409, not_swappable: 409, not_eligible: 409, not_enough_questions: 409, scheduled: 409, cannot_undo: 409, duplicate: 409, already_resolved: 409, alias_conflict: 409, answer_exists: 409, slug_taken: 409, in_use: 409,
 };
+
+// When the sign-in runs out, as an ISO time (null for local tools, which have no sign-in).
+async function checkSession(session) {
+  if (!session) return null;
+  const endsAt = session.signedInAt == null ? 0 : session.signedInAt + session.hours * 3600e3;
+  if (endsAt > Date.now()) return new Date(endsAt).toISOString();
+  await session.end?.().catch(() => {});
+  throw new AdminError('session_expired', 'Your session has ended. Sign in again.');
+}
 
 export async function handleAdmin(db, userId, body, deps = {}) {
   try {
@@ -178,8 +189,9 @@ export async function handleAdmin(db, userId, body, deps = {}) {
     const role = p?.role || 'player';
     // Players get the same answer for every action, so the dashboard reveals nothing to them.
     if (role === 'player') throw new AdminError('forbidden', 'This account has no access to the admin dashboard');
+    const sessionEndsAt = await checkSession(deps?.session);
     if (action[0] === 'admin' && role !== 'admin') throw new AdminError('admin_only', 'Only full admins can do this');
-    const result = await action[1](db, body, { actor, role, name: p?.display_name || null, deps: deps || {} });
+    const result = await action[1](db, body, { actor, role, name: p?.display_name || null, sessionEndsAt, deps: deps || {} });
     return { status: 200, body: { result: result ?? null } };
   } catch (e) {
     if (e instanceof RateLimitError) {

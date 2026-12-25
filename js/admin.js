@@ -1,9 +1,11 @@
-// Delve admin dashboard. Signs in with Supabase (email link), then talks only to the admin server
-// function, which checks the account's role on every request. Everything shown is built with
+// Delve admin dashboard. Without a sign-in it goes to the sign-in page (admin/login/). It talks only
+// to the admin server function, which checks the account's role and the age of the sign-in on every
+// request. Everything shown is built with
 // text nodes, never HTML strings, because much of it (answers, players' typing, AI output) is
 // untrusted.
 
-const CFG = window.DELVE_CONFIG || {};
+import { CFG, configured, framed, connect, callAdmin, currentSession, sayWaiting, signOut } from './admin-auth.js';
+
 const $ = s => document.querySelector(s);
 const main = $('#main');
 
@@ -51,32 +53,24 @@ function toast(msg, error = false) {
 // ---------------------------------------------------------------- auth + API
 let supabase = null;
 let session = null;
+// While ticked items are being worked through, a change of address (Back, say) waits: the run
+// shows that section when it ends.
+let bulkRunning = false;
 let me = null;
 let categories = [];
 
 async function api(action, fields = {}) {
-  const headers = { 'Content-Type': 'application/json', apikey: CFG.supabaseAnonKey || '' };
-  if (session?.access_token) headers.Authorization = `Bearer ${session.access_token}`;
-  let res;
   try {
-    res = await fetch(`${CFG.supabaseUrl.replace(/\/$/, '')}/functions/v1/admin`, { method: 'POST', headers, body: JSON.stringify({ action, ...fields }) });
-  } catch {
-    throw new Error('Could not reach the server. Check your connection.');
-  }
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(body?.error?.message || `Request failed (${res.status})`);
-    err.code = body?.error?.code;
-    err.status = res.status;
+    // This renews an access token that has run out, say while a phone was asleep.
+    if (supabase) session = await currentSession(supabase);
+    return await callAdmin(action, fields, session?.access_token);
+  } catch (err) {
     // Signed out (an expired sign-in) or no longer staff: go to the right screen instead of
     // showing the same error on every click.
-    if (me && (err.code === 'signed_out' || err.code === 'forbidden')) {
-      me = null;
-      show(err.code === 'signed_out' ? '#signin' : '#denied');
-    }
+    if (me && (err.code === 'signed_out' || err.code === 'session_expired')) toSignIn('expired');
+    else if (me && err.code === 'forbidden') { me = null; show('#denied'); }
     throw err;
   }
-  return body.result;
 }
 
 // Runs an action from a button: disables it meanwhile, shows the result or the error.
@@ -94,45 +88,67 @@ async function act(btn, fn, done) {
   }
 }
 
+let waited = () => {};
 function show(id) {
-  for (const s of ['#signin', '#setup', '#denied', '#shell']) $(s).hidden = s !== id;
+  waited();
+  for (const s of ['#setup', '#denied', '#shell']) $(s).hidden = s !== id;
   $('#who').hidden = !me;
-  if (id === '#signin') offerCode();
 }
 
-// The address the last sign-in email went to. Kept for an hour, how long its code lasts, so the
-// code can still be typed after the page reloads (a phone may reload a home-screen app while
-// you're in your email, and a new email can't be asked for straight away).
-const SENT_KEY = 'delve-admin-sent';
-let sentTo = '';
-function rememberSent(email) {
-  try { localStorage.setItem(SENT_KEY, JSON.stringify({ email, at: Date.now() })); } catch { /* private mode: this page load only */ }
+// Off to the sign-in page, which comes back to this section afterwards. What was on the page goes
+// at once, and so does this device's copy of the session.
+// While ticked items are being worked through it waits for the run to end, which then says how far
+// it got.
+let leaving = null;
+async function toSignIn(reason) {
+  me = null;
+  if (bulkRunning) { leaving = reason; return; }
+  show(null);
+  main.replaceChildren();
+  await signOut(supabase, 'local');
+  location.replace(`admin/login/${reason ? `?reason=${reason}` : ''}${reason === 'expired' ? location.hash : ''}`);
 }
-function forgetSent() {
-  sentTo = '';
-  try { localStorage.removeItem(SENT_KEY); } catch { /* nothing kept */ }
+
+// The server ends a sign-in after a set time. The page leaves then too, rather than at the next
+// click, and says so a few minutes before, while there is time to save. A device that was asleep
+// catches up when the page is next looked at.
+let sessionEndsAt = Infinity;
+let endWarned = false;
+function checkSessionEnd() {
+  if (!me) return;
+  const left = sessionEndsAt - Date.now();
+  if (left <= 0) return toSignIn('expired');
+  if (left > 5 * 60e3 || endWarned) return;
+  endWarned = true;
+  toast('Your session ends in less than 5 minutes. Save what you\'re working on.', true);
 }
-// Shows the code field if an email went out in the last hour, and hides it otherwise (say the
-// sign-in that code was for has since run out).
-function offerCode() {
-  if (!sentTo) {
-    try {
-      const s = JSON.parse(localStorage.getItem(SENT_KEY) || 'null');
-      if (s?.email && Date.now() - s.at < 3600e3) sentTo = s.email;
-    } catch { /* nothing kept */ }
-  }
-  $('#codeForm').hidden = !sentTo;
-  if (sentTo && !$('#email').value) $('#email').value = sentTo;
+setInterval(checkSessionEnd, 15e3);
+document.addEventListener('visibilitychange', () => document.hidden || checkSessionEnd());
+
+// Not signed out, but the dashboard can't open: says why.
+function cantStart(e) {
+  show('#setup');
+  $('#setup p').textContent = e.message;
 }
 
 async function start() {
-  if (!CFG.supabaseUrl || !CFG.supabaseAnonKey) return show('#setup');
+  if (framed) return;
+  if (!configured) return show('#setup');
+  waited = sayWaiting($('#waiting'));
   if (!CFG.dev) {
-    const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm');
-    supabase = createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, detectSessionInUrl: true } });
-    ({ data: { session } } = await supabase.auth.getSession());
-    supabase.auth.onAuthStateChange((_e, s) => { session = s; });
-    if (!session) return show('#signin');
+    const badLink = /[#&]error/.test(location.hash);
+    supabase = connect();
+    try {
+      session = await currentSession(supabase);
+    } catch (e) {
+      return cantStart(e);
+    }
+    supabase.auth.onAuthStateChange((_e, s) => {
+      session = s;
+      // Logged out in another tab: this one goes too.
+      if (!s && me) toSignIn('out');
+    });
+    if (!session) return toSignIn(badLink ? 'link' : '');
   }
   return enter();
 }
@@ -143,12 +159,13 @@ async function enter() {
     me = await api('me');
   } catch (e) {
     if (e.code === 'forbidden') return show('#denied');
-    if (e.code === 'signed_out') return show('#signin');
-    show('#setup');
-    $('#setup p').textContent = e.message;
-    return;
+    if (e.code === 'signed_out') return toSignIn('');
+    if (e.code === 'session_expired') return toSignIn('expired');
+    return cantStart(e);
   }
-  forgetSent();
+  sessionEndsAt = me.sessionEndsAt ? Date.parse(me.sessionEndsAt) : Infinity;
+  // The emailed code, if that was the way in, is used up.
+  try { localStorage.removeItem('delve-admin-sent'); } catch { /* nothing kept */ }
   $('#whoName').textContent = me.name || session?.user?.email || 'Signed in';
   $('#whoRole').textContent = me.role === 'admin' ? 'Admin' : 'Editor';
   document.body.classList.toggle('is-admin', me.role === 'admin');
@@ -158,62 +175,24 @@ async function enter() {
   refreshReviewCount();
 }
 
-$('#signinForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  const email = $('#email').value.trim();
-  const note = $('#signinNote');
-  const btn = e.submitter;
-  btn.disabled = true;
-  const { error } = await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href.split('#')[0], shouldCreateUser: false } });
-  btn.disabled = false;
-  note.textContent = error ? `Couldn't send the link: ${error.message}` : 'Check your email for the sign-in link and code.';
-  if (!error) {
-    sentTo = email;
-    rememberSent(email);
-    offerCode();
-  }
-});
-// The code goes with the address the email went to, even if the field was changed since.
-$('#codeForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  const note = $('#codeNote');
-  // Spaces from copying it out of the email don't matter.
-  const token = $('#code').value.replace(/\s+/g, '');
-  if (!/^\d{6,10}$/.test(token)) {
-    note.textContent = 'The code is the number in the sign-in email, 6 digits or more.';
-    return;
-  }
-  const btn = e.submitter;
-  btn.disabled = true;
-  note.textContent = '';
-  const { data, error } = await supabase.auth.verifyOtp({ email: sentTo, token, type: 'email' });
-  btn.disabled = false;
-  if (error || !data?.session) {
-    // A code works once, and the email's link is the same code: tapping it uses the code up.
-    note.textContent = `That code didn't work (${error?.message || 'no session came back'}). If you tapped the link in the email, that used it up: send a new email and type its code instead.`;
-    return;
-  }
-  session = data.session;
-  $('#code').value = '';
-  enter();
-});
-$('#btnSignOut').addEventListener('click', async () => {
-  if (supabase) await supabase.auth.signOut();
-  location.hash = '';
-  location.reload();
-});
+async function logOut() {
+  me = null;
+  show(null);
+  main.replaceChildren();
+  await signOut(supabase);
+  location.replace('admin/login/?reason=out');
+}
+$('#btnSignOut').addEventListener('click', logOut);
+$('#btnOther').addEventListener('click', logOut);
 
 // ---------------------------------------------------------------- routing
 // #overview, #questions, #question/<id>, #new, #review/<kind>, #schedule, #day/<YYYY-MM-DD>, #players,
-// #answers/<YYYY-MM-DD>, #insights, #ai, #checker, #data, #activity, #settings
+// #answers/<YYYY-MM-DD>, #insights, #ai, #checker, #data, #activity, #settings, #password
 const VIEWS = {
   overview: viewOverview, questions: viewQuestions, question: viewQuestion, new: viewNew, review: viewReview, schedule: viewSchedule, day: viewDay,
-  players: viewPlayers, answers: viewAnswers, insights: viewInsights, ai: viewAi, checker: viewChecker, data: viewData, activity: viewActivity, settings: viewSettings,
+  players: viewPlayers, answers: viewAnswers, insights: viewInsights, ai: viewAi, checker: viewChecker, data: viewData, activity: viewActivity, settings: viewSettings, password: viewPassword,
 };
 document.querySelectorAll('.nav [data-view]').forEach(b => b.addEventListener('click', () => { location.hash = b.dataset.view; setMore(false); }));
-// While ticked items are being worked through, a change of address (Back, say) waits: the run
-// shows that section when it ends.
-let bulkRunning = false;
 window.addEventListener('hashchange', () => me && !bulkRunning && route());
 
 // More, on a phone: the sections that don't fit in the bottom bar. It closes on a choice, a tap
@@ -306,7 +285,7 @@ function bulk(noun, actions) {
         } catch (e) {
           failed.push(e.message);
           // Signed out, no longer staff or too many requests: the rest would fail the same way.
-          if (['signed_out', 'forbidden', 'admin_only', 'rate_limited'].includes(e.code)) { stopped = e.message; break; }
+          if (['signed_out', 'session_expired', 'forbidden', 'admin_only', 'rate_limited'].includes(e.code)) { stopped = e.message; break; }
         }
       }
     } finally {
@@ -324,6 +303,11 @@ function bulk(noun, actions) {
     if (stopped) parts.push(`stopped: ${stopped} (${left} left undone)`);
     toast(parts.join(' · '), failed.length > 0);
     busy = false;
+    if (leaving != null) {
+      // The sign-in page shows it, since this one is going.
+      try { sessionStorage.setItem('delve-admin-note', parts.join(' · ')); } catch { /* it goes unsaid */ }
+      return toSignIn(leaving);
+    }
     if (!me) return;
     refreshReviewCount();
     route();
@@ -1175,6 +1159,45 @@ const SETTING_FIELDS = {
 const ANSWER_SWITCHES = [
   ['accept_spellings', 'Count close spellings', 'A misspelt answer that is clearly one answer counts as it, in the daily and in Raids, from the next answer on. Each one still comes to Review. Off, it scores nothing and waits in Review as before. Practice on the game\'s built-in questions is checked on the player\'s device and always forgives spelling.'],
 ];
+
+// ---------------------------------------------------------------- password
+// The password for the sign-in page. It goes from here straight to Supabase Auth, which keeps only
+// a hash of it. The sign-in page takes any password; how long a new one must be is decided here.
+const PASSWORD_MIN = 14;
+
+function viewPassword() {
+  if (me.role !== 'admin') return [h('h1', {}, 'Password'), h('p', {}, 'Only full admins sign in with a password. Use the emailed link or code.')];
+  if (!supabase) return [h('h1', {}, 'Password'), h('p', { class: 'muted' }, 'This local preview has no sign-in. Start it with --signin to try this.')];
+  const field = (id, label) => h('div', { class: 'field' }, h('label', { for: id }, label),
+    h('input', { id, type: 'password', autocomplete: 'new-password', required: true, maxlength: 72, 'aria-describedby': 'pwNote' }));
+  const note = h('p', { class: 'note', id: 'pwNote', role: 'status' });
+  const reveal = h('input', { type: 'checkbox', onchange: e => { for (const id of ['#pwNew', '#pwAgain']) $(id).type = e.currentTarget.checked ? 'text' : 'password'; } });
+  const form = h('form', { class: 'panel stack password-form', novalidate: true, onsubmit: async e => {
+    e.preventDefault();
+    const btn = e.submitter || form.querySelector('.btn');
+    const password = $('#pwNew').value;
+    const say = (text, bad = true) => { note.textContent = text; note.className = `note ${bad ? 'bad' : 'good'}`; };
+    if ([...password].length < PASSWORD_MIN) return say(`Use at least ${PASSWORD_MIN} characters.`);
+    if (new TextEncoder().encode(password).length > 72) return say('That\'s too long: use at most 72 characters.');
+    if (password !== $('#pwAgain').value) return say('The two passwords don\'t match.');
+    btn.disabled = true;
+    say('Saving…', false);
+    const { error } = await supabase.auth.updateUser({ password });
+    btn.disabled = false;
+    if (error) return say(`Not changed: ${error.message}`);
+    form.reset();
+    for (const id of ['#pwNew', '#pwAgain']) $(id).type = 'password';
+    const { error: others } = await supabase.auth.signOut({ scope: 'others' });
+    say(others ? 'Password saved. Other devices couldn\'t be signed out: log out and in again to be sure.' : 'Password saved. Every other device has been signed out.', !!others);
+  } },
+    field('pwNew', 'New password'), field('pwAgain', 'The same again'),
+    h('label', { class: 'pick' }, reveal, 'Show passwords'),
+    h('div', { class: 'actions' }, h('button', { class: 'btn btn-main', type: 'submit' }, 'Save password')),
+    note);
+  return [h('h1', {}, 'Password'),
+    h('p', { class: 'muted' }, `Sets or changes the password for the sign-in page. At least ${PASSWORD_MIN} characters, used nowhere else; a password manager can make and keep one.`),
+    form];
+}
 
 async function viewSettings() {
   const s = await api('gameSettings');

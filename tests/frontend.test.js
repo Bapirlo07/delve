@@ -89,7 +89,9 @@ Deno.test('offline, the worker answers every request, with the cached copy when 
   assertEquals((await offline('https://delve.test/data/daily/2026-12-14.json')).type, 'error');
   // The server settings and the admin dashboard are never the worker's.
   assertEquals(await offline('https://delve.test/js/config.js'), null);
-  assertEquals(await offline('https://delve.test/admin.html'), null);
+  for (const path of ['admin', 'admin.html', 'admin.webmanifest', 'admin/', 'admin/login/', 'js/admin.js', 'js/admin-login.js', 'js/admin-auth.js', 'js/vendor/supabase-js-2.45.4.js', 'css/admin.css', 'css/admin-login.css']) {
+    assertEquals(await offline(`https://delve.test/${path}`), null, path);
+  }
 
   const online = worker();
   assertEquals(await (await online('https://delve.test/data/pool.json')).text(), 'fresh /data/pool.json');

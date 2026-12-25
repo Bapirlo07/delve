@@ -9,12 +9,12 @@
 // It checks as it goes (nothing wider than the screen, the bottom bar and More on phones, buttons
 // and fields big enough for a thumb, the sidebar on a desktop, ticking several items and acting on
 // them, applying the checker's suggestions, Run now, the Checker page looking for news without
-// losing unsaved settings, signing in with the emailed code) and stops
-// with an error if a check fails. The sign-in
-// check loads the Supabase library from its CDN, like the real page, so it needs the internet.
+// losing unsaved settings, signing in with the password or the emailed code, being refused and locked
+// out, changing the password, logging out and running out of time) and stops with an error if a
+// check fails.
 
 import puppeteer from 'npm:puppeteer-core@23.11.1';
-import { startAdmin, addGameActivity, SIGNIN_CODE, DEMO_QUESTION } from './admin-dev.mjs';
+import { startAdmin, addGameActivity, SIGNIN_CODE, SIGNIN_PASSWORD, DEMO_QUESTION } from './admin-dev.mjs';
 import { createQuestion, setStatus, approveQuestion } from '../engine/question-bank.js';
 import { raidConfig } from '../engine/raid.js';
 import { processCheckerRuns } from '../engine/checker.js';
@@ -438,8 +438,13 @@ async function bulkQuestions() {
 // the sign-in runs out partway. Every ticked question is accounted for in the message, and while
 // it runs the rest of the dashboard waits but the bar's progress stays readable.
 async function bulkFailures() {
-  const p = await open('phone');
+  const live = await startAdmin({ port: PORT + 3, signin: true, quiet: true });
+  const { db } = live;
+  const p = await open('phone', live.url);
   const { page } = p;
+  await onLogin(page);
+  await typePassword(page, SIGNIN_PASSWORD);
+  await onDashboard(page);
   await go(p, 'questions');
   const shown = await page.$$eval('#main tbody tr', trs => trs.filter(tr => tr.querySelector('.s-approved'))
     .map(tr => tr.querySelector('td .pick input').getAttribute('aria-label').replace(/^Select /, '')).slice(0, 4));
@@ -449,7 +454,7 @@ async function bulkFailures() {
   for (const t of shown) await tick(page, t);
   check(await page.$eval('.bulk', b => b.textContent.includes('4 questions selected')), 'failures: all 4 ticked');
   // Someone else publishes the first one meanwhile; this page still says approved.
-  await setStatus(db, ids[0], 'published', { actor: admin.user });
+  await setStatus(db, ids[0], 'published', { actor: live.user });
   // The second move is slow, to look at the page mid-run; the third finds the sign-in gone.
   let n = 0;
   await page.setRequestInterception(true);
@@ -475,14 +480,17 @@ async function bulkFailures() {
   check(await page.evaluate(() => !!document.querySelector('#main .table-wrap')?.closest('[inert]') && document.querySelector('#main h1').textContent === 'Questions'),
     'failures: going to another section mid-run waits for the run');
   await shot(p, 'bulk-running');
-  await page.waitForFunction(() => /stopped/.test(document.querySelector('#toast').textContent), { timeout: 10000 });
-  const msg = await page.$eval('#toast', t => t.textContent);
+  // The run ends on the sign-in page, which says how far it got.
+  await onLogin(page);
+  const msg = await text(page, '#runNote');
+  await shot(p, 'bulk-stopped');
   check(/^Published 1 question/.test(msg) && /1 couldn't be done: It's published now, not approved/.test(msg) && /stopped: Sign in first \(2 left undone\)/.test(msg),
     `failures: the message accounts for all 4 ("${msg}")`);
   const { rows: st } = await db.query('select id, status from questions where id = any($1::uuid[])', [ids]);
   const statuses = ids.map(id => st.find(r => r.id === id).status);
   check(statuses.join() === 'published,published,approved,approved', `failures: only the one this page could move was published by it (${statuses.join(', ')})`);
   await p.ctx.close();
+  await live.stop();
 }
 
 // On a question's own page: someone else publishes it meanwhile, so Publish is refused, and the
@@ -640,47 +648,194 @@ async function gamePages() {
 
 // Signing in as on the live site, with the code from the email, which is how a dashboard on a
 // home screen signs in (there the email's link opens the browser instead).
+// The sign-in page on every screen, then signing in, being refused, logging out and running out of
+// time, the way the live page does it (tools/local-auth.js plays Supabase Auth).
+const text = (page, sel) => page.$eval(sel, e => e.textContent.trim());
+const onLogin = page => page.waitForFunction(() => location.pathname === '/admin/login/' && document.querySelector('#login') && !document.querySelector('#login').hidden, { timeout: 10000 });
+const onDashboard = page => page.waitForFunction(() => location.pathname === '/admin.html' && document.querySelector('#shell') && !document.querySelector('#shell').hidden && !document.querySelector('#main').textContent.startsWith('Loading'), { timeout: 10000 });
+async function typePassword(page, value) {
+  await page.$eval('#password', i => { i.value = ''; });
+  if (value) await page.type('#password', value);
+  await page.keyboard.press('Enter');
+}
+const refused = (page, words) => page.waitForFunction(w => new RegExp(w).test(document.querySelector('#signinNote').textContent) && !document.querySelector('#btnSignIn').disabled, { timeout: 10000 }, words);
+
+async function signinPage() {
+  const live = await startAdmin({ port: PORT + 2, signin: true, quiet: true });
+  try {
+    for (const view of Object.keys(VIEWS)) {
+      const p = await open(view, live.url);
+      const { page } = p;
+      await onLogin(page);
+      check(await page.$eval('body', b => !b.querySelector('#shell')) && await text(page, 'h1') === 'Admin Portal', `sign-in · ${view}: the dashboard's address, not signed in, leads to the Admin Portal`);
+      const m = await page.evaluate(() => ({
+        wide: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        small: [...document.querySelectorAll('#signinForm input, #signinForm button, summary')].filter(e => e.getBoundingClientRect().height < 44).length,
+        bottom: document.querySelector('#btnSignIn').getBoundingClientRect().bottom, height: innerHeight, focus: document.activeElement.id,
+      }));
+      check(!m.wide && !m.small && m.bottom < m.height, `sign-in · ${view}: fits the screen, with fields and buttons big enough to tap`);
+      check(m.focus === 'password', `sign-in · ${view}: ready to type the password`);
+      await shot(p, 'sign-in');
+      await typePassword(page, 'not the password');
+      await refused(page, 'isn\'t right');
+      await shot(p, 'sign-in-wrong');
+      await p.ctx.close();
+      await live.db.query('delete from rate_limits');
+    }
+
+    const p = await open('desktop', live.url);
+    const { page } = p;
+    await onLogin(page);
+    await typePassword(page, '');
+    await refused(page, 'Enter your password');
+    check(live.auth.state.passwordTries === Object.keys(VIEWS).length, 'sign-in: an empty password is never sent');
+    await page.type('#password', 'peek');
+    await page.click('#btnReveal');
+    check(await page.$eval('#password', i => i.type) === 'text' && await text(page, '#btnReveal') === 'Hide', 'sign-in: Show shows the password');
+    await page.click('#btnReveal');
+    check(await page.$eval('#password', i => i.type) === 'password', 'sign-in: Hide hides it again');
+
+    // The answer held back for a moment, to see the button while it waits.
+    let release;
+    const hold = r => (r.method() === 'POST' && (r.postData() || '').includes('"signIn"') ? new Promise(go => { release = go; }).then(() => r.continue()) : r.continue());
+    await page.setRequestInterception(true);
+    page.on('request', hold);
+    await typePassword(page, SIGNIN_PASSWORD);
+    await page.waitForSelector('#btnSignIn.busy:disabled');
+    check(await text(page, '#btnSignIn') === 'Signing in…' && await page.$eval('.spinner', e => e.getBoundingClientRect().width > 0), 'sign-in: the button shows it\'s working');
+    await shot(p, 'sign-in-busy');
+    release();
+    await onDashboard(page);
+    page.off('request', hold);
+    await page.setRequestInterception(false);
+    check(await text(page, '#whoRole') === 'Admin', 'sign-in: the right password and Enter open the dashboard');
+    check(!await page.evaluate(pw => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie, location.href]).includes(pw), SIGNIN_PASSWORD), 'sign-in: the password is kept nowhere in the browser');
+    await page.reload({ waitUntil: 'networkidle0' });
+    await onDashboard(page);
+    await page.goto(new URL('/admin/login/', live.url).href);
+    await onDashboard(page);
+    check(true, 'sign-in: it stays signed in after a reload, and the sign-in page then leads straight in');
+
+    // A slow connection while the sign-in renews, then an error from Supabase Auth: both pages say
+    // they're still trying, then open once a renewal works.
+    for (const path of ['/admin.html', '/admin/login/']) {
+      let letGo;
+      const slow = r => {
+        if (letGo || !r.url().includes('/auth/v1/token')) return r.continue();
+        return new Promise(go => { letGo = go; }).then(() => r.respond({ status: 500, contentType: 'application/json', body: '{"msg":"trouble"}' }));
+      };
+      await page.evaluate(() => {
+        const key = Object.keys(localStorage).find(k => k.endsWith('-auth-token'));
+        localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)), expires_at: 1 }));
+      });
+      await page.setRequestInterception(true);
+      page.on('request', slow);
+      await page.goto(new URL(path, live.url).href, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => !document.querySelector('#waiting').hidden, { timeout: 10000 });
+      check(/Still connecting/.test(await text(page, '#waiting')), `sign-in: ${path} says it's still connecting when that is slow`);
+      await shot(p, `still-connecting${path === '/admin.html' ? '' : '-login'}`);
+      letGo();
+      await onDashboard(page);
+      page.off('request', slow);
+      await page.setRequestInterception(false);
+      check(await page.$eval('#waiting', e => e.hidden), `sign-in: ${path} then opens the dashboard, and the message goes`);
+    }
+
+    // Supabase Auth in trouble for a moment: the page says so, and nobody is signed out.
+    const trouble = r => (r.url().endsWith('/functions/v1/admin') ? r.respond({ status: 503, contentType: 'application/json', body: '{"error":{"code":"auth_unavailable","message":"Try again in a moment."}}' }) : r.continue());
+    await page.setRequestInterception(true);
+    page.on('request', trouble);
+    await page.evaluate(() => { location.hash = 'activity'; });
+    await page.waitForFunction(() => /Try again in a moment/.test(document.querySelector('#main').textContent), { timeout: 10000 });
+    page.off('request', trouble);
+    await page.setRequestInterception(false);
+    check(await page.evaluate(() => location.pathname === '/admin.html' && Object.keys(localStorage).some(k => k.endsWith('-auth-token'))), 'sign-in: when the sign-in can\'t be checked for a moment, the page says so and stays signed in');
+    await page.evaluate(() => { location.hash = 'overview'; });
+    await onDashboard(page);
+
+    // The time runs out: at the next click the page goes to sign in, and comes back to that section.
+    for (const s of live.auth.sessions.values()) s.at -= 13 * 3600e3;
+    const refresh = await page.evaluate(() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k => k.endsWith('-auth-token')))).refresh_token);
+    const renewed = await live.auth.handle(new Request('http://a.test/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: JSON.stringify({ refresh_token: refresh }) }));
+    await page.evaluate(t => localStorage.setItem(Object.keys(localStorage).find(k => k.endsWith('-auth-token')), t), await renewed.text());
+    await page.evaluate(() => { location.hash = 'activity'; });
+    await onLogin(page);
+    check(/session has ended/.test(await text(page, '#signinNote')) && live.auth.sessions.size === 0, 'sign-in: after its hours the session ends, on the server too, and the page asks again');
+    await shot(p, 'sign-in-expired');
+    await typePassword(page, SIGNIN_PASSWORD);
+    await onDashboard(page);
+    check(await page.evaluate(() => location.hash) === '#activity', 'sign-in: signing in again returns to the same section');
+
+    // A new password, then log out.
+    await go(p, 'password');
+    const save = async (one, two) => {
+      for (const [sel, v] of [['#pwNew', one], ['#pwAgain', two]]) { await page.$eval(sel, i => { i.value = ''; }); await page.type(sel, v); }
+      await page.click('.password-form .btn-main');
+    };
+    const says = words => page.waitForFunction(w => new RegExp(w).test(document.querySelector('#pwNote').textContent), { timeout: 10000 }, words);
+    await save('too short', 'too short');
+    await says('at least 14');
+    await save('a brand new password', 'a brand new passwort');
+    await says('don\'t match');
+    await shot(p, 'password');
+    const other = live.auth.start('password').access_token;
+    await save('a brand new password', 'a brand new password');
+    await says('Password saved. Every other');
+    check(live.auth.userOf(other) === null, 'password: a new one is saved, and other devices are signed out');
+    const token = await page.evaluate(() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k => k.endsWith('-auth-token')))).access_token);
+    await page.click('#btnSignOut');
+    await onLogin(page);
+    check(live.auth.userOf(token) === null && await page.evaluate(() => !Object.keys(localStorage).some(k => k.endsWith('-auth-token'))), 'log out: the session is ended on the server and gone from the browser');
+    await page.goto(live.url);
+    await onLogin(page);
+    check(true, 'log out: the dashboard asks for a sign-in again');
+    await typePassword(page, SIGNIN_PASSWORD);
+    await refused(page, 'isn\'t right');
+    check(true, 'password: the old one no longer works');
+    for (let i = 0; i < 5; i++) { await typePassword(page, `guess ${i}`); await refused(page, i < 4 ? 'isn\'t right' : 'Too many attempts'); }
+    await shot(p, 'sign-in-locked');
+    const tries = live.auth.state.passwordTries;
+    await typePassword(page, 'a brand new password');
+    await refused(page, 'Too many attempts');
+    check(live.auth.state.passwordTries === tries, 'sign-in: after five wrong tries even the right password waits');
+    await p.ctx.close();
+  } finally {
+    await live.stop();
+  }
+}
+
 async function signinWithCode() {
   const live = await startAdmin({ port: PORT + 1, signin: true, quiet: true });
   try {
     const p = await open('phone', live.url);
     const { page } = p;
-    await page.waitForSelector('#signin:not([hidden])', { timeout: 15000 });
-    check(await page.$eval('#codeForm', f => f.hidden), 'sign-in: the code field waits until an email is sent');
+    await onLogin(page);
+    check(await page.$eval('#codeForm', f => f.hidden), 'email sign-in: the code field waits until an email is sent');
+    await page.click('#emailWay summary');
     await page.type('#email', 'editor@example.com');
-    await page.click('#signinForm button');
+    await page.click('#emailForm button');
     await page.waitForSelector('#codeForm:not([hidden])');
-    check(/Check your email/.test(await page.$eval('#signinNote', n => n.textContent)), 'sign-in: sending the email shows the code field');
+    check(/Check your email/.test(await text(page, '#emailNote')), 'email sign-in: sending the email shows the code field');
     await shot(p, 'sign-in-code');
     await page.type('#code', '000000');
     await page.click('#codeForm button');
     await page.waitForFunction(() => /didn't work/.test(document.querySelector('#codeNote').textContent));
-    check(!await page.$eval('#signin', s => s.hidden), 'sign-in: a wrong code is refused');
+    check(await page.evaluate(() => location.pathname) === '/admin/login/', 'email sign-in: a wrong code is refused');
     // A phone may reload the app while you're in your email: the code field is still there.
     await page.reload({ waitUntil: 'networkidle0' });
     await page.waitForSelector('#codeForm:not([hidden])', { timeout: 10000 });
-    check(await page.$eval('#email', i => i.value) === 'editor@example.com', 'sign-in: after a reload the code field is still there, for the same address');
+    check(await page.$eval('#email', i => i.value) === 'editor@example.com', 'email sign-in: after a reload the code field is still there, for the same address');
     // Copied out of the email with spaces around and in it.
     await page.type('#code', ` ${SIGNIN_CODE.slice(0, 3)} ${SIGNIN_CODE.slice(3)} `);
     await page.click('#codeForm button');
-    await page.waitForSelector('#shell:not([hidden])', { timeout: 10000 });
-    check(await page.$eval('#whoRole', r => r.textContent) === 'Admin' && await page.evaluate(() => localStorage.getItem('delve-admin-sent')) === null,
-      'sign-in: the right code, spaces and all, opens the dashboard');
-    // Later the sign-in runs out (in the same page load): the sign-in screen asks for a new email,
-    // not for the old code.
-    const expired = r => (r.method() === 'POST' && r.url().endsWith('/functions/v1/admin')
-      ? r.respond({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: { code: 'signed_out', message: 'Sign in first' } }) })
-      : r.continue());
-    await page.setRequestInterception(true);
-    page.on('request', expired);
+    await onDashboard(page);
+    check(await text(page, '#whoRole') === 'Admin' && await page.evaluate(() => localStorage.getItem('delve-admin-sent')) === null,
+      'email sign-in: the right code, spaces and all, opens the dashboard');
+    // Later the sign-in is ended elsewhere: the page asks for a new one, not for the old code.
+    live.auth.sessions.clear();
     await page.evaluate(() => { location.hash = 'activity'; });
-    await page.waitForSelector('#signin:not([hidden])', { timeout: 10000 });
-    check(await page.$eval('#codeForm', f => f.hidden), 'sign-in: when the sign-in runs out later, the old code field isn\'t offered again');
-    page.off('request', expired);
-    await page.setRequestInterception(false);
-    await page.reload({ waitUntil: 'networkidle0' });
-    await page.waitForSelector('#shell:not([hidden])', { timeout: 10000 });
-    check(true, 'sign-in: it stays signed in after a reload');
+    await onLogin(page);
+    check(await page.$eval('#codeForm', f => f.hidden), 'email sign-in: when the sign-in ends later, the old code field isn\'t offered again');
     await p.ctx.close();
   } finally {
     await live.stop();
@@ -726,6 +881,7 @@ try {
   await lastPageEmptied();
   await slowSection();
   await gamePages();
+  await signinPage();
   await signinWithCode();
 } catch (e) {
   failed = e;

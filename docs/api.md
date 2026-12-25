@@ -13,7 +13,7 @@ Content-Type: application/json
 { "action": "...", ...fields }
 ```
 
-- **Sign-in:** every request needs a Supabase session. Players may sign in anonymously; the user id is all the server uses. Nothing in the body can name another user.
+- **Sign-in:** every request needs a Supabase session, except the admin function's `signIn`. Players may sign in anonymously; the user id is all the server uses. Nothing in the body can name another user.
 - **Success:** `200` with the action's result. Raid answers its fields directly; admin wraps them as `{ "result": ... }`.
 - **Errors:** a status from the table below with `{ "error": { "code": "...", "message": "..." } }`. The message is written for people and can be shown as it is.
 - **Limits:** request bodies of at most 4 KB (daily, Raid) or 5 MB (admin, for dataset imports). Per user, at most `limits.raid_per_window` (240) Raid requests and `limits.admin_per_window` (300) admin requests per `limits.window_seconds` (60). Over the limit: `429` with code `rate_limited`, `retryAfter` (seconds) in the error, and a `Retry-After` header.
@@ -21,7 +21,7 @@ Content-Type: application/json
 | Status | Meaning | Codes |
 |---|---|---|
 | 400 | The request is wrong | `bad_request`, `bad_json`, `unknown_action`, `invalid_*`, `missing_*`, `too_long`, … |
-| 401 | Not signed in | `signed_out` |
+| 401 | Not signed in | `signed_out`, `session_expired` and `wrong_password` (admin function) |
 | 403 | Not allowed | `forbidden` (players, admin function), `admin_only`, `not_in_room`, `not_host` |
 | 404 | Not found | `room_not_found`, `unknown_round`, `not_found` |
 | 405 | Not a POST | `method` |
@@ -29,6 +29,7 @@ Content-Type: application/json
 | 413 | Body too large | `too_large` |
 | 429 | Too many requests | `rate_limited` |
 | 500 | Server error (logged; no details returned) | `server` |
+| 503 | Supabase Auth couldn't be asked; try again (admin function) | `auth_unavailable`, `no_password_account` |
 
 ## Daily function (`daily`)
 
@@ -91,7 +92,8 @@ Code: `supabase/functions/admin` → `engine/admin-api.js` → `engine/admin.js`
 
 | Action | Role | Fields | Returns |
 |---|---|---|---|
-| `me` | editor | – | `id`, `role`, `name` |
+| `signIn` | none (sent without an `Authorization` header; at most 4 KB) | `password` | `access_token`, `refresh_token`. Errors: `password_required` (400), `wrong_password` (401), `rate_limited` (429), `no_password_account` and `auth_unavailable` (503) |
+| `me` | editor | – | `id`, `role`, `name`, `sessionEndsAt` (when the sign-in runs out) |
 | `overview` | editor | – | counts by status and category, open review items, upcoming days, recent AI jobs, and `repeats`: when the daily would first have to repeat a question (`repeatsFrom`, null if not within a year) and how far short the bank is (`short`) |
 | `categories` | editor | – | `[{ slug, name }]` |
 | `listQuestions` | editor | `search`, `category`, `difficulty` (1–3), `status`, `limit` (≤200), `offset` | `{ total, questions }` |
@@ -156,6 +158,7 @@ Plain ES modules in `engine/`, used by the functions, the tools in `tools/` and 
 | `raid.js`, `raid-api.js` | Raid rooms and rounds, and the Raid function's request handling |
 | `admin.js`, `admin-game.js`, `admin-api.js` | Dashboard reads and review decisions, the game pages (schedule, play and Raid totals, settings), and the admin function's request handling |
 | `daily-api.js` | The daily function's request handling |
+| `admin-login.js` | Signing in to the dashboard with a password, its limits on guessing, and how long a sign-in lasts |
 | `rate-limit.js` | Per-user request limits |
 | `privacy.js` | "Delete my data" (`deletePlayerData`) and the nightly clean-up of old player data (`cleanUpPlayerData`): answer text, endless answers, Raid names, the sign-in log |
 | `backup.js` | Back up and restore the question bank |
