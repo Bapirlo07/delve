@@ -137,7 +137,7 @@ Restore or set these up separately; none of them is in any backup this repositor
 
 **Players who asked to be deleted.** **Delete my data** and the nightly clean-up change the live database only. What they remove stays in the encrypted backups made before it until those expire, 30 days later at most, and nothing can take one player out of a backup. Two things follow:
 
-- `privacy.html` must say so before this Action is turned on: today it lists how long everything is kept, and backups aren't in it.
+- `privacy.html` (its **Backups** section) tells players so, with the same 30 days as the workflow's `retention-days`; `tests/full-database-backup.test.js` fails if the two differ. Keeping a backup for longer than that, anywhere, would make the notice untrue, so change the notice first.
 - A restore brings back anyone deleted after the backup was made, and nothing in it can say who. Restore the newest backup (at most a day old, normally), and run **Rarity refresh** by hand straight after, so that the clean-up's own limits (90 days for answers, a day for Raid names) hold again before the game reopens.
 
 ### How it runs
@@ -220,7 +220,7 @@ cd ../delve-restore
 gh run download <run-id> --repo <owner>/<repo> --name delve-full-database-<run-id> --dir backups/restore
 ```
 
-Or **Actions** › **Full database backup** › a run › **Artifacts**, saved into the worktree's `backups/restore/`. The file is `delve-full-database.tar.gz.age`: encrypted, and inside `backups/`, which git ignores. A separate worktree keeps this checkout as it is, and linked to the live project. A backup can be downloaded for 30 days after its run; after that it is gone (see [When something goes wrong](#when-something-goes-wrong)). Keep a copy of an encrypted backup somewhere private if you need one for longer.
+Or **Actions** › **Full database backup** › a run › **Artifacts**, saved into the worktree's `backups/restore/`. The file is `delve-full-database.tar.gz.age`: encrypted, and inside `backups/`, which git ignores. A separate worktree keeps this checkout as it is, and linked to the live project. A backup can be downloaded for 30 days after its run; after that it is gone (see [When something goes wrong](#when-something-goes-wrong)). Don't keep a downloaded copy past that date: `privacy.html` promises players 30 days.
 
 ### Preparing a fresh project
 
@@ -280,7 +280,7 @@ The restore leaves nothing readable behind. If a restore was killed (the compute
 - **"permission denied for table …" or "query would be affected by row-level security".** The database user can't read an Auth table (or a sequence), or doesn't get past row-level security; the backup stops rather than back up part of it. Check with the queries under [Turning it on](#turning-it-on).
 - **"a table the full backup doesn't know about".** A migration added a table without adding it to `PUBLIC_TABLES` in `engine/full-backup.js` (the pull request's checks should have caught this). Add it, and if the migration fills it with rows, to `FILLED_BY_MIGRATIONS` too.
 - **"Supabase Auth's tables aren't what this backup expects".** Supabase changed its Auth schema in a way the backup relies on. Check what changed before changing `AUTH_SHAPE` in `engine/full-backup.js`, and test with the drill.
-- **The backup you need has expired** (older than 30 days). Artifacts can't be brought back. Use the newest one, or the weekly question bank backup (90 days) for the questions alone. If you need history further back, download and keep encrypted backups somewhere private yourself.
+- **The backup you need has expired** (older than 30 days). Artifacts can't be brought back. Use the newest one, or the weekly question bank backup (90 days) for the questions alone. Players are told that backups last 30 days, so keeping older ones means changing `privacy.html` first.
 - **The private key is lost.** No backup made with only that key can ever be opened, by you or anyone. Make a new key pair now, store its public key in `BACKUP_AGE_RECIPIENT` (both backups use it), and run both Actions by hand so a backup you can open exists. Keeping two key pairs, one copy each in different places, avoids this: put both public keys in the secret.
 - **The private key may have leaked.** Anyone with it and a backup can read every player's data. Make a new key pair, replace `BACKUP_AGE_RECIPIENT` with the new public key, run both Actions, then delete every artifact made with the old key (**Actions** › each run › **Artifacts**, or `gh api -X DELETE repos/<owner>/<repo>/actions/artifacts/<id>`).
 - **A restore failed.** Nothing was kept: the transaction was rolled back, or it never started. The message says what was wrong; fix it and run it again. A restore refused for data in the destination needs a new, empty project.

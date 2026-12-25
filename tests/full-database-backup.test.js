@@ -681,3 +681,23 @@ Deno.test('an address that can\'t be read is refused without being shown', async
   assertEquals(shownError(new Error('connect ECONNREFUSED db.abcdefghijklmnopqrst.supabase.co:5432 (hunter2-long)'), good, 'The backup failed'),
     'The backup failed: connect ECONNREFUSED <…>:5432 (<…>)');
 });
+
+Deno.test('the privacy notice tells players about backups, with the time they are really kept', async () => {
+  const file = path => Deno.readTextFile(new URL(`../${path}`, import.meta.url));
+  const kept = (await file('.github/workflows/full-database-backup.yml')).match(/retention-days: (\d+)/)[1];
+  const page = await file('privacy.html');
+  const plain = html => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  const row = plain(page.match(/<tr><td>Encrypted backups of the database<\/td>.*?<\/tr>/)[0]);
+  assertMatch(row, new RegExp(`\\b${kept} days\\b`));
+  const backups = plain(page.match(/<h2 id="backups">.*?(?=<h2)/s)[0]);
+  const deleting = plain(page.match(/<h2>Deleting your data<\/h2>.*?(?=<h2)/s)[0]);
+  // Every number of days in the two sections is the workflow's.
+  for (const [what, text] of [['Backups', backups], ['Deleting your data', deleting]]) {
+    const days = [...text.matchAll(/(\d+) days/g)].map(m => m[1]);
+    assert(days.length > 0, `${what} says how long backups are kept`);
+    assertEquals(days.filter(d => d !== kept), [], what);
+  }
+  assertMatch(backups, /encrypted/);
+  assertMatch(backups, /can't be taken out of a backup/);
+  assertMatch(deleting, /Backups made before you delete aren't changed/);
+});
