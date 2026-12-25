@@ -46,11 +46,11 @@ Server functions have no switches for going back to earlier behaviour: deploy th
 ```bash
 git log --oneline -5 -- engine/daily-api.js supabase/functions/daily   # find the last good commit
 git worktree add /tmp/delve-rollback <commit>
-cd /tmp/delve-rollback && npx supabase@latest functions deploy daily --use-api --no-verify-jwt
+cd /tmp/delve-rollback && npx supabase@latest functions deploy daily --use-api --no-verify-jwt --remote=<project-ref>
 cd - && git worktree remove /tmp/delve-rollback
 ```
 
-The same works for `raid` and `admin`. Check the migrations first: an earlier function must still work with the tables as they are now, or the migrations that came with the change must be undone by hand. To return, deploy the current version again from your checkout.
+`<project-ref>` is the first part of the project's address, `https://<project-ref>.supabase.co`. The new worktree isn't linked to a project, so the command needs it. The same works for `raid` and `admin`. Check the migrations first: an earlier function must still work with the tables as they are now, or the migrations that came with the change must be undone by hand. To return, deploy the current version again from your checkout.
 
 For example, the daily's rarest answers are held until the day is over (`engine/daily-api.js`). Deploying the version before that change makes `submit` send three of the day's rarest answers with every answer again; it needs no change to the database. Games that already have "Yesterday's rarest answers" then show the answers in the reveal again, and the dialog says they couldn't be fetched, because the earlier function has no `rarest` action.
 
