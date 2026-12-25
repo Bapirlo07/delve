@@ -516,27 +516,92 @@ export async function detectRelated(q, id) {
 // Works out every question's relations again (detectRelated), each question in a transaction of
 // its own. They are found when a question or its answers change; this catches what changes them
 // otherwise (answers accepted from the review queue, other questions' answers, a change to the
-// rules themselves). Run every night by tools/refresh-rarity.mjs. With `until` (a time in ms) it
-// stops there and reports how many are left: the order is shuffled by the date, so the ones a
-// night leaves come early on another.
-export async function refreshRelations(db, { until = Infinity } = {}) {
+// rules themselves). Run every night by tools/refresh-rarity.mjs, last.
+//
+// Nothing is kept between runs: each goes through every question, in an order shuffled by the
+// date, so the questions one night doesn't reach are spread through the next night's order rather
+// than left at its end. A question's relations are replaced in its own transaction, so a run that
+// is stopped (out of time, the runner killed, the connection lost) keeps every question it
+// finished and nothing of the one in hand, and working a question out again replaces what it
+// stored rather than adding to it.
+//
+// Each question's transaction first limits itself, for that transaction only (set_config with
+// is_local true, the function form of SET LOCAL; no setting of the session, role or database
+// changes): a statement, a wait for a lock, a pause by the client inside the transaction, and,
+// from PostgreSQL 17, the transaction as a whole. A question that runs into one is rolled back
+// (a lock or statement limit cancels the statement; the others end the connection, which the
+// driver opens again for the next question) and listed in failures like any other.
+//
+// With `until` (a time in ms on the clock `now`) it starts a question only while one would still
+// end before then, taking a question to last timeouts.transactionMs (from PostgreSQL 17 a limit
+// the server enforces; on an older one only an estimate, which a question can outlast), or the
+// slowest so far if longer, and reports how many it didn't reach (left). A question that can't be
+// worked out is listed in failures, with why; the others go on. `transactionTimeout`: whether the
+// server has transaction_timeout (hasTransactionTimeout, asked when not given).
+export async function refreshRelations(db, { until = Infinity, now = Date.now, timeouts = RELATIONS_TIMEOUTS, transactionTimeout } = {}) {
   const { rows } = await db.query(
     `select id from questions where status <> 'archived' order by md5(id::text || (now() at time zone 'utc')::date::text), id`);
-  const report = { questions: 0, failed: 0, left: 0 };
+  const limit = questionLimits(timeouts, transactionTimeout ?? await hasTransactionTimeout(db));
+  const report = { questions: 0, failed: 0, left: 0, failures: [] };
+  let slowest = timeouts.transactionMs;
   for (const [i, { id }] of rows.entries()) {
-    if (Date.now() >= until) {
+    const started = now();
+    if (started + slowest >= until) {
       report.left = rows.length - i;
       break;
     }
     try {
-      await db.transaction(tx => detectRelated(tx, id));
+      await db.transaction(async tx => {
+        await tx.query(limit.sql, limit.values);
+        await detectRelated(tx, id);
+      });
       report.questions++;
-    } catch {
+    } catch (e) {
       report.failed++;
+      report.failures.push({ id, message: String(e?.message ?? e).split('\n')[0] });
     }
+    slowest = Math.max(slowest, now() - started);
   }
   return report;
 }
+
+// Each question's limits. On the live database a question took 1.3 s and a statement 0.13 to
+// 0.26 s; on a bank of the live size, the longest pause between statements was 8 ms on an idle
+// machine and 0.2 s on an overloaded one (docs/operations.md, Rarity refresh timings).
+// transactionMs is enforced only from PostgreSQL 17 (questionLimits); on an older server it is
+// just how long refreshRelations takes a question to be.
+export const RELATIONS_TIMEOUTS = Object.freeze({ statementMs: 15_000, lockMs: 5_000, idleMs: 15_000, transactionMs: 60_000 });
+
+// Whether the server can limit a whole transaction: transaction_timeout came in PostgreSQL 17, and
+// an older server refuses to set a setting it doesn't know (current_setting(name, true) is null
+// for one).
+export async function hasTransactionTimeout(db) {
+  const { rows } = await db.query(`select current_setting('transaction_timeout', true) is not null as has`);
+  return rows[0].has;
+}
+
+// The statement that sets a question's limits, for its transaction only. set_config(name, value,
+// true) is PostgreSQL's function form of SET LOCAL (is_local true: until the transaction ends),
+// used rather than a SET LOCAL statement per setting so that all of them take one statement, not
+// four, and their values are passed as parameters.
+export function questionLimits(timeouts, transactionTimeout) {
+  const settings = [
+    ['statement_timeout', timeouts.statementMs],
+    ['lock_timeout', timeouts.lockMs],
+    ['idle_in_transaction_session_timeout', timeouts.idleMs],
+    ...transactionTimeout ? [['transaction_timeout', timeouts.transactionMs]] : [],
+  ];
+  return {
+    sql: `select ${settings.map(([name], i) => `set_config('${name}', $${i + 1}, true)`).join(', ')}`,
+    values: settings.map(([, ms]) => `${ms}ms`),
+  };
+}
+
+// When the nightly run (tools/refresh-rarity.mjs) stops starting questions: RELATIONS_BUDGET_MS
+// after the step starts, however long the steps before it took, but never past the end of the run
+// as a whole (runDeadline).
+export const RELATIONS_BUDGET_MS = 20 * 60 * 1000;
+export const relationsDeadline = (start, runDeadline, budgetMs = RELATIONS_BUDGET_MS) => Math.min(start + budgetMs, runDeadline);
 
 const round = x => Math.round(x * 1000) / 1000;
 
