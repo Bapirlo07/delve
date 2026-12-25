@@ -56,7 +56,7 @@ Principles:
 - **Pure logic in `engine/`.** Normalisation, matching, rarity maths and scheduling are plain functions with a small database adapter, so the same code runs in Edge Functions, local tools and tests.
 - **Nothing external during a round.** Wikidata, Wikipedia and Gemini are only called by background jobs. Validation and scoring read local tables.
 - **AI never judges a live answer.** Gemini only proposes question ideas, which must pass checks and an admin before use.
-- **Answers stay on the server for ranked play.** The daily endpoint sends prompt text only. Answers and rarest finds come back after a player submits.
+- **Answers stay on the server for ranked play.** The daily endpoint sends prompt text only. A player's answer comes back checked after they submit; the day's rarest answers only once the day is over by the server's clock, through the `rarest` action ("Yesterday's rarest answers" on the daily's results), so nobody can collect them while the day can still be played.
 - **Scoring is locked per challenge.** When a daily challenge is created, each question's answer-to-tier table is snapshotted, so everyone that day is scored identically.
 
 ## Data model (Milestone 1)
