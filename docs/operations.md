@@ -62,16 +62,16 @@ The repository is public, and anyone signed in to GitHub can download a public r
 
 The public key is kept in the `BACKUP_AGE_RECIPIENT` **secret**, not a variable: GitHub prints the variables a step reads in the run's public log and masks only secrets, so a private key stored there by mistake would be public. If the secret holds a private key, the Action refuses it without printing any of it, and says so: on its own, as the whole file `age-keygen` writes (comment lines and all), with Windows line endings, in small letters, or an SSH or PEM private key. A private key must never be stored in GitHub, not even as a secret; if one was, delete the secret and make a new key pair. The check masks every word of the secret long enough to be part of a key before looking at any, and its messages never repeat one. The workflow's actions are pinned to the commits of their releases, not to tags or branches that could be moved to other code.
 
-**The safety checks.** The **Backup safety checks** Action (`.github/workflows/backup-checks.yml`) runs on every pull request, with read-only access and no secrets. It uses `pull_request`, so a fork's pull request gets neither. It runs the workflow rules (`tests/workflows.test.js`: no workflow can upload, commit, deploy or log a readable backup, no workflow can push to main, and this check can't be weakened or skipped), the day-file rules (`tests/daily-files.test.js`: no file for today or later carries answers) and the daily publisher's tests (`tests/daily-pr.test.js`), the restore's refusals (`tests/restore-target.test.js`, `tests/backup.test.js`) and `deno task backup-drill`, which installs age and runs the real encryption, decryption and restore with throwaway keys on the seed questions (see [testing.md](testing.md)). A pull request runs its own copy of the workflow and tests, so the check catches mistakes; a pull request that changes them still needs reading. The Daily questions job doesn't push to main: it merges its own pull request once this check has passed on it ([below](#publishing-the-daily-files)), so main's ruleset can require the check with no bypass for anyone.
+**The safety checks.** The **Backup safety checks** Action (`.github/workflows/backup-checks.yml`) runs on every pull request, with read-only access and no secrets. It uses `pull_request`, so a fork's pull request gets neither. It runs the workflow rules (`tests/workflows.test.js`: no workflow can upload, commit, deploy or log a readable backup, no workflow can push to main, and this check can't be weakened or skipped), the day-file rules (`tests/daily-files.test.js`: no file for today or later carries answers) and the daily publisher's tests (`tests/daily-pr.test.js`), the restore's refusals (`tests/restore-target.test.js`, `tests/backup.test.js`), `deno task backup-drill`, which installs age and runs the real encryption, decryption and restore with throwaway keys on the seed questions, and the full database backup's checks (`tests/full-database-backup.test.js`) and `deno task full-backup-drill`, which installs PostgreSQL 18 and runs the full backup's workflow steps and its restore against throwaway databases of made-up players (see [testing.md](testing.md)). A pull request runs its own copy of the workflow and tests, so the check catches mistakes; a pull request that changes them still needs reading. The Daily questions job doesn't push to main: it merges its own pull request once this check has passed on it ([below](#publishing-the-daily-files)), so main's ruleset can require the check with no bypass for anyone.
 
 Setting up the key, once, on your own computer (install age first: `sudo pacman -S age`, `sudo apt install age` or `brew install age`):
 
 ```bash
-age-keygen -o ~/delve-backup-key.txt      # the private key: keep it outside every repository, and a copy offline
+age-keygen -pq=false -o ~/delve-backup-key.txt   # the private key: keep it outside every repository, and a copy offline
 age-keygen -y ~/delve-backup-key.txt | gh secret set BACKUP_AGE_RECIPIENT --repo <owner>/<repo>
 ```
 
-The second line stores only the public key (`age1…`), so the private key is never copied by hand. Or paste the public key into the repository's **Settings › Secrets and variables › Actions › New repository secret**. The secret may hold several public keys, one per line or separated by spaces (a second key kept somewhere else, for example); any of their private keys opens the backup. Losing every private key means the backups can't be opened. A private key (`AGE-SECRET-KEY-1…`) never goes into a secret, a variable or a file in the repository; if one does, delete it there and make a new key pair.
+The second line stores only the public key (`age1…`), so the private key is never copied by hand. `-pq=false` asks age 1.3 and later for a classic key, the kind the workflows take and the age on GitHub's runners can encrypt to (without it they make a post-quantum `age1pq1…` key); older versions of age make classic keys anyway and don't know the flag, so leave it out there. Or paste the public key into the repository's **Settings › Secrets and variables › Actions › New repository secret**. The secret may hold several public keys, one per line or separated by spaces (a second key kept somewhere else, for example); any of their private keys opens the backup. Losing every private key means the backups can't be opened. A private key (`AGE-SECRET-KEY-1…`) never goes into a secret, a variable or a file in the repository; if one does, delete it there and make a new key pair.
 
 **Turning it on.** The Action is on. It was turned back on on 15 December 2026, once backups were encrypted (earlier versions uploaded them unencrypted, and those artifacts were deleted), and its scheduled run on 20 December succeeded. To turn it on in another copy of the repository, or again after disabling it:
 
@@ -84,12 +84,11 @@ The second line stores only the public key (`age1…`), so the private key is ne
 ```bash
 gh run download <run-id> --repo <owner>/<repo> --name delve-content-<run-id> --dir backups/restore
 deno task backup-decrypt backups/restore/delve-content.json.age ~/delve-backup-key.txt
-npx supabase db push --db-url '<scratch project database address>'
 RESTORE_DB_URL='<scratch project database address>' deno task backup --restore backups/restore/delve-content.json
 rm backups/restore/delve-content.json
 ```
 
-Restore only into a fresh scratch project, never the live one. Create a new Supabase project and copy its database address (**Connect** › connection string, with its password). The third line applies the migrations to it without linking this checkout to it, and the fourth restores into it. Give the address on each line as shown, not by exporting it, and start those lines with a space so the shell keeps the password out of its history (fish does this always, bash with `HISTCONTROL=ignorespace`, zsh with `setopt HIST_IGNORE_SPACE`).
+Restore only into a fresh scratch project, never the live one. Create a new Supabase project, apply the migrations to it as in [Preparing a fresh project](#preparing-a-fresh-project) below (in a separate worktree, so this checkout stays linked to the live project), and copy its database address (**Connect** › connection string, with its password). The third line restores into it. Give the address on each line as shown, not by exporting it, and start those lines with a space so the shell keeps the password out of its history (fish does this always, bash with `HISTCONTROL=ignorespace`, zsh with `setopt HIST_IGNORE_SPACE`).
 
 The restore never reads `SUPABASE_DB_URL`. It refuses to start without `RESTORE_DB_URL`, and refuses an address of the live project (the one in `js/config.js`) or the database `SUPABASE_DB_URL` names. Once connected, it refuses any database that holds more than the migrations put there: questions, challenges, players, answers, Raids, signed-up users and so on. It names only the tables in the way, and changes nothing. So it can't overwrite the live game's settings or bring back rows deleted since the backup, and running it twice is refused the second time. Everything comes back as it was, except that restored questions and settings show the restore as their last update, and the categories keep the ones the new project made. If the project's categories are numbered differently from the backup's, the restore stops without changing anything, so questions can't end up in the wrong category.
 
@@ -98,12 +97,216 @@ deno task backup                          # back up now, unencrypted, to backups
 deno task backup --local                  # a dry run on the starting questions
 ```
 
-**Everything else (by hand, kept private).** Player profiles, answers, statistics, Raids, review items and the admin log aren't in that backup. On a paid Supabase plan the daily backups cover them. On the free plan, take a full dump now and then. It is written to `backups/`, which git ignores; move it somewhere private and never commit it:
+**Everything else.** Player profiles, answers, statistics, Raids, review items, the admin log and players' accounts aren't in that backup; the [Full Database Backup](#full-database-backup-and-recovery) below covers them, every day. Don't take an unfiltered `pg_dump` of the project by hand instead: it holds every Supabase schema (Auth's definitions, Storage, keys in the vault), and restoring one with `pg_restore` into another project would overwrite that project's own Auth schema.
+
+## Full Database Backup and Recovery
+
+The **Full database backup** Action (`.github/workflows/full-database-backup.yml`) backs up the whole game database every day: what the question bank backup has, and everything it leaves out, including players' accounts. It is a second, separate backup: the weekly question bank backup above goes on as it is, and is still the one to restore when only questions need to come back. This one is for losing the project itself.
+
+It is a backup of the game's **data**. It is not a copy of the Supabase project: a restore needs a new project, the migrations, and the settings, secrets and keys listed under [What isn't in it](#what-isnt-in-it), set up again by hand.
+
+### What is in it
+
+- **Every table Delve's migrations make**, all 25 of them: questions, answers, spellings, sources and relations, categories and settings (`scoring_config`), daily challenges with their scoring, player profiles, every answer played (`player_submissions`), answer statistics and rarity snapshots, Raids (rooms, players, rounds, questions), the review queue, AI and checker jobs and verdicts, rate-limit counters and the admin log. The list is in `engine/full-backup.js` (`PUBLIC_TABLES`). A table that isn't on it stops the backup with its name, so a new table can't be left out without anyone noticing; `tests/full-database-backup.test.js` compares the list with the migrations on every pull request, so that should never reach a scheduled run. So does a table in any other schema that is neither Supabase's own (owned by one of its roles, such as `supabase_storage_admin`) nor an extension's (pg_cron's jobs, say), whoever owns it: the game's data can't sit somewhere the backup doesn't read without the backup saying so.
+- **Players' and editors' accounts in Supabase Auth**: `auth.users` (anonymous players and editors), `auth.identities` (an editor's email sign-in), `auth.sessions`, `auth.refresh_tokens` and `auth.mfa_amr_claims` (how each session signed in). Only their rows: Supabase owns the `auth` schema, and the new project has its own, so the backup never holds, and the restore never changes, its tables, functions or triggers.
+- **The sequences** behind those tables' ids, so new rows are numbered after the restored ones.
+- **A manifest** (`manifest.json`): the format version, when the snapshot was taken (UTC), the commit the backup ran from, the repository's migrations with a SHA-256 of each file, the migrations applied to the database (`supabase_migrations.schema_migrations`), the PostgreSQL and `pg_dump` versions, every table with its columns and row count, the sequences, what was left out, and the size and SHA-256 of the dump. Never an address, a password, a key or a row.
+
+Everything is read from **one moment** of the database: the backup opens one read-only, repeatable-read transaction, exports its snapshot, checks and counts every table in it, and `pg_dump` dumps that same snapshot (`--snapshot`). A player answering while it runs is either in it whole or not at all, and the counts in the manifest are exactly what the dump holds. The dump is `pg_dump --format=custom --data-only` of exactly the listed tables, by name (`--table`, `--strict-names`): rows only, no table, function, schema, role or grant. The archive, `delve-full-database.tar.gz`, holds the manifest and the dump and nothing else.
+
+### What isn't in it
+
+Restore or set these up separately; none of them is in any backup this repository makes:
+
+| Left out | Why, and where it comes from instead |
+|---|---|
+| The database structure (tables, functions, triggers, row-level security) | Rebuilt from `supabase/migrations/` at the backup's commit, before the restore |
+| `auth.audit_log_entries` | Supabase Auth's sign-in log, kept only 30 days for privacy (`engine/privacy.js`) |
+| `auth.one_time_tokens`, `auth.flow_state` | Sign-in and confirmation codes and half-finished sign-ins: restoring them would revive links already sent. Editors sign in again with a new code |
+| `auth.mfa_*` | Multi-factor sign-in, which Delve doesn't use |
+| `auth.instances`, `auth.schema_migrations` | Supabase Auth's own bookkeeping; the new project has its own |
+| SSO, SAML, OAuth, passkey and SCIM tables in `auth` | Features Delve doesn't use. A session that refers to one (`auth.sessions.oauth_client_id`) stops the backup rather than being restored half-way |
+| Storage (files and buckets) | Delve stores no files; if it ever does, back them up separately |
+| Every other schema (`storage`, `realtime`, `vault`, `extensions` …) | Supabase's own, listed in the manifest under `schemas_excluded` |
+| Roles, grants, database settings | Made by Supabase and the migrations |
+| Edge Functions and their secrets | Deploy the functions again from `supabase/functions/` and set their secrets ([setup.md](setup.md)) |
+| Project settings, Auth settings (anonymous sign-ins on, email templates, redirect URLs), API keys, JWT signing keys | Set them again in the new project's dashboard ([setup.md](setup.md)); the new project has new keys |
+| GitHub secrets, the daily app's key, the Gemini key | Kept where they are; point `SUPABASE_DB_URL` at the new project afterwards |
+
+**Accounts after a restore.** A restore brings back every player's profile and history and their Auth records, but it can't promise that anyone is signed in afterwards. Players are anonymous: their game holds a session (in the browser's storage, `delve.session`) that the new project must accept. The new project signs with its own JWT keys, so every access token the old one issued is refused. When a player's game then tries its refresh token, the new project may or may not accept it: older refresh tokens are rows in `auth.refresh_tokens`, which are restored, but newer ones are checked against a per-session key that Supabase can keep encrypted with keys of the old project. If the refresh is refused, the game starts a new anonymous account (`js/online.js`), and the player's old progress stays in the database under an account nobody can sign in to. A player who cleared their browser, or plays on a new device, can't reach their old account in any case: an anonymous account has no other way in. Editors sign in again with an email code, which works, because their email identity is restored. Don't rely on players reconnecting; check it on a test device after a restore.
+
+**Players who asked to be deleted.** **Delete my data** and the nightly clean-up change the live database only. What they remove stays in the encrypted backups made before it until those expire, 30 days later at most, and nothing can take one player out of a backup. Two things follow:
+
+- `privacy.html` must say so before this Action is turned on: today it lists how long everything is kept, and backups aren't in it.
+- A restore brings back anyone deleted after the backup was made, and nothing in it can say who. Restore the newest backup (at most a day old, normally), and run **Rarity refresh** by hand straight after, so that the clean-up's own limits (90 days for answers, a day for Raid names) hold again before the game reopens.
+
+### How it runs
+
+| | |
+|---|---|
+| When | every day at 07:07 UTC, and by hand (**Actions** › **Full database backup** › **Run workflow**, or `gh workflow run full-database-backup.yml`) |
+| Kept | 30 days, as a workflow artifact named `delve-full-database-<run id>` holding `delve-full-database.tar.gz.age` |
+| Secrets | `SUPABASE_DB_URL` (given to the backup step only) and `BACKUP_AGE_RECIPIENT` (read only by the key check): the same two as the question bank backup, and the same key pair. Nothing new to create |
+| Rights | `contents: read` only. No token that can write, no app, no deploy, no push. A run never cancels another one in progress |
+| Tools | age and PostgreSQL 18's `pg_dump`, from the PostgreSQL project's Ubuntu packages (`pg_dump` must be at least as new as the database; the backup checks and stops if it isn't) |
+
+A transaction-mode pooler address in `SUPABASE_DB_URL` (port 6543) is used in session mode (port 5432) instead, which `pg_dump` needs; the run says so. The backup is made only when the database's applied migrations (`supabase_migrations.schema_migrations`) are exactly the commit's migration files: a restore rebuilds the tables from that commit's migrations, so a backup of a database that has more or fewer could never be restored by the steps below. The records alone aren't trusted either: the run also builds this commit's tables in memory (`tools/local-db.js`, from its migration files) and compares every table in `public`, and every column's type, with the live database's, so a table or column changed by hand in the dashboard stops it too. Otherwise the run fails before anything is dumped, naming the migrations, tables and columns that differ, and uploads nothing. When the record only lacks some of the commit's migrations and the tables already match, it says so: those may have been run by hand (see [Migrations run by hand](#migrations-run-by-hand)).
+
+**Encryption.** The repository is public, and anyone signed in to GitHub can download its artifacts: the uploaded file is public, so only the encrypted file is ever uploaded. In order, the workflow:
+
+1. checks `BACKUP_AGE_RECIPIENT` exactly as the question bank backup does: every word that could be part of a key is masked first; a private key anywhere in it is refused with a fixed message; every word must be an age public key, and there must be at least one;
+2. only then installs the tools and connects to the database. The backup step sets `umask 077`, makes a private folder with `mktemp -d` in the runner's temporary folder (never the workspace), and removes it when the step ends, whatever happens (`trap … EXIT`). It never traces its shell, and nothing prints the address, a key or a row;
+3. checks the database secret is set, then makes the archive (`deno task full-backup`), which checks itself: the manifest, the checksums, and that the dump holds only the listed tables' rows;
+4. checks the archive holds exactly `manifest.json` and `database.pgdump`;
+5. encrypts it with age to every public key, then checks the file is age-encrypted;
+6. uploads only that file. A step that fails uploads nothing, and the readable archive is removed with its folder either way.
+
+The readable archive never reaches the workspace, an artifact, a cache, the run summary, a step output, the log, a commit or Pages. `tests/workflows.test.js` fails if the workflow is changed so it could, and `deno task full-backup-drill` runs its real steps on every pull request.
+
+### Turning it on
+
+The workflow is new, and nothing in this repository turns it on. Before it is merged, check the live project once, in its dashboard's **SQL Editor** (these queries only read; the editor runs as `postgres`, the user `SUPABASE_DB_URL` connects as; if yours is another, put its name in place of `postgres`):
+
+```sql
+-- 1. The backup's user can read the five Auth tables and their sequence, and gets past row-level security.
+select c.relname, has_table_privilege('postgres', c.oid, 'select') as can_read, c.relrowsecurity as rls_on
+  from pg_class c join pg_namespace n on n.oid = c.relnamespace
+ where n.nspname = 'auth' and c.relname in ('users', 'identities', 'sessions', 'refresh_tokens', 'mfa_amr_claims');
+select has_sequence_privilege('postgres', 'auth.refresh_tokens_id_seq', 'select') as can_read_sequence,
+       (select rolbypassrls from pg_roles where rolname = 'postgres') as bypasses_rls;
+
+-- 2. Tables the backup would stop on as the project's own outside public. Expect no rows.
+select n.nspname as schema, c.relname as table, pg_get_userbyid(c.relowner) as owner
+  from pg_class c join pg_namespace n on n.oid = c.relnamespace
+ where c.relkind in ('r', 'p') and not c.relispartition and n.nspname !~ '^pg_'
+   and n.nspname not in ('public', 'auth', 'pg_catalog', 'information_schema')
+   and (n.nspname, c.relname) <> ('supabase_migrations', 'schema_migrations')
+   and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid
+                     and d.refclassid = 'pg_extension'::regclass and d.deptype = 'e')
+   and pg_get_userbyid(c.relowner) !~ '^supabase_'
+   and pg_get_userbyid(c.relowner) <> all (array['pgbouncer', 'authenticator', 'dashboard_user', 'pgsodium_keyholder', 'pgsodium_keyiduser', 'pgsodium_keymaker', 'pgtle_admin']);
+
+-- 3. The migrations applied: must be exactly the files in supabase/migrations/ on main.
+select version, name from supabase_migrations.schema_migrations order by version;
+```
+
+Every `can_read` and `can_read_sequence` must be true, and so must `bypasses_rls` wherever `rls_on` is (Supabase's documentation says its `postgres` role has `bypassrls`). If any of these isn't so, the backup can't work as it is: it fails every day with a fixed message, and uploads nothing. Then, once it is merged into `main`:
+
+1. Check the Action is enabled: `gh workflow list --repo <owner>/<repo>` (GitHub enables a new workflow file when it lands on the default branch; `gh workflow enable full-database-backup.yml --repo <owner>/<repo>` if it shows as disabled).
+2. Run it once by hand: `gh workflow run full-database-backup.yml --repo <owner>/<repo>`, then `gh run watch --repo <owner>/<repo>`.
+3. Check that first run before relying on it: its log shows no key and no address and lists the row counts, and the Auth tables' counts are what you expect (`auth.users` at least as many as players and editors); the artifact decrypts and restores into a scratch project as below. If anything is wrong, `gh workflow disable full-database-backup.yml --repo <owner>/<repo>` and delete the run's artifact (**Actions** › the run › **Artifacts**).
+
+Until that first run has been restored into a real scratch Supabase project, the backup has only been tested against a local PostgreSQL laid out like Supabase (`deno task full-backup-drill`).
+
+### What you need on your own computer
+
+Arch Linux:
 
 ```bash
-pg_dump "<connection string>" --format=custom --no-owner --file backups/delve-full-$(date +%F).dump
-pg_restore --no-owner --dbname "<new project's connection string, never the live one>" backups/delve-full-<date>.dump
+sudo pacman -S postgresql age deno github-cli
 ```
+
+On Debian or Ubuntu, PostgreSQL 18's client comes from the PostgreSQL project's packages (`sudo apt install postgresql-common`, `sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh`, then `sudo apt install postgresql-client-18 age`). The restore needs `pg_restore` and `psql` at least as new as the `pg_dump` that made the backup (the manifest says which; the restore checks). You also need Node.js for `npx supabase`. The private key stays where it is kept offline; the restore reads it from there and never copies it.
+
+### Finding and downloading a backup
+
+A backup is restored from a worktree of this repository at the commit it was made from: its migrations make the new project's tables, and its restore reads its format. The run's commit is the backup's (the manifest's `source.commit`):
+
+```bash
+gh run list --repo <owner>/<repo> --workflow full-database-backup.yml --limit 10
+gh run view <run-id> --repo <owner>/<repo> --json headSha --jq .headSha
+git worktree add ../delve-restore <that commit>
+cd ../delve-restore
+gh run download <run-id> --repo <owner>/<repo> --name delve-full-database-<run-id> --dir backups/restore
+```
+
+Or **Actions** › **Full database backup** › a run › **Artifacts**, saved into the worktree's `backups/restore/`. The file is `delve-full-database.tar.gz.age`: encrypted, and inside `backups/`, which git ignores. A separate worktree keeps this checkout as it is, and linked to the live project. A backup can be downloaded for 30 days after its run; after that it is gone (see [When something goes wrong](#when-something-goes-wrong)). Keep a copy of an encrypted backup somewhere private if you need one for longer.
+
+### Preparing a fresh project
+
+Restore only into a **new** Supabase project, never the live one or any project in use. The restore refuses anything else, but start right:
+
+1. Create a new Supabase project in the dashboard, on the same or a newer PostgreSQL version than the live one.
+2. In the worktree, apply its migrations to the new project with the Supabase CLI:
+
+   ```bash
+   npx supabase --version
+   npx supabase login
+   npx supabase db push --remote=<new project ref> --dry-run
+   npx supabase db push --remote=<new project ref>
+   ```
+
+   These are checked against the Supabase CLI 3.6.0's own help (`npx supabase db push --help`), not run against a project. In version 3, `db push` without `--remote` targets a **local** database, not a project; `--remote=<ref>` names the project to push to, so nothing is linked and this checkout's link to the live project isn't touched. `supabase login` is needed once on a computer (it opens the browser); skip it if you are already signed in. The project reference is the new project's (in its dashboard's address), never the live one in `js/config.js`. `--dry-run` lists the migrations it would apply, which should be every file in the worktree's `supabase/migrations/`; the second line applies them and records them in `supabase_migrations.schema_migrations`, which the restore compares with the backup's. Don't add `--include-seed`: the restore wants the migrations' own rows only. If your version's `db push --help` has no `--remote` (versions before 3), link the worktree instead (`npx supabase link --project-ref <new project ref>`, then `npx supabase db push`); the link is the worktree's own. Don't use the old `--db-url` flag.
+3. In the new project, copy its database address (**Connect** › **Session pooler**, or **Direct connection** if your network has IPv6) with its password. Use it only in the restore command below.
+
+Never paste a database address or password into a chat, an issue, a pull request, a commit, a source file, a log or a shell history. Give it on the one command that needs it, as below, with a space in front so the shell keeps it out of its history (fish always does; bash with `HISTCONTROL=ignorespace`; zsh with `setopt HIST_IGNORE_SPACE`).
+
+### Restoring
+
+From the worktree at the backup's commit:
+
+```bash
+ RESTORE_DB_URL='<new project database address>' deno task full-restore backups/restore/delve-full-database.tar.gz.age ~/delve-backup-key.txt --check
+ RESTORE_DB_URL='<new project database address>' deno task full-restore backups/restore/delve-full-database.tar.gz.age ~/delve-backup-key.txt
+```
+
+The first line checks everything and writes nothing; the second restores. The restore, in order, stopping at the first problem with nothing written:
+
+1. **The address.** Only `RESTORE_DB_URL`, never `SUPABASE_DB_URL`. It refuses to start without it, and refuses the live project (`js/config.js`) however its address is written (direct, pooler, either port, a project reference in the options), the database `SUPABASE_DB_URL` names (through any user or port), and anything but a `postgresql://` address. If `js/config.js` doesn't say which project is the live one, it refuses every address. A transaction-mode pooler address is used in session mode. These are checked before the backup is even decrypted.
+2. **The backup.** It must be age-encrypted; the key file must be outside the repository. It is decrypted into a private folder in `backups/restore/`, which git ignores (the restore refuses if git wouldn't). The archive must hold exactly the manifest and the dump, as plain files with no paths; the manifest must be this format's version 1 and list exactly the expected tables; the dump must match the manifest's size and SHA-256; and the dump's contents (`pg_restore --list`) must be only those tables' rows and sequences' values. This checkout's migration files must be the ones the backup was made with, byte for byte (the manifest has each one's SHA-256), so that the migrations applied from it build the tables the rows came from: run it from the worktree at the backup's commit. The SQL `pg_restore` writes from it is checked line by line: only a few fixed settings, the rows of the manifest's tables with the manifest's columns, and its sequences' values.
+3. **The destination**, read only: PostgreSQL no older than the backup's; the same migrations as the backup's database; exactly the same game tables and columns; a compatible Supabase Auth schema (every Auth column the backup has, with the same type; a newer Supabase Auth's extra columns are fine if they may be left empty); the rights to add rows to every table and to read and set every sequence; no trigger that would fire anyway; and **no data**: every table empty except the categories and settings the migrations add. A project already in use, or one restored into before, is refused.
+4. **The restore**, in **one transaction** (`psql --single-transaction`, stopping at the first error): it locks the tables, checks again that they are empty, turns ordinary triggers off for that transaction only (`set local session_replication_role = replica`, so the new-account trigger doesn't make profiles twice), replaces the migrations' categories and settings with the backup's, loads every row, and then checks, before anything is kept, that every table has exactly the manifest's row count, that every link (foreign key) between the restored tables holds, and that every sequence is past its table's ids. Any failure rolls the whole transaction back, and the restore can be run again. A rollback doesn't reset sequences (PostgreSQL's `setval` isn't transactional), so after a failure the restore puts back any sequence it had moved, reads them all again, and only then says the destination is as it was; if it couldn't, it says which. No `DROP`, `TRUNCATE`, `--clean` or `--create`, and nothing in the `auth` schema but its rows.
+5. **A report**, read back from the restored database once the transaction has committed: the backup's time and commit, the target (its project reference, never the address), every table's rows restored against the backup's, the Auth rows, the links and sequences checked, and what wasn't restored. It is also saved as `backups/restore/full-restore-report-<time>.json`. It holds no rows, names, tokens or keys.
+
+When it ends, however it ends, the decrypted archive, dump and SQL are deleted; the encrypted file and the key are left as they are. `Status: restored and verified` is the only success.
+
+**After a restore**, to make the new project the game's: set its Auth settings as in [setup.md](setup.md) (anonymous sign-ins on, the email template and redirect URLs for editors), deploy the Edge Functions and set their secrets, point `js/config.js` at the new project's URL and anon key, update `SUPABASE_DB_URL` and the other secrets, and check on a test device that a new game can sign in and an editor can sign in to the dashboard. Then remove the worktree (`git worktree remove ../delve-restore`) and the downloaded file.
+
+### Cleaning up
+
+```bash
+rm backups/restore/delve-full-database.tar.gz.age     # the downloaded backup (encrypted)
+rm backups/restore/full-restore-report-*.json         # the reports, once you've read them
+```
+
+The restore leaves nothing readable behind. If a restore was killed (the computer turned off mid-way), delete any `backups/restore/full-restore-*` folder by hand: it may hold the decrypted backup. Never delete the private key.
+
+### When something goes wrong
+
+- **A backup failed.** The run's log says why, in a fixed message (the key, the database secret, a table it doesn't know, `pg_dump`). A failed run uploads nothing, and leaves nothing readable on the runner. The previous days' backups are still there; fix the cause and run it by hand.
+- **"The database has migrations this commit doesn't" or "This commit has migrations the database doesn't".** The live project and `main` have different migrations, so a backup made now couldn't be restored. If the message adds that the tables and columns already match, the migrations were most likely run by hand and never recorded: don't push them again, see [Migrations run by hand](#migrations-run-by-hand). If a migration was merged but not yet applied, apply it to the live project as [setup.md](setup.md) step 2 does, and redeploy the functions it goes with; if one was applied from a branch, merge it. Then run the backup by hand.
+- **"The database's tables aren't the ones this commit's migrations make".** A table or column in `public` differs from what `main`'s migrations build (each one is named): a migration not applied, or a change made by hand in the dashboard. A restore rebuilds the tables from the migrations, so these rows couldn't go back. Apply the missing migrations, or undo the change by hand, or put it in a migration and apply that; never loosen the check.
+- **"… (owned by …) is a table of the project's own outside public".** The live database has a table, outside `public`, that is neither Supabase's nor an extension's: the game's data the backup doesn't read. Back it up too (`engine/full-backup.js`), or, if it holds nothing worth restoring, add it by its exact name to `RECOGNISED_TABLES`. Only `supabase_migrations.schema_migrations`, the Supabase CLI's record of the migrations applied, is there now: never a whole schema, so a new table beside it still stops the backup.
+- **"permission denied for table …" or "query would be affected by row-level security".** The database user can't read an Auth table (or a sequence), or doesn't get past row-level security; the backup stops rather than back up part of it. Check with the queries under [Turning it on](#turning-it-on).
+- **"a table the full backup doesn't know about".** A migration added a table without adding it to `PUBLIC_TABLES` in `engine/full-backup.js` (the pull request's checks should have caught this). Add it, and if the migration fills it with rows, to `FILLED_BY_MIGRATIONS` too.
+- **"Supabase Auth's tables aren't what this backup expects".** Supabase changed its Auth schema in a way the backup relies on. Check what changed before changing `AUTH_SHAPE` in `engine/full-backup.js`, and test with the drill.
+- **The backup you need has expired** (older than 30 days). Artifacts can't be brought back. Use the newest one, or the weekly question bank backup (90 days) for the questions alone. If you need history further back, download and keep encrypted backups somewhere private yourself.
+- **The private key is lost.** No backup made with only that key can ever be opened, by you or anyone. Make a new key pair now, store its public key in `BACKUP_AGE_RECIPIENT` (both backups use it), and run both Actions by hand so a backup you can open exists. Keeping two key pairs, one copy each in different places, avoids this: put both public keys in the secret.
+- **The private key may have leaked.** Anyone with it and a backup can read every player's data. Make a new key pair, replace `BACKUP_AGE_RECIPIENT` with the new public key, run both Actions, then delete every artifact made with the old key (**Actions** › each run › **Artifacts**, or `gh api -X DELETE repos/<owner>/<repo>/actions/artifacts/<id>`).
+- **A restore failed.** Nothing was kept: the transaction was rolled back, or it never started. The message says what was wrong; fix it and run it again. A restore refused for data in the destination needs a new, empty project.
+
+### Migrations run by hand
+
+A migration pasted into the dashboard's SQL Editor changes the database but isn't recorded in `supabase_migrations.schema_migrations`: `npx supabase db push --remote --dry-run` still lists it, and the full backup refuses to run. Pushing it again isn't safe: a migration written to run once (`alter table … add column` without `if not exists`, `create table`) fails the second time, and one that sets a setting puts back the value it had when it was written. Instead, for each migration the dry run lists, oldest first:
+
+1. Read the file in `supabase/migrations/` and check, with read-only queries in the SQL Editor, that every change it makes is in the live database: each table, column, index, constraint and setting.
+2. Only if all of them are there, record it without running it: `npx supabase migration repair --status applied <version> --remote` from the checkout linked to the live project (setup.md step 2). This writes one row to the migration record and changes nothing else.
+3. If some of its changes are there and some aren't, record nothing: finish it by hand, or ask for help. If none are, apply it with `db push --remote` (after its dry run), and redeploy the functions it goes with.
+
+Then `npx supabase migration list --remote` should show every local migration as applied on the remote too, and the next full backup can run. These commands are checked against the Supabase CLI 3.6.0's own help, not run against a project.
+
+### Keys
+
+**Rotating them.** Make the new key pair on your own computer, then replace the secret with the new public key, or with both the new and the old ones while you move over:
+
+```bash
+age-keygen -pq=false -o ~/delve-backup-key-2027.txt
+age-keygen -y ~/delve-backup-key-2027.txt | gh secret set BACKUP_AGE_RECIPIENT --repo <owner>/<repo>
+```
+
+Backups made before the change still need the old private key: keep it until the last of them has expired (30 days for this backup, 90 for the question bank's). age 1.3 and later make post-quantum keys (`age1pq1…`) unless given `-pq=false`; the workflows take only the classic ones (`age1…`, 62 characters), which the age on GitHub's runners can encrypt to.
+
+**Protecting the private key.** It is the only way into every backup, and every backup holds every player's data. Keep it outside every repository, readable only by you (`chmod 600`), with a second copy offline (an encrypted USB drive, or printed and kept safe). Never put it in GitHub, not even as a secret; never paste it into a chat, an issue or a file in a repository. The workflows refuse a secret that holds one, and `tests/workflows.test.js` fails if one is committed.
 
 ## Scheduled jobs
 
@@ -114,7 +317,8 @@ pg_restore --no-owner --dbname "<new project's connection string, never the live
 | Wikidata import | every Monday | adds new Wikidata lists as questions waiting for review and refreshes the others; changes to live questions wait for review. Lists never tried go first, then the one tried longest ago; after 90 minutes it starts no new list, and those left go first the next time. A list that can't be imported, for example one that has lost a well-known answer, is skipped: the run shows a warning saying which and why, and the dashboard lists it under **Activity**. A list whose question was deleted is left out |
 | AI question batches | Wednesdays; every day at 04:30 UTC when the bank is falling behind the daily; hourly for batches queued from the dashboard | asks Gemini for new questions, which wait for review. The daily run only asks when the questions in play and those waiting can't cover 40 days of dailies (`ai.top_up_days`), and for no more than are missing (`engine/ai-generation.js`, `topUpBank`) |
 | Question checker | every day at 05:30 UTC, hourly for a run asked for from the dashboard, and at once when **Run now** starts it | leaves a verdict on unrecognised answers, waiting questions and live questions (`engine/checker.js`); compares tiers with Wikipedia page views; asks Gemini which questions players would take for repeats, so the daily keeps them apart (`engine/repeats.js`). The daily run, and a run that Run now started, wait for a run that is going, up to ten minutes; the hourly look doesn't wait. A run that Run now started only does the run that was asked for (`--queued-only --wait`) |
-| Question bank backup | every Sunday | the backup above |
+| Question bank backup | every Sunday | the question bank backup above |
+| Full database backup | every day at 07:07 UTC | the [full database backup](#full-database-backup-and-recovery): every game table and players' accounts, encrypted, kept 30 days |
 
 Each does nothing until its secrets are set, and can be started by hand from the **Actions** tab.
 
