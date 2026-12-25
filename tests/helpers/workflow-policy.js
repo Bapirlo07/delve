@@ -4,13 +4,17 @@
 //
 // - only the backup step of backup.yml runs the backup tool, and that workflow can't write to the
 //   repository, Pages or releases;
-// - the only thing any workflow uploads is that workflow's one encrypted .age file;
+// - the same holds for the full database backup (full-database-backup.yml): only its backup step
+//   runs the full backup tool, with the database secret given to that step alone, the readable
+//   archive kept in a private temporary folder removed whatever happens, and only its one
+//   encrypted file uploaded;
+// - the only things any workflow uploads are those two workflows' encrypted .age files;
 // - every action a workflow uses is on a reviewed list, so nothing else can upload, deploy,
 //   release or commit without this check being changed on purpose, and is pinned to a full commit,
 //   with its version beside it;
 // - nothing adds ignored files to git, and backups/ stays ignored;
-// - the backup workflow reads its key from a secret (masked in logs), masks every word of it that
-//   could be part of a key, refuses a private key anywhere in it, and never traces its shell;
+// - the backup workflows read their key from a secret (masked in logs), mask every word of it that
+//   could be part of a key, refuse a private key anywhere in it, and never trace their shell;
 // - no workflow restores a backup, or runs pull requests' code with `pull_request_target`;
 // - the safety checks run on every pull request (they are required before merging into main),
 //   read-only and without secrets, and nothing in them can be skipped or have its failure ignored;
@@ -30,12 +34,17 @@ import { parse } from '@std/yaml';
 
 export const BACKUP_WORKFLOW = 'backup.yml';
 export const BACKUP_UPLOAD = 'encrypted-backup/delve-content.json.age';
+export const FULL_WORKFLOW = 'full-database-backup.yml';
+export const FULL_UPLOAD = 'encrypted-full-backup/delve-full-database.tar.gz.age';
+const FULL_SCHEDULE = [{ cron: '7 7 * * *' }];
 export const CHECKS_WORKFLOW = 'backup-checks.yml';
 // The name main's ruleset requires to pass: renaming the job would leave it waiting for ever.
 export const CHECK_NAME = 'Backup safety checks';
 // What the checks must run, each in full.
-const CHECK_TESTS = ['tests/workflows.test.js', 'tests/restore-target.test.js', 'tests/backup.test.js', 'tests/daily-files.test.js', 'tests/daily-pr.test.js'];
+const CHECK_TESTS = ['tests/workflows.test.js', 'tests/restore-target.test.js', 'tests/backup.test.js', 'tests/daily-files.test.js', 'tests/daily-pr.test.js',
+  'tests/full-database-backup.test.js'];
 const DRILL = 'deno task backup-drill';
+const FULL_DRILL = 'deno task full-backup-drill';
 export const DAILY_WORKFLOW = 'daily-questions.yml';
 const DAILY_JOBS = ['generate', 'publish', 'verify', 'merge', 'pages'];
 // Makes the daily app's token: only in these jobs of the daily workflow, asking for exactly this.
@@ -80,6 +89,8 @@ const UPLOAD = 'actions/upload-artifact';
 
 // Anything that makes or opens a backup of the question bank.
 const BACKUP_TOOL = /\bdeno\s+task\s+backup\b|tools\/backup\.mjs|engine\/backup\.js|\bcreateBackup\b|\bbackup-decrypt\b/;
+// Anything that makes or opens a full database backup.
+const FULL_TOOL = /\bdeno\s+task\s+full-(?:backup|restore)\b|tools\/full-database(?:-backup|-restore)?\.m?js|engine\/full-backup\.js|\b(?:makeFullBackup|restoreFullBackup)\b/;
 // Ways a script could send a file off the runner.
 const SENDS =
   /\bgit\s+(?:push|commit|add)\b|\bgh\s|\bcurl\b|\bwget\b|\bscp\b|\brsync\b|\bsftp\b|\bnc\s|\baws\s|\bgsutil\b|\brclone\b|GITHUB_STEP_SUMMARY|actions\/upload/;
@@ -119,6 +130,9 @@ export function policyProblems(files, gitignore) {
       continue;
     }
     const isBackup = name === BACKUP_WORKFLOW;
+    const isFull = name === FULL_WORKFLOW;
+    // The two workflows that make backups, and so hold a readable one for a while.
+    const isEncrypted = isBackup || isFull;
     const isChecks = name === CHECKS_WORKFLOW;
     const isDaily = name === DAILY_WORKFLOW;
     const on = wf.on ?? wf[true];
@@ -149,7 +163,7 @@ export function policyProblems(files, gitignore) {
           if (SAFE_ACTIONS.has(action)) {
             // publishes nothing
           } else if (CACHE.test(action)) {
-            if (isBackup) add(at, `keeps files between runs (${action}); the backup workflow must keep nothing`);
+            if (isEncrypted) add(at, `keeps files between runs (${action}); the backup workflows must keep nothing`);
           } else if (action === APP_TOKEN) {
             if (!isDaily || !APP_TOKEN_JOBS.includes(jobId)) add(at, `makes a token that can write (${action}); only the publish and merge jobs of ${DAILY_WORKFLOW} may`);
           } else if (action === DOWNLOAD) {
@@ -157,7 +171,7 @@ export function policyProblems(files, gitignore) {
           } else if (action === UPLOAD && isDaily && jobId === 'generate') {
             // only the day files, checked in dailyProblems()
           } else if (action === UPLOAD) {
-            if (!isBackup) add(at, `uploads an artifact; only ${BACKUP_WORKFLOW} may upload, and only its encrypted backup`);
+            if (!isEncrypted) add(at, `uploads an artifact; only ${BACKUP_WORKFLOW} and ${FULL_WORKFLOW} may upload, and only their encrypted backups`);
             const paths = pathsOf(step);
             if (!paths.length) add(at, 'uploads without a path');
             for (const p of paths) {
@@ -171,9 +185,12 @@ export function policyProblems(files, gitignore) {
         if (BACKUP_TOOL.test(run) && !(isBackup && step.id === 'backup') && !(isChecks && run.trim() === DRILL)) {
           add(at, 'runs the backup tool; only the backup step of backup.yml may (and the checks, the drill)');
         }
+        if (FULL_TOOL.test(run) && !(isFull && step.id === 'backup') && !(isChecks && run.trim() === FULL_DRILL)) {
+          add(at, `runs the full database backup tool; only the backup step of ${FULL_WORKFLOW} may (and the checks, its drill)`);
+        }
         if (WIDE_GIT_ADD.test(run)) add(at, 'adds files to git by force, all at once, or from backups/');
         if (PUSH.test(run)) add(at, 'commits or pushes with git; nothing may push (the daily files go through a pull request)');
-        if (isBackup) {
+        if (isEncrypted) {
           if (SENDS.test(run)) add(at, 'sends something off the runner; the backup workflow may only upload its encrypted file');
           if (TRACING.test(run) || (step.shell && TRACING.test(String(step.shell)))) add(at, 'traces or dumps the shell, which could print a key');
           if (step.shell) add(at, 'sets its own shell; the backup workflow uses the default (bash -e, no tracing)');
@@ -183,11 +200,13 @@ export function policyProblems(files, gitignore) {
     }
     if (!isBackup && !isChecks && !isDaily) versionComments(name, text, add);
     if (isBackup) backupProblems(wf, text, add);
+    if (isFull) fullProblems(wf, text, add);
     if (isChecks) checksProblems(wf, text, add);
     if (isDaily) dailyProblems(wf, text, add);
   }
 
   if (!files.some(f => f.name === BACKUP_WORKFLOW)) problems.push(`${BACKUP_WORKFLOW} is missing`);
+  if (!files.some(f => f.name === FULL_WORKFLOW)) problems.push(`${FULL_WORKFLOW} is missing; it makes the full database backup`);
   if (!files.some(f => f.name === DAILY_WORKFLOW)) problems.push(`${DAILY_WORKFLOW} is missing; it publishes the game's daily files`);
   if (!files.some(f => f.name === CHECKS_WORKFLOW)) problems.push(`${CHECKS_WORKFLOW} is missing; main requires its check before merging`);
   const ignore = gitignore.split('\n').map(l => l.trim());
@@ -385,12 +404,13 @@ function checksProblems(wf, text, add) {
     if (!runs.some(r => /^deno test\b/.test(r) && r.split(/\s+/).includes(file))) add(name, `doesn't run ${file}`);
   }
   if (!runs.includes(DRILL)) add(name, `doesn't run the encrypted backup drill (${DRILL})`);
+  if (!runs.includes(FULL_DRILL)) add(name, `doesn't run the full database backup drill (${FULL_DRILL})`);
 }
 
-// The backup workflow's own shape: a key check first, the backup encrypted and checked outside
-// the workspace, and one upload of the encrypted file, only once it exists.
-function backupProblems(wf, text, add) {
-  const name = BACKUP_WORKFLOW;
+// What both backup workflows share: run on a schedule or by hand, read-only, one job, pinned
+// actions, the key check first (the same lines in both), and one upload, after the backup. Returns
+// the steps and where the check, backup and upload are, for each workflow's own rules.
+function encryptedBackupShape(name, wf, text, add) {
   const code = text.split('\n').filter(l => !/^\s*#/.test(l)).join('\n');
 
   for (const t of triggersOf(wf.on ?? wf[true])) {
@@ -467,6 +487,14 @@ function backupProblems(wf, text, add) {
     if (i > check && i < upload && s.if !== "steps.check.outputs.ready == 'true'") add(name, `${label(s, i)} runs without a key to encrypt to`);
   }
 
+  return { steps, check, backup, upload, code };
+}
+
+// The backup workflow's own shape: a key check first, the backup encrypted and checked outside
+// the workspace, and one upload of the encrypted file, only once it exists.
+function backupProblems(wf, text, add) {
+  const name = BACKUP_WORKFLOW;
+  const { steps, backup, upload } = encryptedBackupShape(name, wf, text, add);
   const b = String(steps[backup]?.run || '');
   if (!b.includes('plain="$RUNNER_TEMP/delve-content.json"')) add(name, 'the readable backup must be written outside the workspace');
   if (!b.includes(`trap 'rm -f "$plain"' EXIT`)) add(name, 'the readable backup must always be removed');
@@ -496,4 +524,66 @@ function backupProblems(wf, text, add) {
   const u = steps[upload] || {};
   if (u.if !== "steps.backup.outputs.made == 'true'") add(name, 'the upload must run only once the encrypted backup is made');
   if (pathsOf(u).join('\n') !== BACKUP_UPLOAD) add(name, `the upload must be exactly ${BACKUP_UPLOAD}`);
+}
+
+// The full database backup's own shape, beyond what it shares with backup.yml: daily, never
+// cancelled, the database secret given to the backup step alone, the readable archive made in a
+// private temporary folder (umask 077, mktemp) that is removed whatever happens, checked, then
+// encrypted and checked again before it counts as made, and one upload of the encrypted file,
+// kept 30 days.
+function fullProblems(wf, text, add) {
+  const name = FULL_WORKFLOW;
+  const { steps, check, backup, upload, code } = encryptedBackupShape(name, wf, text, add);
+  const on = wf.on ?? wf[true];
+  if (!same(on?.schedule, FULL_SCHEDULE)) add(name, `must run daily at 07:07 UTC (cron '7 7 * * *')`);
+  if (!same(wf.concurrency, { group: 'full-database-backup', 'cancel-in-progress': false })) {
+    add(name, 'needs its own concurrency group, full-database-backup, and must never cancel a backup in progress');
+  }
+  const job = Object.values(wf.jobs)[0] || {};
+  if (job['runs-on'] !== 'ubuntu-latest' || job['timeout-minutes'] !== 45) add(name, 'runs on ubuntu-latest with a 45-minute timeout');
+  for (const m of code.matchAll(/\bsecrets\b(?:\.([A-Za-z_]\w*))?/g)) {
+    if (!['SUPABASE_DB_URL', 'BACKUP_AGE_RECIPIENT'].includes(m[1])) add(name, `reads ${m[0]}; it needs only the database secret and the public keys`);
+  }
+  if (/\bgithub\.token\b|\bGITHUB_TOKEN\b/.test(code)) add(name, 'uses the workflow\'s token; it needs none');
+  const db = steps.filter(s => JSON.stringify(s).includes('SUPABASE_DB_URL') && /\$\{\{\s*secrets\./.test(JSON.stringify(s.env ?? {})));
+  if ((code.match(/\bsecrets\.SUPABASE_DB_URL\b/g) || []).length !== 1 || steps[backup]?.env?.SUPABASE_DB_URL !== '${{ secrets.SUPABASE_DB_URL }}' ||
+    db.length !== 1) {
+    add(name, 'must give the database secret (SUPABASE_DB_URL) to the backup step alone');
+  }
+  const checkout = steps.find(s => String(s.uses || '').split('@')[0] === 'actions/checkout');
+  if (checkout?.with?.['persist-credentials'] !== false) add(name, 'checkout must set `persist-credentials: false`, leaving no token on the runner');
+  if (check < 0) return;
+
+  const lines = String(steps[backup]?.run || '').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+  const at = l => lines.indexOf(l);
+  const UMASK = 'umask 077';
+  const WORK = 'work="$(mktemp -d "$RUNNER_TEMP/full-backup.XXXXXX")"';
+  const TRAP = `trap 'rm -rf "$work"' EXIT`;
+  const MAKE = 'deno task full-backup --out "$work/delve-full-database.tar.gz"';
+  const LIST = `if [ "$(tar -tzf "$work/delve-full-database.tar.gz" | sort | tr '\\n' ' ')" != "database.pgdump manifest.json " ]; then`;
+  const ENCRYPT = 'age --encrypt --recipients-file "$RUNNER_TEMP/backup-recipients.txt" --output "$out" "$work/delve-full-database.tar.gz"';
+  const HEADER = 'if [ "$(head -c 21 "$out")" != "age-encryption.org/v1" ]; then';
+  const MADE = 'echo "made=true" >> "$GITHUB_OUTPUT"';
+  if (at(UMASK) !== 0) add(name, 'the backup step must start with `umask 077`, so every file it makes is private');
+  if (!(at(WORK) > at(UMASK) && at(TRAP) === at(WORK) + 1)) add(name, 'the readable archive must be made in a private temporary folder outside the workspace, removed when the step ends');
+  if (!(at(MAKE) > at(TRAP))) add(name, 'the backup must be written into that private folder, after it is set to be removed');
+  if (!(at(LIST) > at(MAKE))) add(name, 'the archive must be checked to hold exactly its manifest and dump before it is encrypted');
+  if (!(at(ENCRYPT) > at(LIST) && at(HEADER) > at(ENCRYPT) && at(MADE) > at(HEADER))) add(name, 'the backup must be encrypted, then checked, before it counts as made');
+  if (!lines.includes(`out=${FULL_UPLOAD}`)) add(name, `the encrypted backup must be written to ${FULL_UPLOAD}`);
+  // Only these lines may touch the readable archive or its folder.
+  const PLAIN_LINES = new Set([WORK, TRAP, MAKE, LIST, ENCRYPT]);
+  for (const [i, s] of steps.entries()) {
+    for (const line of String(s.run || '').split('\n').map(l => l.trim())) {
+      if (/\$\{?work\b|delve-full-database\.tar\.gz(?!\.age)|full-backup\.X/.test(line) && !line.startsWith('#') && !PLAIN_LINES.has(line)) {
+        add(name, `${label(s, i)} touches the readable backup: ${line}`);
+      }
+    }
+  }
+
+  const u = steps[upload] || {};
+  if (u.if !== "steps.backup.outputs.made == 'true'") add(name, 'the upload must run only once the encrypted backup is made');
+  if (pathsOf(u).join('\n') !== FULL_UPLOAD) add(name, `the upload must be exactly ${FULL_UPLOAD}`);
+  if (!same(u.with, { name: 'delve-full-database-${{ github.run_id }}', path: FULL_UPLOAD, 'retention-days': 30, 'if-no-files-found': 'error' })) {
+    add(name, 'the upload must be named delve-full-database-<run id>, kept 30 days, and fail if the file is missing');
+  }
 }

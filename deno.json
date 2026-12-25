@@ -19,6 +19,9 @@
     "backup": "deno run --allow-net --allow-read --allow-write --allow-env tools/backup.mjs",
     "backup-decrypt": "deno run --allow-read --allow-write=backups --allow-run=age,git tools/backup-decrypt.mjs",
     "backup-drill": "deno test --allow-read --allow-write --allow-env --allow-run --allow-net=127.0.0.1 tests/backup-encryption.test.js",
+    "full-backup": "deno run --allow-net --allow-read --allow-write --allow-env --allow-run=pg_dump,pg_restore,git tools/full-database-backup.mjs",
+    "full-restore": "deno run --allow-net --allow-read --allow-write=backups --allow-env --allow-run=age,git,pg_restore,psql tools/full-database-restore.mjs",
+    "full-backup-drill": "deno test --allow-read --allow-write --allow-env --allow-run --allow-net=127.0.0.1 tests/full-database-restore.test.js tests/full-database-encryption.test.js",
     "bench": "deno run --allow-read --allow-env tools/bench.mjs"
   },
   "imports": {

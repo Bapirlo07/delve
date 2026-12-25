@@ -8,11 +8,16 @@
 #   - tests/restore-target.test.js and tests/backup.test.js: a restore goes only to the address
 #     given for it, never to the live project or any database already in use;
 #   - deno task backup-drill: the backup workflow's own steps with the real age and throwaway keys
-#     made for the run, on the seed questions (never real data), decrypted and restored.
+#     made for the run, on the seed questions (never real data), decrypted and restored;
+#   - tests/full-database-backup.test.js and deno task full-backup-drill: the full database
+#     backup's scope, archive and restore checks, then its workflow's own steps and the real
+#     restore command, against throwaway PostgreSQL databases laid out like Supabase projects
+#     and filled with made-up players, run on this runner with throwaway keys.
 #
 # It uses no secrets and can only read the repository. It runs on `pull_request`, never
 # `pull_request_target`, so a pull request from a fork gets no secrets and no write access.
-# The actions are pinned to the commits of their releases (v4.4.0, v2.0.5).
+# The actions are pinned to the commits of their releases (v4.4.0, v2.0.5). PostgreSQL 18 comes
+# from the PostgreSQL project's Ubuntu packages, the same version the full backup uses.
 
 name: Backup safety checks
 
@@ -47,8 +52,18 @@ jobs:
           sudo apt-get install -y -qq age
           age --version
 
+      - name: Install PostgreSQL 18
+        run: |
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-18
+          /usr/lib/postgresql/18/bin/initdb --version
+
       - name: Workflow rules, restore safety and daily files
-        run: deno test --allow-read --allow-env --allow-net=127.0.0.1 tests/workflows.test.js tests/restore-target.test.js tests/backup.test.js tests/daily-files.test.js tests/daily-pr.test.js
+        run: deno test --allow-read --allow-env --allow-net=127.0.0.1 tests/workflows.test.js tests/restore-target.test.js tests/backup.test.js tests/daily-files.test.js tests/daily-pr.test.js tests/full-database-backup.test.js
 
       - name: Encrypted backup drill
         run: deno task backup-drill
+
+      - name: Full database backup drill
+        run: deno task full-backup-drill

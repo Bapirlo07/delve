@@ -37,14 +37,14 @@
 <main>
   <a class="back" href="./">← Back to Delve</a>
   <h1>Privacy</h1>
-  <p class="muted">Last updated 8 December 2026</p>
+  <p class="muted">Last updated 25 December 2026</p>
 
   <div class="box">
     <ul>
       <li>Delve has no sign-up. There's no email, no password and no real name.</li>
       <li>When you play with a connection (the daily delve, an endless delve or a Raid), the game makes an anonymous account for this device: a random id, nothing more.</li>
       <li>There are no ads, no analytics and no tracking cookies.</li>
-      <li>You can delete your data at any time: <b>Settings → Delete my data</b>.</li>
+      <li>You can delete your data at any time: <b>Settings → Delete my data</b>. Encrypted backups made before you do that keep a copy for up to 30 days more (see <a href="#backups">Backups</a>).</li>
     </ul>
   </div>
 
@@ -81,10 +81,11 @@
     <li><b>The other players in a Raid</b> see your Raid name, hero and score, and the answers you give in that Raid.</li>
     <li><b>Delve's dashboard</b> shows totals, such as how many people played and how deep they got, never which player gave which answer. Where it lists answers people typed, it shows how many players gave each, never who; the page of a day's most common answers lists one only once 3 or more players gave it.</li>
     <li><b>The review list:</b> an answer the game didn't recognise can be copied to a list for Delve's editors to check (when it's close to a right answer, for example, or several players gave it), so a right answer it missed can be added. So is an answer the game counted as a misspelling of a right answer, so one that shouldn't count can be stopped. The copy says how many players gave it, not who.</li>
-    <li>The people who run Delve can open the database itself, so they could look up anything stored there; the dashboard is built to show totals instead.</li>
+    <li>The people who run Delve can open the database itself, so they could look up anything stored there, and they hold the key to its backups; the dashboard is built to show totals instead.</li>
   </ul>
 
   <h2>How long things are kept</h2>
+  <p>These are the times for the game's own database. A backup made before something was removed still has it until that backup expires.</p>
   <table>
     <tr><th>What</th><th>How long</th></tr>
     <tr><td>What you typed as an answer in a daily delve or a Raid</td><td>About 90 days, then removed. How it scored stays.</td></tr>
@@ -95,21 +96,33 @@
     <tr><td>Your anonymous account</td><td>Until you delete your data.</td></tr>
     <tr><td>Supabase's sign-in log</td><td>About 30 days.</td></tr>
     <tr><td>Request counters</td><td>Up to a day.</td></tr>
+    <tr><td>Encrypted backups of the database</td><td>30 days from the day each one is made.</td></tr>
   </table>
+
+  <h2 id="backups">Backups</h2>
+  <p>Once a day the game's database is copied, so that everyone's progress can be brought back if it is ever lost or damaged.</p>
+  <ul>
+    <li><b>What's in a backup:</b> everything listed under "What's kept on the server", for every player, including the IP address and browser recorded with your account's sessions. Supabase's sign-in log is left out.</li>
+    <li><b>How it's protected:</b> it is encrypted before it is stored on GitHub. Delve's GitHub project is public, so other people can download the encrypted file, but it can only be opened with a private key, which the people who run Delve keep away from GitHub and Supabase.</li>
+    <li><b>How long it's kept:</b> each backup is set to expire 30 days after it is made, and GitHub then deletes it.</li>
+    <li><b>What deleting does to it:</b> nothing straight away. One player's data can't be taken out of a backup that is already made, so what you delete stays in the earlier backups until the last of them expires, up to 30 days later.</li>
+    <li><b>If a backup is ever used:</b> the game goes back to how it was when that backup was made, so data deleted after that would come back. A backup may also be tried out in a separate, private project, to check that it works; that project is deleted afterwards.</li>
+  </ul>
 
   <h2>Deleting your data</h2>
   <p>In the game, open <b>Settings</b> and choose <b>Delete my data</b>. This deletes:</p>
   <ul>
-    <li>from the server: your anonymous account with its sign-in sessions and sign-in log, your daily delve answers, your endless delve answers and your request counters</li>
+    <li>from the game's server: your anonymous account with its sign-in sessions and sign-in log, your daily delve answers, your endless delve answers and your request counters</li>
     <li>from this device: everything Delve keeps, apart from your sound and motion settings</li>
   </ul>
+  <p>Backups made before you delete aren't changed: they keep a copy, encrypted, until they expire, up to 30 days later (see <a href="#backups">Backups</a>).</p>
   <p>Raids you played stay in the other players' results, so their games still add up, but they no longer lead back to you: your place in each one gets a new random id and the name "Delver", and what you typed is removed.</p>
   <p>If you clear this site's data in your browser instead, the copy on your device goes, but the copy on the server stays: with no sign-up, nobody can tell which account was yours any more. Use <b>Delete my data</b> first if you want both gone.</p>
 
   <h2>Services Delve runs on</h2>
   <ul>
     <li><b>Supabase</b> holds the database, the anonymous accounts and the server functions. Its logs record the IP address of each request for a short time, and its sign-in log is cleared after about 30 days. <a href="https://supabase.com/privacy">Supabase privacy policy</a></li>
-    <li><b>GitHub Pages</b> serves the game's files, and logs the IP addresses of visitors for security. <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub privacy statement</a></li>
+    <li><b>GitHub Pages</b> serves the game's files, and logs the IP addresses of visitors for security. GitHub also stores the encrypted <a href="#backups">backups</a>. <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub privacy statement</a></li>
     <li><b>Google Fonts</b> provides the game's pixel fonts, so Google sees your IP address and browser when they load. <a href="https://policies.google.com/privacy">Google privacy policy</a></li>
   </ul>
 

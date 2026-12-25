@@ -7,7 +7,8 @@
 // others can read it, and those would show upcoming prompts and answers. The scheduler makes
 // them again after a restore.
 // Left out: profiles, submissions, statistics, Raids, review items, AI jobs and the admin log.
-// Those hold player data; back them up with pg_dump into private storage (docs/operations.md).
+// Those hold player data; the full database backup has them (engine/full-backup.js,
+// docs/operations.md, Full Database Backup and Recovery).
 // Who created and approved each question, and editors' notes, are blanked for the same reason.
 //
 // restoreBackup() loads a backup into a database with the schema but no content (a fresh
@@ -99,7 +100,7 @@ export async function restoreBackup(db, backup) {
     const inUse = await dataInTheWay(tx);
     if (inUse.length) {
       throw new Error(`This database already holds data (${inUse.join(', ')}), so nothing was restored. ` +
-        'A backup only goes into a fresh project: create one, run `npx supabase db push` on it and restore there');
+        'A backup only goes into a fresh project: create one, apply the migrations to it (`npx supabase db push --remote=<its project ref>` with Supabase CLI 3; docs/operations.md, Preparing a fresh project) and restore there');
     }
     // Questions point at categories by id, so the categories here must have the same ids.
     const { rows: here } = await tx.query('select id, slug from categories');

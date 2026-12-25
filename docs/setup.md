@@ -12,15 +12,18 @@ Free projects pause after a week without activity. The daily questions Action ta
 
 ## 2. Create the tables
 
-With the Supabase CLI (`npx supabase` works without installing it):
+With the Supabase CLI (`npx supabase` works without installing it). These are for version 3 of the CLI (`npx supabase --version`):
 
 ```bash
 npx supabase login
-npx supabase link --project-ref <your-project-ref>
-npx supabase db push
+npx supabase link --project-ref <project-ref>
+npx supabase db push --remote --dry-run
+npx supabase db push --remote
 ```
 
-This applies every file in `supabase/migrations/` in order.
+`<project-ref>` is the part of the project URL before `.supabase.co`. `link` makes the project the one `--remote` means. In version 3, `db push` without `--remote` applies the migrations to a **local** database, not to your project. The dry run lists the migrations it would apply and changes nothing; on a new project that is every file in `supabase/migrations/`. The last line applies them in order and records each one in `supabase_migrations.schema_migrations`. These commands are checked against the CLI 3.6.0's own help, not run against a project. If your version's `npx supabase db push --help` has no `--remote` (versions before 3), `npx supabase db push` alone pushes to the linked project.
+
+**Updating a project.** Run the same two `db push` lines after an update that adds a migration, from a checkout linked to the project. Read the dry run's list first: it should name only the migrations the update added. If it names one that was already run by hand in the SQL Editor, don't push it: see [Migrations run by hand](operations.md#migrations-run-by-hand). Some migrations go with a new version of a function: redeploy the functions the update changes (steps 5, 5b and 6) straight after the push, as the migration's own comment says.
 
 ## 3. Load the starting questions
 

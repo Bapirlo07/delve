@@ -117,9 +117,12 @@ async function runStep(s, id, env, { path } = {}) {
   return { ...r, outputs: out };
 }
 
+// age-keygen 1.3 and later make post-quantum keys (age1pq1…) unless told not to; the workflow
+// takes only the classic ones, which is what the docs say to make.
 async function keyPair(s, name = 'key') {
   const file = `${s.keys}/${name}.txt`;
-  assertEquals((await exec(tools().keygen, ['-o', file])).code, 0);
+  const classic = (await exec(tools().keygen, ['--help'])).log.includes('-pq=false') ? ['-pq=false'] : [];
+  assertEquals((await exec(tools().keygen, [...classic, '-o', file])).code, 0);
   const pub = (await exec(tools().keygen, ['-y', file])).out.trim();
   const secret = (await Deno.readTextFile(file)).split('\n').find(l => l.startsWith('AGE-SECRET-KEY-'));
   assert(/^age1[02-9ac-hj-np-z]{58}$/.test(pub) && secret);
