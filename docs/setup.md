@@ -162,7 +162,7 @@ npx supabase@latest secrets set ADMIN_SESSION_HOURS=8
 
 **In Supabase's dashboard**, these make a guessed password or a stolen sign-in worth less. None needs a deploy, and each can be switched back:
 
-- **Turn the Data API off** (**Project Settings → Data API → Enable Data API**). Delve doesn't use it: the game and the dashboard go through the server functions, which connect to the database themselves. Left on, it takes an admin's sign-in without the dashboard's time limit, log-out check or admin log. Signing in isn't part of it and goes on working.
+- **Turn the Data API off** (**Integrations → Data API → Overview → Enable Data API**). Delve doesn't use it: the game and the dashboard go through the server functions, which connect to the database themselves. Left on, it takes an admin's sign-in without the dashboard's time limit, log-out check or admin log. Signing in isn't part of it. Straight after, play one daily answer and open the dashboard; if either fails, switch it back on.
 - **Raise the minimum password length to 14** (**Authentication → Sign In / Providers → Email**). The Password page asks for 14, but Supabase itself accepts 6 unless told otherwise.
 - **Turn on secure password change** (same place), so that a sign-in more than a day old can't change the password. The dashboard's 12-hour sign-ins aren't affected.
 - **Set the Site URL** (**Authentication → URL Configuration**) to the site's own address, not `http://localhost:3000`, where Supabase sends anyone whose link names no allowed page.
