@@ -30,5 +30,8 @@
   "fmt": {
     "singleQuote": true,
     "lineWidth": 140
+  },
+  "lint": {
+    "exclude": ["js/vendor/"]
   }
 }

@@ -1,7 +1,7 @@
 // Signing in to the admin dashboard with a password: engine/admin-login.js, the admin function
 // itself (supabase/functions/admin, run here with a stand-in for Supabase Auth and an in-memory
 // database), and what the pages may and may not contain.
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import { PGLiteSocketServer } from 'npm:@electric-sql/pglite-socket@0.3.1';
 import { createTestDb, makeUser } from './helpers/db.js';
 import { createLocalAuth } from '../tools/local-auth.js';
@@ -145,7 +145,8 @@ Deno.test({
     const pg = new PGLiteSocketServer({ db: s.db, port: 0, host: '127.0.0.1', maxConnections: 5 });
     await pg.start();
     const pgPort = pg.server?.address?.()?.port ?? pg.port;
-    const authServer = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen: () => {} }, s.local.handle);
+    let authTrouble = null; // a status Supabase Auth answers everything with
+    const authServer = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen: () => {} }, req => (authTrouble ? new Response('{}', { status: authTrouble }) : s.local.handle(req)));
     const env = { SUPABASE_URL: `http://127.0.0.1:${authServer.addr.port}`, SUPABASE_ANON_KEY: 'anon', SUPABASE_DB_URL: `postgres://postgres@127.0.0.1:${pgPort}/postgres` };
     for (const [k, v] of Object.entries(env)) Deno.env.set(k, v);
     const realServe = Deno.serve;
@@ -187,6 +188,12 @@ Deno.test({
       assert(left > 11.9 * HOUR && left <= 12 * HOUR);
       assertEquals((await send({ action: 'categories' }, token)).status, 200);
 
+      // Supabase Auth in trouble isn't a sign-out: the page is told to try again, and the token
+      // still works afterwards.
+      for (authTrouble of [500, 503, 429]) assertEquals([authTrouble, ...code(await send({ action: 'me' }, token))], [authTrouble, 503, 'auth_unavailable']);
+      authTrouble = null;
+      assertEquals((await send({ action: 'me' }, token)).status, 200);
+
       // Logged out: the same token is refused at once.
       await s.auth.endSession(token);
       assertEquals(code(await send({ action: 'me' }, token)), [401, 'signed_out']);
@@ -221,6 +228,22 @@ Deno.test({
 });
 
 // ---------------------------------------------------------------- the pages
+Deno.test('a token that couldn\'t be renewed because the connection dropped isn\'t a sign-out', async () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  globalThis.window = { DELVE_CONFIG: {} };
+  globalThis.window.top = globalThis.window.self = globalThis.window;
+  try {
+    const { currentSession } = await import('../js/admin-auth.js');
+    const client = (session, name) => ({ auth: { getSession: () => Promise.resolve({ data: { session }, error: name ? { name } : null }) } });
+    assertEquals(await currentSession(client({ access_token: 'a' })), { access_token: 'a' });
+    assertEquals(await currentSession(client(null)), null, 'signed out');
+    assertEquals(await currentSession(client(null, 'AuthApiError')), null, 'Supabase refused to renew it');
+    await assertRejects(() => currentSession(client(null, 'AuthRetryableFetchError')), Error, 'Could not reach the server');
+  } finally {
+    if (had) Object.defineProperty(globalThis, 'window', had); else delete globalThis.window;
+  }
+});
+
 Deno.test('the admin pages run only the site\'s own code, and the library is the published one', async () => {
   for (const page of ['admin.html', 'admin/login/index.html']) {
     const html = await read(page);

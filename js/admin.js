@@ -4,7 +4,7 @@
 // text nodes, never HTML strings, because much of it (answers, players' typing, AI output) is
 // untrusted.
 
-import { CFG, configured, framed, connect, callAdmin, signOut } from './admin-auth.js';
+import { CFG, configured, framed, connect, callAdmin, currentSession, sayWaiting, signOut } from './admin-auth.js';
 
 const $ = s => document.querySelector(s);
 const main = $('#main');
@@ -61,8 +61,8 @@ let categories = [];
 
 async function api(action, fields = {}) {
   try {
-    // getSession renews an access token that has run out, say while a phone was asleep.
-    if (supabase) ({ data: { session } } = await supabase.auth.getSession());
+    // This renews an access token that has run out, say while a phone was asleep.
+    if (supabase) session = await currentSession(supabase);
     return await callAdmin(action, fields, session?.access_token);
   } catch (err) {
     // Signed out (an expired sign-in) or no longer staff: go to the right screen instead of
@@ -88,7 +88,9 @@ async function act(btn, fn, done) {
   }
 }
 
+let waited = () => {};
 function show(id) {
+  waited();
   for (const s of ['#setup', '#denied', '#shell']) $(s).hidden = s !== id;
   $('#who').hidden = !me;
 }
@@ -123,13 +125,24 @@ function checkSessionEnd() {
 setInterval(checkSessionEnd, 15e3);
 document.addEventListener('visibilitychange', () => document.hidden || checkSessionEnd());
 
+// Not signed out, but the dashboard can't open: says why.
+function cantStart(e) {
+  show('#setup');
+  $('#setup p').textContent = e.message;
+}
+
 async function start() {
   if (framed) return;
   if (!configured) return show('#setup');
+  waited = sayWaiting($('#waiting'));
   if (!CFG.dev) {
     const badLink = /[#&]error/.test(location.hash);
     supabase = connect();
-    ({ data: { session } } = await supabase.auth.getSession());
+    try {
+      session = await currentSession(supabase);
+    } catch (e) {
+      return cantStart(e);
+    }
     supabase.auth.onAuthStateChange((_e, s) => {
       session = s;
       // Logged out in another tab: this one goes too.
@@ -148,9 +161,7 @@ async function enter() {
     if (e.code === 'forbidden') return show('#denied');
     if (e.code === 'signed_out') return toSignIn('');
     if (e.code === 'session_expired') return toSignIn('expired');
-    show('#setup');
-    $('#setup p').textContent = e.message;
-    return;
+    return cantStart(e);
   }
   sessionEndsAt = me.sessionEndsAt ? Date.parse(me.sessionEndsAt) : Infinity;
   // The emailed code, if that was the way in, is used up.

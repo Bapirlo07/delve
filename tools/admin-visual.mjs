@@ -716,6 +716,39 @@ async function signinPage() {
     await onDashboard(page);
     check(true, 'sign-in: it stays signed in after a reload, and the sign-in page then leads straight in');
 
+    // A slow connection while the sign-in renews: both pages say they're still trying, then open.
+    for (const path of ['/admin.html', '/admin/login/']) {
+      let letGo;
+      const slow = r => (r.url().includes('/auth/v1/token') ? new Promise(go => { letGo = go; }).then(() => r.continue()) : r.continue());
+      await page.evaluate(() => {
+        const key = Object.keys(localStorage).find(k => k.endsWith('-auth-token'));
+        localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)), expires_at: 1 }));
+      });
+      await page.setRequestInterception(true);
+      page.on('request', slow);
+      await page.goto(new URL(path, live.url).href, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => !document.querySelector('#waiting').hidden, { timeout: 10000 });
+      check(/Still connecting/.test(await text(page, '#waiting')), `sign-in: ${path} says it's still connecting when that is slow`);
+      await shot(p, `still-connecting${path === '/admin.html' ? '' : '-login'}`);
+      letGo();
+      await onDashboard(page);
+      page.off('request', slow);
+      await page.setRequestInterception(false);
+      check(await page.$eval('#waiting', e => e.hidden), `sign-in: ${path} then opens the dashboard, and the message goes`);
+    }
+
+    // Supabase Auth in trouble for a moment: the page says so, and nobody is signed out.
+    const trouble = r => (r.url().endsWith('/functions/v1/admin') ? r.respond({ status: 503, contentType: 'application/json', body: '{"error":{"code":"auth_unavailable","message":"Try again in a moment."}}' }) : r.continue());
+    await page.setRequestInterception(true);
+    page.on('request', trouble);
+    await page.evaluate(() => { location.hash = 'activity'; });
+    await page.waitForFunction(() => /Try again in a moment/.test(document.querySelector('#main').textContent), { timeout: 10000 });
+    page.off('request', trouble);
+    await page.setRequestInterception(false);
+    check(await page.evaluate(() => location.pathname === '/admin.html' && Object.keys(localStorage).some(k => k.endsWith('-auth-token'))), 'sign-in: when the sign-in can\'t be checked for a moment, the page says so and stays signed in');
+    await page.evaluate(() => { location.hash = 'overview'; });
+    await onDashboard(page);
+
     // The time runs out: at the next click the page goes to sign in, and comes back to that section.
     for (const s of live.auth.sessions.values()) s.at -= 13 * 3600e3;
     const refresh = await page.evaluate(() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k => k.endsWith('-auth-token')))).refresh_token);

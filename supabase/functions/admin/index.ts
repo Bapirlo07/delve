@@ -36,6 +36,8 @@ serveJson('admin', (db, user, body, token) => handleAdmin(db, user, body, {
 }), {
   // Dataset imports carry up to 500 questions, so this function accepts larger requests.
   maxBody: 5_000_000,
+  // The dashboard signs out on a 401, so a moment's trouble at Supabase Auth mustn't look like one.
+  sayAuthDown: true,
   // The one thing it does for someone not signed in yet.
   open: {
     signIn: (db, body, req) => handleSignIn(db, { password: body.password, address: callerAddress(req.headers) }, { auth, email: Deno.env.get('ADMIN_LOGIN_EMAIL') }),

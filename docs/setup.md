@@ -162,7 +162,7 @@ npx supabase@latest secrets set ADMIN_SESSION_HOURS=8
 
 In Supabase, under **Authentication**, it's worth raising the minimum password length to 14 as well (**Sign In / Providers → Email**), and leaving the **Rate Limits** at their defaults or lower.
 
-**Updating a dashboard from before the password page:** deploy the admin function first (step 7), then publish the site. There is no migration to run. In between, the old page keeps working.
+**Updating a dashboard from before the password page:** deploy the admin function first (step 7), then publish the site. There is no migration to run. In between, the old page keeps working; if it says your session has ended, reload it and sign in again.
 
 ## Environment variables
 

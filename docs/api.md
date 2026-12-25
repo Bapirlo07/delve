@@ -29,6 +29,7 @@ Content-Type: application/json
 | 413 | Body too large | `too_large` |
 | 429 | Too many requests | `rate_limited` |
 | 500 | Server error (logged; no details returned) | `server` |
+| 503 | Supabase Auth couldn't be asked; try again (admin function) | `auth_unavailable`, `no_password_account` |
 
 ## Daily function (`daily`)
 

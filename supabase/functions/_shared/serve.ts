@@ -48,7 +48,8 @@ function cors(req: Request): Record<string, string> {
   };
 }
 
-// The signed-in user's id, checked by Supabase Auth itself.
+// The signed-in user's id, checked by Supabase Auth itself. Null when it refuses the token; throws
+// when it couldn't say (down, too slow or too busy), which doesn't mean the person is signed out.
 async function userOf(req: Request): Promise<string | null> {
   const auth = req.headers.get('Authorization') ?? '';
   if (!/^Bearer \S+$/.test(auth)) return null;
@@ -56,6 +57,7 @@ async function userOf(req: Request): Promise<string | null> {
     headers: { Authorization: auth, apikey: ANON_KEY },
     signal: AbortSignal.timeout(5000),
   });
+  if (res.status === 429 || res.status >= 500) throw new Error(`Supabase Auth answered ${res.status}`);
   if (!res.ok) return null;
   const user = await res.json();
   return typeof user?.id === 'string' ? user.id : null;
@@ -73,7 +75,9 @@ async function readUpTo(req: Request, max: number): Promise<string | null> {
   return await new Blob(chunks as BlobPart[]).text();
 }
 
-export function serveJson(name: string, handler: Handler, { maxBody = 4096, open = {} }: { maxBody?: number; open?: Record<string, OpenHandler> } = {}) {
+// sayAuthDown: answer 503 when Supabase Auth can't say who is asking, for a page that would sign the
+// person out on a 401. Without it that is a 401 too: the game renews its sign-in and asks again.
+export function serveJson(name: string, handler: Handler, { maxBody = 4096, open = {}, sayAuthDown = false }: { maxBody?: number; open?: Record<string, OpenHandler>; sayAuthDown?: boolean } = {}) {
   const json = (req: Request, status: number, body: unknown, extra: Record<string, string> = {}) =>
     new Response(JSON.stringify(body), { status, headers: { ...cors(req), 'Content-Type': 'application/json', ...extra } });
 
@@ -84,7 +88,12 @@ export function serveJson(name: string, handler: Handler, { maxBody = 4096, open
     // Without a sign-in only the open actions are answered, and only a small request is read.
     const authorization = req.headers.get('Authorization');
     const isOpen = !authorization && Object.keys(open).length > 0;
-    const user = isOpen ? null : await userOf(req).catch(() => null);
+    let authDown = false;
+    const user = isOpen ? null : await userOf(req).catch(() => { authDown = true; return null; });
+    if (authDown && sayAuthDown) {
+      logLine({ fn: name, status: 503, code: 'auth_unavailable' });
+      return json(req, 503, { error: { code: 'auth_unavailable', message: 'Your sign-in couldn\'t be checked just now. Try again in a moment.' } });
+    }
     if (!user && !isOpen) return signedOut();
     const text = isOpen ? await readUpTo(req, OPEN_MAX_BODY) : await req.text();
     if (text === null || text.length > maxBody) return json(req, 413, { error: { code: 'too_large', message: 'Request too large' } });

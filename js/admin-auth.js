@@ -12,6 +12,22 @@ export const framed = window.top !== window.self;
 // js/vendor/supabase-js, a copy kept with the site so no other server's code runs on these pages.
 export const connect = () => window.supabase.createClient(BASE, CFG.supabaseAnonKey, { auth: { persistSession: true, detectSessionInUrl: true } });
 
+// The session, its token renewed if that had run out, or null when signed out. When the renewal
+// couldn't reach Supabase the sign-in is still good and still kept, so that is an error to show,
+// not a sign-out.
+export async function currentSession(client) {
+  const { data: { session }, error } = await client.auth.getSession();
+  if (!session && error?.name === 'AuthRetryableFetchError') throw new Error('Could not reach the server. Check your connection.');
+  return session;
+}
+
+// Opening either page asks the server who this is, and on a bad connection that can be tried again
+// for a minute. After a few seconds the page says it's still trying. Returns what to call when done.
+export function sayWaiting(el, ms = 3000) {
+  const timer = setTimeout(() => { el.hidden = false; }, ms);
+  return () => { clearTimeout(timer); el.hidden = true; };
+}
+
 // Ends the sign-in: on the server, everywhere it's used, and on this device even when the server
 // can't be reached. (The key is the one supabase-js keeps the session under.)
 export async function signOut(client, scope = 'global') {

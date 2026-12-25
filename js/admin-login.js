@@ -3,7 +3,7 @@
 // the dashboard uses from then on. The emailed link or code is the other way in: for setting the
 // first password, a forgotten one, and editors.
 
-import { CFG, configured, framed, connect, callAdmin, signOut } from './admin-auth.js';
+import { CFG, configured, framed, connect, callAdmin, sayWaiting, signOut } from './admin-auth.js';
 
 const $ = s => document.querySelector(s);
 const note = $('#signinNote');
@@ -143,6 +143,7 @@ async function start() {
   supabase = connect();
   // Already signed in, and the server agrees: straight to the dashboard. The page shows meanwhile
   // only if there's something to do on it.
+  const waited = sayWaiting($('#waiting'));
   const { data: { session } } = await supabase.auth.getSession();
   if (session) {
     try {
@@ -159,6 +160,7 @@ async function start() {
     $('#runNote').textContent = sessionStorage.getItem('delve-admin-note') || '';
     sessionStorage.removeItem('delve-admin-note');
   } catch { /* nothing kept */ }
+  waited();
   $('#login').hidden = false;
   offerCode();
   if (!sentTo) password.focus();
