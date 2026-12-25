@@ -233,12 +233,28 @@ Deno.test('a token that couldn\'t be renewed because the connection dropped isn\
   globalThis.window = { DELVE_CONFIG: {} };
   globalThis.window.top = globalThis.window.self = globalThis.window;
   try {
-    const { currentSession } = await import('../js/admin-auth.js');
+    const { currentSession, renewingFetch } = await import('../js/admin-auth.js');
     const client = (session, name) => ({ auth: { getSession: () => Promise.resolve({ data: { session }, error: name ? { name } : null }) } });
     assertEquals(await currentSession(client({ access_token: 'a' })), { access_token: 'a' });
     assertEquals(await currentSession(client(null)), null, 'signed out');
     assertEquals(await currentSession(client(null, 'AuthApiError')), null, 'Supabase refused to renew it');
     await assertRejects(() => currentSession(client(null, 'AuthRetryableFetchError')), Error, 'Could not reach the server');
+
+    // Supabase Auth busy or failing while renewing reads as a 503, which the library tries again;
+    // a refusal, and every other request, comes through as it was.
+    const real = globalThis.fetch;
+    try {
+      const seen = async (path, status) => {
+        globalThis.fetch = () => Promise.resolve(new Response('{}', { status }));
+        return (await renewingFetch(`http://auth.test/auth/v1/${path}`)).status;
+      };
+      const renewal = 'token?grant_type=refresh_token';
+      for (const status of [429, 500, 502, 503]) assertEquals(await seen(renewal, status), 503, `renewing, ${status}`);
+      for (const status of [200, 400, 403]) assertEquals(await seen(renewal, status), status);
+      for (const path of ['token?grant_type=password', 'user', 'otp', 'verify']) assertEquals(await seen(path, 429), 429, path);
+    } finally {
+      globalThis.fetch = real;
+    }
   } finally {
     if (had) Object.defineProperty(globalThis, 'window', had); else delete globalThis.window;
   }

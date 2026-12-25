@@ -716,10 +716,14 @@ async function signinPage() {
     await onDashboard(page);
     check(true, 'sign-in: it stays signed in after a reload, and the sign-in page then leads straight in');
 
-    // A slow connection while the sign-in renews: both pages say they're still trying, then open.
+    // A slow connection while the sign-in renews, then an error from Supabase Auth: both pages say
+    // they're still trying, then open once a renewal works.
     for (const path of ['/admin.html', '/admin/login/']) {
       let letGo;
-      const slow = r => (r.url().includes('/auth/v1/token') ? new Promise(go => { letGo = go; }).then(() => r.continue()) : r.continue());
+      const slow = r => {
+        if (letGo || !r.url().includes('/auth/v1/token')) return r.continue();
+        return new Promise(go => { letGo = go; }).then(() => r.respond({ status: 500, contentType: 'application/json', body: '{"msg":"trouble"}' }));
+      };
       await page.evaluate(() => {
         const key = Object.keys(localStorage).find(k => k.endsWith('-auth-token'));
         localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)), expires_at: 1 }));

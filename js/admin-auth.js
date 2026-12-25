@@ -9,8 +9,16 @@ export const configured = !!(BASE && CFG.supabaseAnonKey);
 // can't send the header that forbids framing.)
 export const framed = window.top !== window.self;
 
+// The library signs out when a token's renewal gets a 429 or a 500, though that says nothing about
+// the sign-in. It tries again after a 503, so it is given that instead.
+export async function renewingFetch(url, init) {
+  const res = await fetch(url, init);
+  const renewal = String(url?.url ?? url).includes('grant_type=refresh_token');
+  return renewal && (res.status === 429 || res.status >= 500) ? new Response(null, { status: 503 }) : res;
+}
+
 // js/vendor/supabase-js, a copy kept with the site so no other server's code runs on these pages.
-export const connect = () => window.supabase.createClient(BASE, CFG.supabaseAnonKey, { auth: { persistSession: true, detectSessionInUrl: true } });
+export const connect = () => window.supabase.createClient(BASE, CFG.supabaseAnonKey, { auth: { persistSession: true, detectSessionInUrl: true }, global: { fetch: renewingFetch } });
 
 // The session, its token renewed if that had run out, or null when signed out. When the renewal
 // couldn't reach Supabase the sign-in is still good and still kept, so that is an error to show,
