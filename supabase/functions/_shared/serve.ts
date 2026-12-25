@@ -21,6 +21,8 @@ type Handler = (db: Db, userId: string, body: unknown, token: string) => Promise
 // An action anyone may ask for without being signed in (only the admin function has one: signing in).
 type OpenHandler = (db: Db, body: Record<string, unknown>, req: Request) => Promise<Answer>;
 const OPEN_MAX_BODY = 4096;
+// maxBody counts characters, and one takes at most 3 bytes in UTF-8 (4-byte ones count as two).
+const BYTES_PER_CHARACTER = 3;
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -86,6 +88,7 @@ export function serveJson(name: string, handler: Handler, { maxBody = 4096, open
     if (req.method !== 'POST') return json(req, 405, { error: { code: 'method', message: 'Use POST' } });
     const signedOut = () => json(req, 401, { error: { code: 'signed_out', message: 'Sign in first' } });
     // Without a sign-in only the open actions are answered, and only a small request is read.
+    // Signed in, no more is read than the function accepts: every player is signed in.
     const authorization = req.headers.get('Authorization');
     const isOpen = !authorization && Object.keys(open).length > 0;
     let authDown = false;
@@ -95,7 +98,7 @@ export function serveJson(name: string, handler: Handler, { maxBody = 4096, open
       return json(req, 503, { error: { code: 'auth_unavailable', message: 'Your sign-in couldn\'t be checked just now. Try again in a moment.' } });
     }
     if (!user && !isOpen) return signedOut();
-    const text = isOpen ? await readUpTo(req, OPEN_MAX_BODY) : await req.text();
+    const text = await readUpTo(req, isOpen ? OPEN_MAX_BODY : maxBody * BYTES_PER_CHARACTER);
     if (text === null || text.length > maxBody) return json(req, 413, { error: { code: 'too_large', message: 'Request too large' } });
     let body: unknown;
     try {

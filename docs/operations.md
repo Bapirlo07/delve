@@ -54,6 +54,19 @@ cd - && git worktree remove /tmp/delve-rollback
 
 For example, the daily's rarest answers are held until the day is over (`engine/daily-api.js`). Deploying the version before that change makes `submit` send three of the day's rarest answers with every answer again; it needs no change to the database. Games that already have "Yesterday's rarest answers" then show the answers in the reveal again, and the dialog says they couldn't be fetched, because the earlier function has no `rarest` action.
 
+## Locked out of the dashboard
+
+"Too many attempts" on the sign-in page means this network has tried 5 passwords in 15 minutes, or everyone together 40 in the hour, which someone else can cause. A dashboard that is already open goes on working. To get in:
+
+1. Use **Use an email link instead**: it doesn't count towards those limits. Supabase sends only a few emails an hour, so if none comes, wait for the next hour or go on to step 2.
+2. Or clear the counters in Supabase's **SQL Editor**, then sign in with the password straight away. They hold no player data and are made again by the next try:
+
+   ```sql
+   delete from rate_limits where key like 'login:%';
+   ```
+
+If it keeps happening, someone is guessing. Check the password is long and used nowhere else ([setup.md](setup.md#9-set-or-change-the-admin-password), step 9). If you think a sign-in was stolen, choose **Log out**, which ends every device's, then sign in and change the password.
+
 ## Backups
 
 **Question bank (automatic, encrypted).** The **Question bank backup** Action runs every Sunday and keeps an encrypted backup of the bank as a workflow artifact for 90 days. It covers categories, settings, questions, related-question links, sources, every answer with its tier, spellings, past daily challenges with their locked scoring, and their usage history. It leaves out player data, who created and approved each question, editors' notes, and challenges that haven't happened yet. It does include questions still waiting for review, and the day's own challenge. Every table is read from one snapshot of the database (a single read-only transaction), so a question saved while the backup runs, by the AI batches or an editor, is either in it with all its answers, spellings and links or left for the next week's; read table by table, a backup could hold answers whose question it lacks, and a restore would refuse it whole.

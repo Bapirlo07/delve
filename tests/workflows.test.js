@@ -341,7 +341,11 @@ jobs:
   ['a workflow taking the repository\'s default permissions', () =>
     changed('question-checker.yml', swap(text('question-checker.yml'), 'permissions:\n  contents: read\n', '')), 'own `permissions`'],
   ['a checkout with its own credentials', () =>
-    changed('rarity-refresh.yml', swap(text('rarity-refresh.yml'), '      - uses: actions/checkout@v4\n', '      - uses: actions/checkout@v4\n        with:\n          token: ${{ secrets.GEMINI_API_KEY }}\n')), 'own credentials'],
+    changed('rarity-refresh.yml', swap(text('rarity-refresh.yml'), '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n', '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          token: ${{ secrets.GEMINI_API_KEY }}\n')), 'own credentials'],
+  ['an action a tag points at, in a workflow with the database address', () =>
+    changed('rarity-refresh.yml', swap(text('rarity-refresh.yml'), '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n', '      - uses: actions/checkout@v4\n')), 'pinned to a full commit'],
+  ['a pinned action that doesn\'t say its version', () =>
+    changed('question-checker.yml', swap(text('question-checker.yml'), 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0', 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262')), 'without its version'],
   ['the daily app\'s token made in another workflow', () => added('app.yml', `on: workflow_dispatch
 permissions:
   contents: read

@@ -361,7 +361,9 @@ Deno.test('the Action gives the run the time it plans for, and is otherwise as i
   assertEquals(wf.on.schedule, [{ cron: '15 23 * * *' }]);
   assertEquals(wf.concurrency, { group: 'rarity-refresh', 'cancel-in-progress': false });
   assertEquals(wf.permissions, { contents: 'read' });
-  assertEquals(job.steps.map(s => s.name ?? s.uses), ['actions/checkout@v4', 'denoland/setup-deno@v2', 'Refresh rarity']);
+  assertEquals(job.steps.map(s => s.name ?? s.uses), [
+    'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', 'denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed', 'Refresh rarity',
+  ]);
   const step = job.steps[2];
   assertEquals(step.env, { SUPABASE_DB_URL: '${{ secrets.SUPABASE_DB_URL }}' });
   assertEquals(step.run, 'if [ -z "$SUPABASE_DB_URL" ]; then\n  echo "SUPABASE_DB_URL is not set. Add it under Settings > Secrets and variables > Actions to enable rarity refresh."\n  exit 0\nfi\ndeno task refresh-rarity\n');

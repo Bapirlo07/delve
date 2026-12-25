@@ -63,6 +63,19 @@ Deno.test('guesses spread over many addresses are limited together', async () =>
   assertEquals(refused, 3);
 });
 
+// A home connection is often given 256 or 65,536 IPv6 networks. Going through them mustn't give
+// one sender fresh tries, nor use up everyone's and keep the admin out.
+Deno.test('one sender can\'t get more tries, or shut the page for everyone, by changing IPv6 networks', async () => {
+  const s = await setup();
+  const answers = [];
+  for (let i = 0; i < LOGIN_LIMITS.everyone.max + 5; i++) {
+    const address = callerAddress(new Headers({ 'cf-connecting-ip': `2001:db8:7:${i.toString(16)}::1` }));
+    answers.push((await s.signIn('guess', address)).status);
+  }
+  assertEquals(answers.filter(x => x === 401).length, LOGIN_LIMITS.address.max);
+  assertEquals((await s.signIn(PASSWORD, callerAddress(new Headers({ 'cf-connecting-ip': '203.0.113.9' })))).status, 200, 'the admin still gets in');
+});
+
 Deno.test('signing in clears the address\'s failed tries, and no address is stored', async () => {
   const s = await setup();
   for (let i = 0; i < 4; i++) await s.signIn('guess');
@@ -129,7 +142,9 @@ Deno.test('reading the sign-in time, the session length and the caller\'s addres
   assertEquals(from({ 'cf-connecting-ip': '203.0.113.5', 'x-forwarded-for': '1.1.1.1' }), '203.0.113.5');
   assertEquals(from({ 'x-forwarded-for': 'made-up, 203.0.113.5' }), '203.0.113.5', 'what the sender put first is ignored');
   assertEquals(from({ 'cf-connecting-ip': '2001:db8:0:12:aaaa::1' }), from({ 'cf-connecting-ip': '2001:0db8::12:bbbb:1:2:3' }), 'one IPv6 network counts as one');
-  assertEquals(from({ 'cf-connecting-ip': '2001:db8::1' }), '2001:db8:0:0');
+  assertEquals(from({ 'cf-connecting-ip': '2001:db8::1' }), '2001:db8:0');
+  assertEquals(from({ 'cf-connecting-ip': '2001:db8:0:12::1' }), from({ 'cf-connecting-ip': '2001:db8:0:ff34::1' }), 'so does the range of them one home is given');
+  assert(from({ 'cf-connecting-ip': '2001:db8:1::1' }) !== from({ 'cf-connecting-ip': '2001:db8:2::1' }), 'the next range is someone else');
   assertEquals(from({}), 'unknown');
 });
 
@@ -187,6 +202,20 @@ Deno.test({
       const left = Date.parse(me.body.result.sessionEndsAt) - Date.now();
       assert(left > 11.9 * HOUR && left <= 12 * HOUR);
       assertEquals((await send({ action: 'categories' }, token)).status, 200);
+
+      // Being signed in (every player's game is) doesn't let anyone make the function take in more
+      // than it accepts: it stops reading a request that is too long, whatever its length.
+      const MB = 1 << 20;
+      let sent = 0;
+      const long = new ReadableStream({ pull(c) { sent += MB; c.enqueue(new Uint8Array(MB).fill(32)); if (sent >= 64 * MB) c.close(); } });
+      const tooLong = await handler(new Request('http://fn.test/admin', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: long }));
+      assertEquals([tooLong.status, (await tooLong.json()).error.code], [413, 'too_large']);
+      assert(sent < 20 * MB, `it read ${sent / MB} MB of 64`);
+      // The limit is still in characters: a request just within it, three bytes to each, is read whole.
+      const most = { action: 'nope', x: '' };
+      most.x = '€'.repeat(5_000_000 - JSON.stringify(most).length);
+      assertEquals(code(await send(most, token)), [400, 'unknown_action']);
+      assertEquals(code(await send({ ...most, x: `${most.x}€` }, token)), [413, 'too_large']);
 
       // Supabase Auth in trouble isn't a sign-out: the page is told to try again, and the token
       // still works afterwards.
@@ -277,4 +306,23 @@ Deno.test('the admin pages run only the site\'s own code, and the library is the
 Deno.test('every element the sign-in script looks up by id is on the page', async () => {
   const ids = new Set([...(await read('admin/login/index.html')).matchAll(/\bid="([\w-]+)"/g)].map(m => m[1]));
   for (const [, id] of (await read('js/admin-login.js')).matchAll(/\$\('#([\w-]+)/g)) assert(ids.has(id), `js/admin-login.js uses #${id}, which the page doesn't have`);
+});
+
+// docs/setup.md, step 9, tells the owner to switch Supabase's own database interface off, because
+// it takes a session without the admin function's checks. That is safe only while nothing uses it.
+Deno.test('nothing in Delve uses Supabase\'s own database interface', async () => {
+  const files = ['index.html', 'admin.html', 'admin/login/index.html', 'privacy.html'];
+  const walk = async dir => {
+    for await (const e of Deno.readDir(new URL(`../${dir}`, import.meta.url))) {
+      const path = `${dir}/${e.name}`;
+      if (e.isDirectory && e.name !== 'vendor') await walk(path);
+      else if (/\.(?:js|mjs|ts)$/.test(e.name)) files.push(path);
+    }
+  };
+  for (const dir of ['js', 'engine', 'supabase/functions', 'tools']) await walk(dir);
+  assert(files.length > 50, `${files.length} files`);
+  for (const path of files) {
+    const found = /\/(?:rest|graphql|realtime)\/v1\b|\bsupabase\.(?:from|rpc|schema|channel)\(/.exec(await read(path));
+    assertEquals(found?.[0] ?? null, null, path);
+  }
 });
