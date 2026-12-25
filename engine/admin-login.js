@@ -47,7 +47,8 @@ export function createAuth({ url, key, fetch = globalThis.fetch, timeout = 8000 
 
 // Who is asking, for counting tries. Cloudflare, in front of Supabase, sets cf-connecting-ip and
 // adds the real address to the end of x-forwarded-for; anything before that can be made up by the
-// sender. An IPv6 address counts by its /64 network, which is what one home or phone is given.
+// sender. An IPv6 address counts by its /48 network: a home is often given hundreds or thousands of
+// the /64 ones, and each would otherwise be a new sender with tries of its own.
 export function callerAddress(headers) {
   const ip = (headers.get('cf-connecting-ip') || (headers.get('x-forwarded-for') || '').split(',').at(-1)).trim().toLowerCase();
   if (!ip) return 'unknown';
@@ -56,7 +57,7 @@ export function callerAddress(headers) {
   const left = head ? head.split(':') : [];
   const right = tail ? tail.split(':') : [];
   const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
-  return groups.slice(0, 4).map(g => g.replace(/^0+(?=.)/, '')).join(':');
+  return groups.slice(0, 3).map(g => g.replace(/^0+(?=.)/, '')).join(':');
 }
 
 // The address itself is never stored, only this.

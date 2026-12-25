@@ -6,8 +6,8 @@
 //   repository, Pages or releases;
 // - the only thing any workflow uploads is that workflow's one encrypted .age file;
 // - every action a workflow uses is on a reviewed list, so nothing else can upload, deploy,
-//   release or commit without this check being changed on purpose, and the backup workflow and
-//   the safety checks pin each of theirs to a commit, with its version beside it;
+//   release or commit without this check being changed on purpose, and is pinned to a full commit,
+//   with its version beside it;
 // - nothing adds ignored files to git, and backups/ stays ignored;
 // - the backup workflow reads its key from a secret (masked in logs), masks every word of it that
 //   could be part of a key, refuses a private key anywhere in it, and never traces its shell;
@@ -141,6 +141,8 @@ export function policyProblems(files, gitignore) {
         const at = `${where} › ${label(step, i)}`;
         if (step.uses) {
           const action = String(step.uses).split('@')[0];
+          // A tag can be moved to other code, and most of these run beside the database address.
+          if (!PINNED.test(String(step.uses))) add(at, `uses ${step.uses}; every action is pinned to a full commit`);
           if (action === 'actions/checkout' && step.with && ('token' in step.with || 'ssh-key' in step.with)) {
             add(at, 'checks out with its own credentials, which could push');
           }
@@ -179,6 +181,7 @@ export function policyProblems(files, gitignore) {
         }
       }
     }
+    if (!isBackup && !isChecks && !isDaily) versionComments(name, text, add);
     if (isBackup) backupProblems(wf, text, add);
     if (isChecks) checksProblems(wf, text, add);
     if (isDaily) dailyProblems(wf, text, add);
