@@ -33,6 +33,8 @@ Then open http://localhost:8000.
 
 The game loads the day's file and falls back to the built-in bank in `js/questions.js` if it's missing or the player is offline.
 
+With the question database ([docs/setup.md](docs/setup.md)), the scheduler writes the day files instead, and a day's file lists its prompts only until the day is over. The files reach `main` only through a pull request that the Action checks and merges itself, with the repository's own GitHub App ([docs/operations.md](docs/operations.md#publishing-the-daily-files)). Only `data/daily/<date>.json` files, with no answers before their day is over, are published. Without a database the run stops with an error, so the files made without one (answers in upcoming days, `data/pool.json`, `data/history.json`) are never published.
+
 ### Turning on the AI prompts
 
 1. Get a Gemini API key from Google AI Studio.
@@ -53,14 +55,14 @@ Flags: `--days N` (how many days ahead), `--no-ai`, `--dry` (print, don't write)
 
 ## Question engine
 
-A Supabase (Postgres) backend is ready to hold the question bank. It can:
+A Supabase (Postgres) backend holds the question bank. It can:
 - validate answers on the server and score rarity from real players;
 - schedule the daily challenge;
 - run Raid mode for 2 to 8 players;
 - check waiting questions and answers players typed with a bot that leaves its verdict and suggestions for an editor;
 - run the admin dashboard (`admin.html`).
 
-Questions come from the built-in bank, Wikidata and Gemini, and nothing goes live without an admin's approval. Until a Supabase project is set up and the game is connected to it, the game checks daily answers in the browser and Raid mode isn't playable yet.
+Questions come from the built-in bank, Wikidata and Gemini, and nothing goes live without an admin's approval. The game is connected to its Supabase project in `js/config.js`, so Raid mode is playable and daily answers are checked on the server. When the server can't be reached, the daily falls back to checking answers in the browser; Raid mode needs the connection.
 
 - [docs/setup.md](docs/setup.md): setting it up, and every environment variable
 - [docs/architecture.md](docs/architecture.md): how it fits together, milestone by milestone
@@ -86,6 +88,8 @@ deno task backup      # back up the question bank
 index.html            the game
 privacy.html          privacy notice: what's kept, for how long, how to delete it
 admin.html            admin dashboard (js/admin.js, css/admin.css)
+admin/login/          its sign-in page (js/admin-login.js, css/admin-login.css)
+js/vendor/            supabase-js, unchanged, for the admin pages
 css/style.css         styles
 js/scene.js           pixel dungeon renderer and lighting
 js/heroes.js          the five heroes and the players' colours, shared by the dungeon and the Raid

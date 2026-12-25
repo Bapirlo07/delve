@@ -1,0 +1,53 @@
+/* The admin sign-in page: a lit door in a dark wall. Colours and controls come from admin.css. */
+.gate {
+  --bg: #0f0d10;
+  --stone: #1c191d;
+  --stone-3: #38323a;
+  --stone-hi: #5b5258;
+  --amber: #e8923a;
+  --amber-hi: #ffc277;
+  min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
+  padding: max(20px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  /* Torchlight behind the panel, over courses of cut stone. */
+  background:
+    radial-gradient(ellipse 620px 520px at 50% 42%, rgba(232, 126, 48, 0.17), transparent 70%),
+    radial-gradient(ellipse at center, transparent 35%, rgba(0, 0, 0, 0.6)),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='96' shape-rendering='crispEdges'%3E%3Cpath fill='%23171418' d='M0 0h128v96H0z'/%3E%3Cpath fill='%230b090c' d='M0 44h128v4H0zM0 92h128v4H0zM60 0h4v44h-4zM124 48h4v44h-4z'/%3E%3Cpath fill='%231f1b20' d='M0 0h60v4H0zM64 0h64v4H64zM0 48h124v4H0z'/%3E%3Cpath fill='%23131014' d='M12 20h12v4H12zM92 28h16v4H92zM40 72h12v4H40zM84 64h8v4h-8z'/%3E%3C/svg%3E")
+    var(--bg);
+}
+.gate-panel {
+  width: min(400px, 100%); padding: 32px 28px 24px; background: var(--stone);
+  border-top: 4px solid var(--amber);
+  box-shadow: 0 0 0 4px var(--line), 0 0 0 8px var(--stone-3), 0 0 0 12px var(--line), 0 24px 60px rgba(0, 0, 0, 0.7);
+}
+.gate-brand { display: flex; align-items: center; justify-content: center; gap: 14px; }
+.gate-brand img { display: block; image-rendering: pixelated; }
+.gate-word { font: 700 46px/1 var(--pixel); color: var(--amber-hi); letter-spacing: 2px; text-shadow: 0 4px 0 var(--line); }
+.gate h1 { margin: 16px 0 24px; text-align: center; font: 700 20px/1.2 var(--pixel); color: var(--text); letter-spacing: 1px; }
+.gate input { width: 100%; min-height: 48px; font-size: 16px; }
+.gate .btn { width: 100%; min-height: 48px; font-size: 16px; }
+
+.secret { position: relative; }
+.secret input { padding-right: 76px; }
+.secret input[aria-invalid="true"] { box-shadow: 0 0 0 2px var(--danger); }
+/* Edge draws its own reveal button; one is enough. */
+.secret input::-ms-reveal { display: none; }
+.secret button {
+  position: absolute; top: 2px; right: 2px; bottom: 2px; min-width: 64px; border: 0; cursor: pointer;
+  background: transparent; color: var(--amber-hi); font-size: 14px; font-weight: 600;
+}
+.secret button:hover { text-decoration: underline; }
+.secret button:focus-visible, .other-way summary:focus-visible { outline: 3px dashed var(--amber-hi); outline-offset: -4px; }
+.gate .note.bad { color: var(--danger); }
+
+.spinner { display: none; width: 16px; height: 16px; border: 3px solid rgba(42, 24, 6, 0.3); border-top-color: #2a1806; border-radius: 50%; animation: turn 0.8s linear infinite; }
+.busy .spinner { display: block; }
+.btn.busy:disabled { opacity: 0.8; }
+@keyframes turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+
+.other-way { margin-top: 20px; padding-top: 10px; border-top: 2px solid var(--stone-3); }
+.other-way summary { min-height: 44px; display: flex; align-items: center; justify-content: center; font-size: 14px; list-style: none; text-decoration: underline; text-underline-offset: 4px; }
+.other-way summary::-webkit-details-marker { display: none; }
+.run-note { margin: 0 0 18px; padding: 10px 12px; background: var(--stone-3); font-size: 14px; }
+.run-note:empty { display: none; }

@@ -1,0 +1,54 @@
+# Runs the backup's safety checks on every pull request, and is required before anything merges
+# into main (docs/operations.md, Backups):
+#   - tests/workflows.test.js: no workflow can upload, commit, deploy or log a readable backup, no
+#     workflow can push to main, the daily job publishes only through its checked pull request,
+#     and this check itself stays read-only and complete;
+#   - tests/daily-files.test.js and tests/daily-pr.test.js: no day file before its day is over
+#     carries answers, and the daily publisher refuses anything but valid day files;
+#   - tests/restore-target.test.js and tests/backup.test.js: a restore goes only to the address
+#     given for it, never to the live project or any database already in use;
+#   - deno task backup-drill: the backup workflow's own steps with the real age and throwaway keys
+#     made for the run, on the seed questions (never real data), decrypted and restored.
+#
+# It uses no secrets and can only read the repository. It runs on `pull_request`, never
+# `pull_request_target`, so a pull request from a fork gets no secrets and no write access.
+# The actions are pinned to the commits of their releases (v4.4.0, v2.0.5).
+
+name: Backup safety checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Backup safety checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+
+      - name: Install age
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          age --version
+
+      - name: Workflow rules, restore safety and daily files
+        run: deno test --allow-read --allow-env --allow-net=127.0.0.1 tests/workflows.test.js tests/restore-target.test.js tests/backup.test.js tests/daily-files.test.js tests/daily-pr.test.js
+
+      - name: Encrypted backup drill
+        run: deno task backup-drill

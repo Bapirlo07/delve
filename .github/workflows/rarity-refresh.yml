@@ -17,7 +17,9 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # JOB_MINUTES in tools/refresh-rarity.mjs, which starts no work after RUN_MS (55 minutes), so it
+    # stops by itself before this does (docs/operations.md, Rarity refresh timings).
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 

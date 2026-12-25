@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <!-- Only the site's own code runs here, and it can talk only to this site and Supabase. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://*.supabase.co; manifest-src 'self'; form-action 'self'; base-uri 'none'">
+  <title>Sign in · Delve admin</title>
+  <meta name="theme-color" content="#0f0d10">
+  <link rel="icon" href="../../icons/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="../../admin.webmanifest">
+  <link rel="apple-touch-icon" href="../../icons/icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@500;700&family=Silkscreen&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../../css/admin.css?v=7">
+  <link rel="stylesheet" href="../../css/admin-login.css?v=1">
+</head>
+<body class="gate">
+  <p id="waiting" class="signin muted" role="status" hidden>Still connecting. If this goes on, check your connection.</p>
+  <main id="login" class="gate-panel" hidden>
+    <div class="gate-brand">
+      <img src="../../icons/icon.svg" alt="" width="72" height="72">
+      <span class="gate-word">Delve</span>
+    </div>
+    <h1>Admin Portal</h1>
+    <p id="runNote" class="run-note" role="status"></p>
+
+    <form id="signinForm" class="stack" novalidate>
+      <label for="password">Password</label>
+      <div class="secret">
+        <input id="password" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="200" required aria-describedby="signinNote">
+        <button id="btnReveal" type="button" aria-label="Show password" aria-controls="password">Show</button>
+      </div>
+      <p class="note" id="signinNote" role="alert"></p>
+      <button class="btn btn-main" id="btnSignIn" type="submit"><span class="spinner" aria-hidden="true"></span><span class="btn-label">Sign In</span></button>
+    </form>
+
+    <details id="emailWay" class="other-way">
+      <summary>Use an email link instead</summary>
+      <p class="muted">For your first sign-in, a forgotten password, or an editor account. Once in, set a password under <b>Password</b>.</p>
+      <form id="emailForm" class="stack">
+        <label for="email">Email</label>
+        <input id="email" type="email" autocomplete="email" required>
+        <button class="btn" type="submit">Send sign-in link</button>
+        <p class="note" id="emailNote" role="status"></p>
+      </form>
+      <!-- Shown once the email is sent. On a home-screen app the link opens the browser instead,
+           which signs in only the browser, so the code from the same email signs in here. -->
+      <form id="codeForm" class="stack code-form" hidden>
+        <label for="code">Or type the code from the email</label>
+        <input id="code" inputmode="numeric" autocomplete="one-time-code" required>
+        <button class="btn" type="submit">Sign in with the code</button>
+        <p class="muted small-note">On the dashboard installed on your home screen, type the code instead of tapping the link: the link signs in your browser, not the app, and uses the code up.</p>
+        <p class="note" id="codeNote" role="status"></p>
+      </form>
+    </details>
+  </main>
+  <noscript><p class="gate-panel">Signing in needs JavaScript.</p></noscript>
+
+  <script src="../../js/config.js"></script>
+  <script src="../../js/vendor/supabase-js-2.45.4.js"></script>
+  <script type="module" src="../../js/admin-login.js?v=1"></script>
+</body>
+</html>
